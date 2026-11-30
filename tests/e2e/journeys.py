@@ -28,7 +28,7 @@ TRACE = os.path.join(HOME, ".local/share/kindric/trace.log")
 # The theme kindric writes for Claude Code to follow (claude_theme.rs).
 CLAUDE_THEME = os.path.join(HOME, ".claude/themes/kindric.json")
 # Everything kindric, kindric-accounts and the fake claude write in the container's home.
-STATE = [".claude", ".config/kindric-accounts", ".local/share/kindric", ".local/share/kindric-accounts",
+STATE = [".claude", ".agents", ".config/kindric-accounts", ".local/share/kindric", ".local/share/kindric-accounts",
          ".local/share/io.github.louisstani.kindric"]
 # The chips of the bar, as the page draws them: [state, title, open in a pane] for each.
 CHIPS = """return [...document.querySelectorAll('#chips li.chip:not(.more)')].map(
@@ -337,6 +337,15 @@ class BarArrangedByUiFile(Journey):
     def brand_first(self) -> bool:
         return bool(self.driver.script("""const left = (css) => document.querySelector(css).getBoundingClientRect().left;
           return left('#brand') < left('#tabs')"""))
+
+    def test_skill_for_agents_written(self) -> None:
+        """Claude Code finds it in ~/.claude/skills, Codex and OpenCode in ~/.agents/skills."""
+        for folder in (".claude", ".agents"):
+            with open(os.path.join(HOME, folder, "skills/kindric-ui/SKILL.md")) as skill:
+                text = skill.read()
+            self.assertIn("name: kindric-ui", text)
+            self.assertIn(f"`{UI_FILE}`", text)
+            self.assertIn("| `overview` |", text)
 
     def write(self, settings: dict[str, Any] | str) -> None:
         with open(UI_FILE, "w") as file:

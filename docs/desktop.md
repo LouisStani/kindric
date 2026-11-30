@@ -293,6 +293,8 @@ Each piece takes:
 
 A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back.
 
+Agents learn all this from the skill `kindric-ui`, which kindric writes at each start in `~/.claude/skills/kindric-ui/` (Claude Code) and `~/.agents/skills/kindric-ui/` (Codex, and OpenCode, whose code reads that folder too). It gives the path of `ui.json` on this computer and the pieces of this version. A `kindric-ui` folder that kindric did not write is left as it is, and kindric says so at start.
+
 A file kindric cannot read changes nothing: the page stays as it was, and a notice under the bar says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: overview, tabs, chips, brand)`). When the file is taken, the notice says `ui.json applied`.
 
 ## Files kept by the app
