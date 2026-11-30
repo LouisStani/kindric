@@ -20,6 +20,7 @@ mod tabs;
 mod trace;
 mod typing;
 mod ui_file;
+mod ui_skill;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -1151,6 +1152,18 @@ fn ui_settings() -> Result<ui_file::Ui, String> {
     ui_file::read(&mailbox::data_dir().map_err(|error| format!("{}: {error}", ui_file::FILE))?)
 }
 
+/// The skill that tells agents about `ui.json`, written again for this version (`ui_skill`).
+fn write_ui_skill() -> Vec<String> {
+    let not_written = |why: String| vec![format!("the skill {} for agents was not written: {why}", ui_skill::NAME)];
+    let Some(home) = std::env::home_dir() else {
+        return not_written("no home folder".into());
+    };
+    match mailbox::data_dir() {
+        Ok(directory) => ui_skill::write(&ui_skill::folders(&home), &ui_skill::text(&directory.join(ui_file::FILE))),
+        Err(error) => not_written(error.to_string()),
+    }
+}
+
 /// Tells the page each time `ui.json` changes, for as long as the app runs.
 fn follow_ui_file(app: &AppHandle, watch: ui_file::Watch) {
     for () in watch.changes {
@@ -1957,6 +1970,7 @@ fn main() -> ExitCode {
     let (chosen, settings_file) = load_file::<Settings>("settings.json", &mut startup_errors);
     let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));
     let ui_watch = ui_watch.map_err(|error| startup_errors.push(error)).ok();
+    startup_errors.extend(write_ui_skill());
     let mut restored = Tabs::with_projects(projects);
     restored.restore(&saved);
     let workspace = Workspace { tabs: restored, ..Workspace::default() };
