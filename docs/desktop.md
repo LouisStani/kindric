@@ -17,6 +17,7 @@
 - [Shortcuts](#shortcuts)
 - [Settings](#settings)
 - [Themes](#themes)
+- [Arranging the page](#arranging-the-page)
 - [Files kept by the app](#files-kept-by-the-app)
 - [Signal](#signal)
 - [Codex accounts](#codex-accounts)
@@ -261,6 +262,39 @@ Names are the color variables at the top of `crates/desktop/ui/style.css`, witho
 
 Claude Code draws for the background of the theme. kindric writes Claude Code themes in `~/.claude/themes`: `kindric.json`, and one per project (`kindric-` and 8 characters), light or dark after the terminal color of the theme they show in, in the variant you chose for Claude Code (daltonized, ANSI colors only). The sessions kindric starts use the theme of their project, else `kindric`, and Claude Code reloads it when the theme changes, without a restart. Sessions started before this version, or outside kindric, keep your own Claude Code theme.
 
+## Arranging the page
+
+A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by-the-app)) changes which pieces of the page show and where. You write it, or ask an agent to: kindric only reads it. It applies at once when the file is saved, removed or replaced, and again at each start.
+
+```json
+{
+  "bar": {
+    "overview": {"shown": false},
+    "brand": {"order": 0}
+  }
+}
+```
+
+This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
+
+The pieces of the bar, in the order they show without the file:
+
+| Piece | What it is | Default order |
+| --- | --- | --- |
+| `overview` | The **0 overview** button, with the number of sessions that need you | 1 |
+| `tabs` | The tabs of the projects, and **other** | 2 |
+| `chips` | The sessions of the tab you are in | 3 |
+| `brand` | The app's name, where errors also show | 4 |
+
+Each piece takes:
+
+- `shown`: `true` or `false`. A hidden piece still works by its keys.
+- `order`: a whole number from -99 to 99. Pieces go from the lowest to the highest; two with the same number keep their default order. The notices and errors of the app always come last.
+
+A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back.
+
+A file kindric cannot read changes nothing: the page stays as it was, and a notice under the bar says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: overview, tabs, chips, brand)`). When the file is taken, the notice says `ui.json applied`.
+
 ## Files kept by the app
 
 All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on Linux and macOS (`$XDG_DATA_HOME/kindric/` if set), `%APPDATA%\kindric\` on Windows.
@@ -273,6 +307,7 @@ All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on 
 | `settings.json` | The theme and the shortcuts you changed |
 | `stats.json`, `stats-gone.json` | What [Usage](#usage) and [Stats](#stats) read of the transcripts, and the figures of those gone |
 | `theme.json` | Your custom theme, if you write one |
+| `ui.json` | How you arranged the page, if you write one (see [Arranging the page](#arranging-the-page)) |
 | `artifacts/<project>/` | The files sessions kept (`user/`, `claude/`), and `origins.json`: the session that kept each one, followed when the artifacts window moves it |
 | `starts/` | The state of each session's repository when it started, for [Changed files](#changed-files) |
 | `overview/` | The questions sessions ask you in the control center, and your answers |

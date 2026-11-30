@@ -69,3 +69,13 @@ test("a failed take is tried again", async () => {
   console.error = original;
   assert.equal(takes, 2);
 });
+
+test("a change of ui.json is handed on, as Rust writes it", async () => {
+  // What `a_change_of_the_ui_file_goes_once_after_the_rest` in outbox.rs expects Rust to write.
+  const taken = new Uint8Array([1, 2, 0, 0, 0, ...new TextEncoder().encode("[]"), 2]).buffer;
+  assert.deepEqual(letters(taken), [{ sessions: [] }, { ui: true }]);
+  const seen = [];
+  const outbox = new Outbox(async () => taken, (sessions) => seen.push(sessions), 1000, () => seen.push("ui"));
+  await outbox.collect();
+  assert.deepEqual(seen, [[], "ui"]);
+});

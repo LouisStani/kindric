@@ -19,6 +19,7 @@ mod store;
 mod tabs;
 mod trace;
 mod typing;
+mod ui_file;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -1144,6 +1145,21 @@ fn custom_theme() -> Result<Option<std::collections::BTreeMap<String, String>>, 
     }
 }
 
+/// `ui.json`, checked (`ui_file`): read when the page loads and each time the file changes.
+#[tauri::command(async)]
+fn ui_settings() -> Result<ui_file::Ui, String> {
+    ui_file::read(&mailbox::data_dir().map_err(|error| format!("{}: {error}", ui_file::FILE))?)
+}
+
+/// Tells the page each time `ui.json` changes, for as long as the app runs.
+fn follow_ui_file(app: &AppHandle, watch: ui_file::Watch) {
+    for () in watch.changes {
+        if app.state::<Shared>().outbox.post_ui() {
+            ring(app);
+        }
+    }
+}
+
 /// Whether the page measures too: it asks once, when it loads.
 #[tauri::command]
 fn trace_enabled(shared: State<'_, Shared>) -> bool {
@@ -1939,6 +1955,8 @@ fn main() -> ExitCode {
     let (prefs, prefs_file) = load_file::<Prefs>("sessions.json", &mut startup_errors);
     let (saved, workspace_file) = load_file::<Saved>("workspace.json", &mut startup_errors);
     let (chosen, settings_file) = load_file::<Settings>("settings.json", &mut startup_errors);
+    let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));
+    let ui_watch = ui_watch.map_err(|error| startup_errors.push(error)).ok();
     let mut restored = Tabs::with_projects(projects);
     restored.restore(&saved);
     let workspace = Workspace { tabs: restored, ..Workspace::default() };
@@ -2005,6 +2023,7 @@ fn main() -> ExitCode {
             set_project_theme,
             set_in_all,
             custom_theme,
+            ui_settings,
             trace_enabled,
             trace,
             write_input,
@@ -2064,6 +2083,10 @@ fn main() -> ExitCode {
             refresher::spawn(true, move |update| publish(&handle, update));
             let handle = app.handle().clone();
             std::thread::spawn(move || keep_statistics(&handle));
+            if let Some(watch) = ui_watch {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || follow_ui_file(&handle, watch));
+            }
             Ok(())
         })
         .build(tauri::generate_context!());

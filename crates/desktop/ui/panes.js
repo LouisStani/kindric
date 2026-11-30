@@ -295,13 +295,14 @@ function leaves(node, found = []) {
 }
 
 export class Panes {
-  // `overview` is the page shown instead of the tabs at number 0; `needsOf()` how many sessions
-  // need the user there.
-  constructor(container, bar, overview, { outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf }) {
+  // `overview` is the page shown instead of the tabs at number 0, opened by the button drawn in
+  // `overviewTab`; `needsOf()` how many sessions need the user there.
+  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf }) {
     this.outbox = outbox;
     this.container = container;
     this.bar = bar;
     this.overview = overview;
+    this.overviewTab = overviewTab;
     this.needsOf = needsOf;
     this.keyFilter = keyFilter;
     this.onChange = onChange;
@@ -520,12 +521,13 @@ export class Panes {
     return button;
   }
 
-  // "0 overview", then "n name" per tab, which carries the dot of its most urgent session.
+  // "0 overview" in its own piece of the bar (ui.json may hide or move it), then "n name" per
+  // tab, which carries the dot of its most urgent session.
   renderBar() {
     // A tab being dragged keeps the bar as it is until it is dropped.
     if (this.state === null || this.tabDrag) return;
+    this.overviewTab.replaceChildren(this.overviewButton());
     this.bar.replaceChildren(
-      this.overviewButton(),
       ...this.state.tabs.map((tab, index) => {
         const button = element("button", "tab");
         button.append(element("span", "pos", `${index + 1}`), element("span", "tab-name", tab.project ? tab.project.name : "other"));
@@ -574,8 +576,8 @@ export class Panes {
     view.terminal.focus();
   }
 
-  // A project tab follows the mouse along the bar, among the other project tabs: the overview
-  // and "other" stay first. A press that does not move is a click. Rust gets the new place on release.
+  // A project tab follows the mouse along the bar, among the other project tabs: "other" stays
+  // first. A press that does not move is a click. Rust gets the new place on release.
   dragTab(event, button, from) {
     if (event.button !== 0) return;
     const startX = event.clientX;
@@ -584,14 +586,13 @@ export class Panes {
       if (!this.tabDrag && Math.abs(moved.clientX - startX) < 5) return;
       this.tabDrag = true;
       button.classList.add("dragging");
-      const others = [...this.bar.children].slice(2).filter((other) => other !== button);
+      const others = [...this.bar.children].slice(1).filter((other) => other !== button);
       const before = others.find((other) => {
         const box = other.getBoundingClientRect();
         return moved.clientX < box.left + box.width / 2;
       });
       this.bar.insertBefore(button, before ?? null);
-      // The overview's button comes before the tabs.
-      to = [...this.bar.children].indexOf(button) - 1;
+      to = [...this.bar.children].indexOf(button);
     };
     const release = async () => {
       document.removeEventListener("mousemove", move);
