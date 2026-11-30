@@ -66,6 +66,16 @@ body {
   border-bottom: var(--stroke) solid var(--line);
 }
 
+/* A piece of the bar that ui.json hides (ui-file.js). */
+.ui-hidden {
+  display: none !important;
+}
+
+#overview-tab {
+  flex-shrink: 0;
+  display: flex;
+}
+
 #chips {
   flex: 1;
   min-width: 0;
@@ -189,8 +199,10 @@ body {
   display: none;
 }
 
-/* Cut short: the whole text is in its tooltip. */
+/* Cut short: the whole text is in its tooltip. Last in the bar, whatever order ui.json gives the
+   other pieces (from -99 to 99). */
 #status {
+  order: 100;
   flex-shrink: 1;
   min-width: 0;
   max-width: min(40%, 32ch);

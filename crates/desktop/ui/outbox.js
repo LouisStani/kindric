@@ -1,13 +1,15 @@
-// What Rust keeps for the page (outbox.rs): terminal output and the list of sessions, taken with
+// What Rust keeps for the page (outbox.rs): terminal output, the list of sessions and a change of
+// ui.json, taken with
 // the command `take_outbox` whenever Rust rings. WebKitGTK keeps memory for every script of new
 // text it runs, and Tauri sends each channel message and each event as one: the ring is always
 // the same script, and what waits comes back as the answer to a command.
 
 const OUTPUT = 0;
 const SESSIONS = 1;
+const UI = 2;
 
 // The letters of `taken` as Rust writes them (`Outbox::take`): `{ output, bytes }` for a
-// terminal's output, `{ sessions }` for the list. Tauri answers with an array of numbers instead
+// terminal's output, `{ sessions }` for the list, `{ ui: true }` when ui.json changed. Tauri answers with an array of numbers instead
 // of an ArrayBuffer when it could not fetch the command.
 export function letters(taken) {
   const buffer = taken instanceof ArrayBuffer ? taken : Uint8Array.from(taken).buffer;
@@ -25,16 +27,20 @@ export function letters(taken) {
       const length = data.getUint32(at, true);
       found.push({ sessions: JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, at + 4, length))) });
       at += 4 + length;
+    } else if (kind === UI) {
+      found.push({ ui: true });
     } else throw new Error(`unknown letter ${kind} in the outbox`);
   }
   return found;
 }
 
-// Hands each terminal its output, and the list to `onSessions`. `take()` resolves to what waits.
+// Hands each terminal its output, the list to `onSessions`, and a change of ui.json to `onUi`.
+// `take()` resolves to what waits.
 export class Outbox {
-  constructor(take, onSessions, retryAfter = 1000) {
+  constructor(take, onSessions, retryAfter = 1000, onUi = () => {}) {
     this.take = take;
     this.onSessions = onSessions;
+    this.onUi = onUi;
     this.retryAfter = retryAfter;
     this.terminals = new Map();
     this.next = 1;
@@ -78,6 +84,7 @@ export class Outbox {
   deliver(letter) {
     try {
       if ("sessions" in letter) this.onSessions(letter.sessions);
+      else if ("ui" in letter) this.onUi();
       else this.terminals.get(letter.output)?.(letter.bytes);
     } catch (error) {
       console.error("outbox", error);

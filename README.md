@@ -88,7 +88,7 @@ On macOS, `Cmd` replaces `Ctrl`.
 | Page | What is in it |
 | --- | --- |
 | [Installation](docs/install.md) | Install, update, uninstall, problems, from source |
-| [Desktop app](docs/desktop.md) | Tabs, the control center, the session bar, panes, away mode, changed files, worktrees, artifacts, settings, all shortcuts, themes |
+| [Desktop app](docs/desktop.md) | Tabs, the control center, the session bar, panes, away mode, changed files, worktrees, artifacts, settings, all shortcuts, themes, arranging the page |
 | [Terminal interface](docs/terminal.md) | Keys and session states of `kindric` |
 | [Messages](docs/messages.md) | How sessions talk and keep files, isolated accounts, where messages are stored |
 | [How it works](docs/how-it-works.md) | Internals and known limits |

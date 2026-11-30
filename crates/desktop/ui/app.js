@@ -20,6 +20,7 @@ import { Typing } from "./typing.js";
 import { UsageWindow } from "./usage.js";
 import { StatsWindow } from "./stats-window.js";
 import { Outbox } from "./outbox.js";
+import { applyUi } from "./ui-file.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -696,6 +697,17 @@ async function cycleProjectTheme() {
   setStatus(`${project.name}: ${theme ?? `kindric's theme (${currentTheme})`}`);
 }
 
+// ui.json, at start and each time it changes (ui-file.js). A file that does not load leaves the
+// page as it was and says why, so that whoever wrote it sees what to fix.
+async function readUi(changed = true) {
+  try {
+    applyUi(await invoke("ui_settings"));
+    if (changed) setStatus("ui.json applied");
+  } catch (error) {
+    setStatus(`${error}`);
+  }
+}
+
 // Ctrl+Shift+E: the next theme, kept for the next launch. A theme.json that does not load
 // is reported and skipped at the next press.
 async function cycleTheme() {
@@ -1312,8 +1324,9 @@ const overview = new Overview(document.getElementById("overview"), {
 });
 
 // Terminal output and the list of sessions, kept by Rust until taken (outbox.rs).
-const outbox = new Outbox(() => invoke("take_outbox"), (view) => render(view));
+const outbox = new Outbox(() => invoke("take_outbox"), (view) => render(view), 1000, readUi);
 const panes = new Panes(document.getElementById("panes"), document.getElementById("tabs"), document.getElementById("overview"), {
+  overviewTab: document.getElementById("overview-tab"),
   outbox,
   keyFilter: (event) => shortcutFor(event) === null,
   onChange: () => {
@@ -1424,6 +1437,7 @@ try {
 } catch (error) {
   setStatus(`theme ${currentTheme}: ${error}`);
 }
+await readUi(false);
 await listen("pane-ended", (event) => panes.ended(event.payload));
 await listen("tabs", (event) => panes.render(event.payload));
 // Rust rings once until the outbox is taken from: what it rang for before this line is taken here.

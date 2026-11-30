@@ -14,6 +14,8 @@ serde_json.workspace = true
 tauri = "2.12"
 # The system's file picker, to add artifacts by hand (decision 267).
 tauri-plugin-dialog = "2.8"
+# Sees ui.json change, for the page to follow at once (decision 526); already built for kindric-core.
+notify = "8"
 
 # The signal's haze over every window: Wayland's layer shell, in pure Rust (no system library).
 [target.'cfg(target_os = "linux")'.dependencies]

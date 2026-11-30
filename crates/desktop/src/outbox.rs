@@ -12,6 +12,7 @@ pub const RING: &str = "window.kindricOutbox && window.kindricOutbox()";
 
 const OUTPUT: u8 = 0;
 const SESSIONS: u8 = 1;
+const UI: u8 = 2;
 
 #[derive(Default)]
 pub struct Outbox {
@@ -24,6 +25,8 @@ struct Waiting {
     outputs: Vec<(u32, Vec<u8>)>,
     /// The list of sessions as JSON; only the last one matters.
     sessions: Option<String>,
+    /// `ui.json` changed: the page reads it again.
+    ui: bool,
     /// The page was told and has not taken what waits yet.
     rung: bool,
 }
@@ -46,8 +49,16 @@ impl Outbox {
         waiting.ring()
     }
 
+    /// Notes that `ui.json` changed; true when the page must be told.
+    pub fn post_ui(&self) -> bool {
+        let mut waiting = self.waiting();
+        waiting.ui = true;
+        waiting.ring()
+    }
+
     /// Everything waiting, as the page reads it (`letters` in outbox.js): per terminal output a 0,
-    /// the terminal's number, a length and the bytes; for the sessions a 1, a length and the JSON.
+    /// the terminal's number, a length and the bytes; for the sessions a 1, a length and the JSON;
+    /// a 2 alone when `ui.json` changed.
     /// Numbers on 4 bytes, least significant first. The next post rings again.
     pub fn take(&self) -> Vec<u8> {
         let mut waiting = self.waiting();
@@ -61,6 +72,9 @@ impl Outbox {
         if let Some(json) = waiting.sessions.take() {
             taken.push(SESSIONS);
             put_sized(&mut taken, json.as_bytes());
+        }
+        if std::mem::take(&mut waiting.ui) {
+            taken.push(UI);
         }
         taken
     }
@@ -110,6 +124,16 @@ mod tests {
         expected.extend_from_slice(&[1, 3, 0, 0, 0]);
         expected.extend_from_slice(b"[2]");
         assert_eq!(outbox.take(), expected);
+        assert!(outbox.take().is_empty());
+    }
+
+    #[test]
+    fn a_change_of_the_ui_file_goes_once_after_the_rest() {
+        let outbox = Outbox::default();
+        assert!(outbox.post_ui());
+        assert!(!outbox.post_ui());
+        outbox.post_sessions("[]".into());
+        assert_eq!(outbox.take(), vec![1, 2, 0, 0, 0, b'[', b']', 2]);
         assert!(outbox.take().is_empty());
     }
 }

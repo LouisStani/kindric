@@ -322,6 +322,51 @@ class ThemeWithCtrlShiftE(Journey):
         wait_until("the paper theme after a restart", lambda: self.background() == "#f7efe4")
 
 
+# The user's arrangement of the page, read by kindric when it changes (ui_file.rs).
+UI_FILE = os.path.join(HOME, ".local/share/kindric/ui.json")
+
+
+class BarArrangedByUiFile(Journey):
+    """ui.json, written while the app runs, takes the overview's button out of the bar and moves
+    the app's name first; Ctrl+Shift+0 still shows the overview. A wrong name is refused and said,
+    a file removed gives the bar back, and a file there at start applies at once."""
+
+    def overview_button_shown(self) -> bool:
+        return bool(self.driver.script("const tab = document.querySelector('#overview-tab button.overview-tab'); return Boolean(tab) && tab.getClientRects().length > 0"))
+
+    def brand_first(self) -> bool:
+        return bool(self.driver.script("""const left = (css) => document.querySelector(css).getBoundingClientRect().left;
+          return left('#brand') < left('#tabs')"""))
+
+    def write(self, settings: dict[str, Any] | str) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(settings if isinstance(settings, str) else json.dumps(settings))
+
+    def test_hidden_moved_refused_and_back(self) -> None:
+        driver = self.driver
+        self.assertTrue(self.overview_button_shown())
+        self.assertFalse(self.brand_first())
+        self.write({"bar": {"overview": {"shown": False}, "brand": {"order": 0}}})
+        wait_until("the overview's button gone", lambda: not self.overview_button_shown())
+        self.assertTrue(self.brand_first())
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the overview by its key", lambda: not overview_hidden(driver))
+        driver.screenshot(os.path.join(OUT, "BarArrangedByUiFile-hidden.png"))
+        driver.press(CONTROL, SHIFT, "1")
+
+        self.write('{"bar": {"overveiw": {"shown": false}}}')
+        wait_until("the mistake said", lambda: "overveiw" in driver.text(driver.find("#status")) or None)
+        self.assertFalse(self.overview_button_shown(), "a wrong file leaves the bar as it was")
+
+        os.remove(UI_FILE)
+        wait_until("the overview's button back", self.overview_button_shown)
+        self.assertFalse(self.brand_first())
+
+        self.write({"bar": {"overview": {"shown": False}}})
+        type(self).restart()
+        self.assertFalse(self.overview_button_shown(), "hidden from the start")
+
+
 def tabs(driver: Driver) -> list[tuple[str, bool]]:
     """The tabs of the window: (name, active) for each."""
     found: list[list[Any]] = driver.script("""return [...document.querySelectorAll('#tabs button.tab')].map(
