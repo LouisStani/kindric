@@ -1,4 +1,4 @@
-//! What is wrong in the memory (decision 535), for the atlas. A finding is `Broken` only when the
+//! What is wrong in the memory (decision 537), for the atlas. A finding is `Broken` only when the
 //! files prove it; what is only a suspicion is a `Doubt`, with its reason. Nothing here writes.
 
 use std::fs;
@@ -75,7 +75,7 @@ pub fn check(root: &Path, home: &Path, today: i64) -> Vec<Finding> {
             findings.extend(indexed_missing(root, note));
         }
         if note.bytes() > BIG_NOTE_BYTES {
-            findings.push(note.finding(None, Kind::BigNote, format!("{} Ko", note.bytes() / 1000)));
+            findings.push(note.finding(None, Kind::BigNote, format!("{} KB", note.bytes() / 1000)));
         }
     }
     for zone in zones(root) {
@@ -281,7 +281,7 @@ fn zone_findings(root: &Path, home: &Path, today: i64, zone: &Path, notes: &[Not
     let mut findings = Vec::new();
     for (note, from_zone) in in_zone {
         if !is_indexed(from_zone, &index) {
-            findings.push(note.finding(None, Kind::NotIndexed, format!("absent de {base}{INDEX}")));
+            findings.push(note.finding(None, Kind::NotIndexed, format!("not in {base}{INDEX}")));
         }
         if from_zone.starts_with("decisions/") {
             findings.extend(supersedes_missing(root, zone, note));
@@ -318,7 +318,7 @@ fn old_status(status: &Note, today: i64, decision_days: &[String]) -> Option<Fin
     let updated = field(header_of(&status.text), "updated")?;
     let age = today - day_number(&updated)?;
     let since = decision_days.iter().filter(|day| day.as_str() > updated.as_str()).count();
-    (age > OLD_STATUS_DAYS && since > 0).then(|| status.finding(None, Kind::OldStatus, format!("pas touchée depuis {age} jours, {since} décisions depuis")))
+    (age > OLD_STATUS_DAYS && since > 0).then(|| status.finding(None, Kind::OldStatus, format!("not written to for {age} days, {since} decisions since")))
 }
 
 /// The paths of the home folder a line cites: words that start with `~/` or `/home/`, without a
@@ -418,7 +418,7 @@ mod tests {
         write(&root, "projets/api/knowledge/b.md", "b");
         write(&root, "projets/api/claude.md", "given to sessions");
         let findings = check(&root, &root, day("2026-12-01"));
-        assert_eq!(kinds(&findings), vec![(Kind::NotIndexed, "projets/api/knowledge/b.md", "absent de projets/api/INDEX.md")]);
+        assert_eq!(kinds(&findings), vec![(Kind::NotIndexed, "projets/api/knowledge/b.md", "not in projets/api/INDEX.md")]);
     }
 
     #[test]
@@ -445,7 +445,7 @@ mod tests {
         write(&root, "projets/calm/status/calm.md", "---\nupdated: 2026-11-06\n---\n");
         write(&root, "projets/calm/decisions/2026-11-01-001.md", "a choice");
         let findings = check(&root, &root, day("2026-12-01"));
-        assert_eq!(kinds(&findings), vec![(Kind::OldStatus, "projets/api/status/old.md", "pas touchée depuis 25 jours, 1 décisions depuis")]);
+        assert_eq!(kinds(&findings), vec![(Kind::OldStatus, "projets/api/status/old.md", "not written to for 25 days, 1 decisions since")]);
         assert_eq!(findings[0].level, Level::Doubt);
     }
 
@@ -468,10 +468,10 @@ mod tests {
         write(&root, "projets/api/INDEX.md", "- knowledge/ : all\n");
         write(&root, "projets/api/knowledge/fiche.md", &"x".repeat(25_000));
         let findings = check(&root, &root, day("2026-12-01"));
-        assert_eq!(kinds(&findings), vec![(Kind::BigNote, "projets/api/knowledge/fiche.md", "25 Ko")]);
+        assert_eq!(kinds(&findings), vec![(Kind::BigNote, "projets/api/knowledge/fiche.md", "25 KB")]);
     }
 
-    // Seen in the real memory (decision 535): each one was a false alarm.
+    // Seen in the real memory (decision 537): each one was a false alarm.
 
     #[test]
     fn a_link_written_in_a_decision_is_history_not_a_dead_link() {

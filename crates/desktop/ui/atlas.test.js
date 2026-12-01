@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, problemLabel, readerText } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -114,4 +114,43 @@ test("the point found under the pointer is drawn under the pointer", () => {
     const seen = projectPoint(camera, anglesOf(camera), screen, ground);
     assert.ok(Math.abs(seen.x - x) < 1e-6 && Math.abs(seen.y - y) < 1e-6, `${x},${y} came back at ${seen.x},${seen.y}`);
   }
+});
+
+// ----- Health (decision 537) -----
+
+const finding = (path, level, kind = "dead-link", reason = "[[gone]]", line = null) => ({ path, level, kind, reason, line });
+
+test("a note with a broken and a doubtful finding counts as broken", () => {
+  const levels = healthByPath([finding("a.md", "doubt", "big-note", "25 KB"), finding("a.md", "broken"), finding("b.md", "doubt", "big-note", "30 KB")]);
+  assert.equal(levels.get("a.md"), "broken");
+  assert.equal(levels.get("b.md"), "doubt");
+  assert.equal(worstOf(levels, ["b.md", "c.md"]), "doubt");
+  assert.equal(worstOf(levels, ["c.md", "b.md", "a.md"]), "broken");
+  assert.equal(worstOf(levels, ["c.md"]), null);
+});
+
+test("a project's sun stands for its status notes and its INDEX.md, the core's for nothing", () => {
+  const scene = buildScene(memory());
+  const small = scene.projects.find((each) => each.name === "small");
+  assert.deepEqual(sunPaths(small.systems[0]), ["projets/small/status/now.md", "projets/small/INDEX.md"]);
+  const galaxy = scene.projects.find((each) => each.galaxy);
+  assert.deepEqual(sunPaths(galaxy.systems[0]), [`projets/${galaxy.name}/status/now.md`, `projets/${galaxy.name}/INDEX.md`]);
+  assert.deepEqual(sunPaths(galaxy.systems[1]), []);
+  assert.deepEqual(sunPaths(scene.core.systems[0]), []);
+});
+
+test("the list shows the broken findings before the doubtful ones, each in its order", () => {
+  const groups = problemGroups([finding("d1.md", "doubt"), finding("b1.md", "broken"), finding("d2.md", "doubt"), finding("b2.md", "broken")]);
+  assert.deepEqual(groups.map((group) => [group.level, group.items.map((each) => each.path)]), [["broken", ["b1.md", "b2.md"]], ["doubt", ["d1.md", "d2.md"]]]);
+  assert.deepEqual(problemGroups([finding("d1.md", "doubt")]).map((group) => group.level), ["doubt"]);
+  assert.equal(problemLabel(finding("a.md", "broken")), "dead link [[gone]]");
+  assert.equal(problemLabel({ ...finding("a.md", "doubt"), kind: "a-kind-to-come", reason: "said as it is" }), "said as it is");
+});
+
+test("the reader finds a line of the file once the header and the blank lines after it are cut", () => {
+  const text = "---\ndescription: a\nupdated: 2026-11-01\n---\n\n- one\n- two [[gone]]\n\n";
+  assert.deepEqual(readerText(text, 7), { lines: ["- one", "- two [[gone]]"], at: 1 });
+  assert.equal(readerText(text, 2).at, -1);
+  assert.equal(readerText(text).at, -1);
+  assert.deepEqual(readerText("no header\r\n[[x]]", 2), { lines: ["no header", "[[x]]"], at: 1 });
 });
