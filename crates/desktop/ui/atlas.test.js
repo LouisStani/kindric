@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, problemLabel, readerText } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, problemLabel, readerText, actionsFor, zoneOf, linkTarget, delegatePrompt } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -153,4 +153,26 @@ test("the reader finds a line of the file once the header and the blank lines af
   assert.equal(readerText(text, 2).at, -1);
   assert.equal(readerText(text).at, -1);
   assert.deepEqual(readerText("no header\r\n[[x]]", 2), { lines: ["no header", "[[x]]"], at: 1 });
+});
+
+// ----- The buttons (decision 540) -----
+
+test("each problem gets the buttons that fit it, and can always be set aside", () => {
+  const of = (kind, path, line = null, reason = "") => actionsFor({ kind, path, line, reason, level: "doubt" });
+  assert.deepEqual(of("old-status", "projets/api/status/old.md"), ["archive", "dismiss"]);
+  assert.deepEqual(of("job-folder-gone", "projets/api/status/old.md", 4), ["archive", "dismiss"]);
+  assert.deepEqual(of("cited-path-gone", "projets/api/status/archive/old.md", 4), ["dismiss"]);
+  assert.deepEqual(of("dead-link", "projets/api/knowledge/a.md", 3, "[[gone]]"), ["relink", "unlink", "dismiss"]);
+  assert.deepEqual(of("big-note", "projets/api/knowledge/fiche.md", null, "126 KB"), ["delegate", "dismiss"]);
+  assert.deepEqual(of("big-note", "skills/roblox/SKILL.md", null, "32 KB"), ["dismiss"]);
+  assert.deepEqual(of("not-indexed", "projets/api/knowledge/b.md"), ["dismiss"]);
+});
+
+test("the zone, the link and the message come from the finding", () => {
+  assert.equal(zoneOf("projets/frieren-rpg/knowledge/fiche.md"), "frieren-rpg");
+  assert.equal(zoneOf("global/regles.md"), null);
+  assert.equal(linkTarget({ reason: "[[roblox/README]]" }), "roblox/README");
+  const prompt = delegatePrompt({ path: "projets/api/knowledge/fiche.md", reason: "126 KB: long for an agent to read" }, "/home/u/.kindric/memory");
+  assert.match(prompt, /^The memory note \/home\/u\/\.kindric\/memory\/projets\/api\/knowledge\/fiche\.md is 126 KB: every agent/);
+  assert.match(prompt, /Do not change notes written by the user\.$/);
 });

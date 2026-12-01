@@ -456,10 +456,63 @@ fn memory_atlas(shared: State<'_, Shared>) -> Result<atlas::Atlas, String> {
 /// What is broken or doubtful in the memory (decision 537), for the atlas, read again at each
 /// opening.
 #[tauri::command(async)]
-fn memory_health(shared: State<'_, Shared>) -> Result<Vec<kindric_core::memory_health::Finding>, String> {
+fn memory_health(shared: State<'_, Shared>) -> Result<Health, String> {
     let _span = shared.trace.span("memory_health");
     let home = std::env::home_dir().ok_or("cannot find the home folder, which the memory's notes cite as ~/")?;
-    Ok(kindric_core::memory_health::check(&atlas::default_root()?, &home, kindric_core::memory_health::today()))
+    let root = atlas::default_root()?;
+    let set_aside = kindric_core::memory_health::dismissed(&dismissed_file()?)?;
+    let (findings, aside): (Vec<_>, Vec<_>) =
+        kindric_core::memory_health::check(&root, &home, kindric_core::memory_health::today()).into_iter().partition(|finding| !set_aside.contains(&finding.key));
+    Ok(Health { findings, set_aside: aside.len(), root: root.to_string_lossy().into_owned() })
+}
+
+/// What the atlas lists, and how many problems the user set aside (« not a problem »).
+#[derive(Serialize)]
+struct Health {
+    findings: Vec<kindric_core::memory_health::Finding>,
+    set_aside: usize,
+    /// The memory's folder, for a message that names a note.
+    root: String,
+}
+
+/// Where the problems set aside are kept: kindric's data, not the memory, which agents read.
+fn dismissed_file() -> Result<PathBuf, String> {
+    Ok(mailbox::data_dir().map_err(|error| error.to_string())?.join("memory-dismissed.json"))
+}
+
+/// « not a problem »: the problem named `key` is no longer listed.
+#[tauri::command(async)]
+fn memory_dismiss(shared: State<'_, Shared>, key: String) -> Result<(), String> {
+    let _span = shared.trace.span("memory_dismiss");
+    kindric_core::memory_health::dismiss(&dismissed_file()?, &key)
+}
+
+/// « put away »: a status note moves to its zone's `status/archive/`; gives its new path.
+#[tauri::command(async)]
+fn memory_archive(shared: State<'_, Shared>, path: String) -> Result<String, String> {
+    let _span = shared.trace.span("memory_archive");
+    atlas::archive_status(&atlas::default_root()?, &path)
+}
+
+/// The notes a dead link may have meant, as links.
+#[tauri::command(async)]
+fn memory_link_choices(shared: State<'_, Shared>, target: String) -> Result<Vec<String>, String> {
+    let _span = shared.trace.span("memory_link_choices");
+    Ok(kindric_core::memory_health::link_choices(&atlas::default_root()?, &target))
+}
+
+/// Points a dead link to `replacement`, or makes it text without one.
+#[tauri::command(async)]
+fn memory_fix_link(shared: State<'_, Shared>, path: String, line: usize, target: String, replacement: Option<String>) -> Result<(), String> {
+    let _span = shared.trace.span("memory_fix_link");
+    kindric_core::memory_health::fix_link(&atlas::default_root()?, &path, line, &target, replacement.as_deref())
+}
+
+/// The folder where the sessions of a memory zone work (its first `directory:`), if it declares one.
+#[tauri::command(async)]
+fn memory_zone_directory(zone: String) -> Result<Option<String>, String> {
+    let home = std::env::home_dir().ok_or("cannot find the home folder")?;
+    Ok(atlas::zone_directory(&atlas::default_root()?, &zone, &home)?.map(|folder| folder.to_string_lossy().into_owned()))
 }
 
 /// The text of one note of the memory, for the atlas; nothing outside the memory.
@@ -2054,6 +2107,11 @@ fn main() -> ExitCode {
             image_bytes,
             memory_atlas,
             memory_health,
+            memory_dismiss,
+            memory_archive,
+            memory_link_choices,
+            memory_fix_link,
+            memory_zone_directory,
             memory_note,
             memory_search,
             memory_index_note,

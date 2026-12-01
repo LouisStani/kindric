@@ -506,3 +506,36 @@ export function readerText(text, line = null) {
   const at = line === null ? -1 : line - 1 - headerLines - dropped;
   return { lines: shown, at: at >= 0 && at < shown.length ? at : -1 };
 }
+
+// ----- The buttons of a problem (decision 540) -----
+
+const STATUS_NOTE = /^projets\/[^/]+\/status\/[^/]+\.md$/;
+const ABOUT_STATUS = new Set(["old-status", "job-folder-gone", "cited-path-gone"]);
+
+// What can be done about a finding, in the order shown: put a status note away, unlink or relink a
+// dead link, give a big note to Claude, and always set it aside.
+export function actionsFor(finding) {
+  const actions = [];
+  if (ABOUT_STATUS.has(finding.kind) && STATUS_NOTE.test(finding.path)) actions.push("archive");
+  if (finding.kind === "dead-link" && finding.line) actions.push("relink", "unlink");
+  if (finding.kind === "big-note" && zoneOf(finding.path)) actions.push("delegate");
+  actions.push("dismiss");
+  return actions;
+}
+
+// `projets/<zone>/…` → the zone; null outside the projects.
+export function zoneOf(path) {
+  return path.match(/^projets\/([^/]+)\//)?.[1] ?? null;
+}
+
+// The target of a dead link's finding: `[[x]]` → `x`.
+export function linkTarget(finding) {
+  return finding.reason.replace(/^\[\[/, "").replace(/\]\]$/, "");
+}
+
+// What a new session is asked about a big note, `root` being the memory's folder.
+export function delegatePrompt(finding, root) {
+  return `The memory note ${root}/${finding.path} is ${finding.reason.split(":")[0]}: every agent that opens it reads all of it. `
+    + "Split it by subject into smaller notes in the same folder, keep every fact, give each new note its line in the zone's INDEX.md, and tell me what moved where. "
+    + "Do not change notes written by the user.";
+}
