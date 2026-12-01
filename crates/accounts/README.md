@@ -250,7 +250,9 @@ kindric-accounts run cx                # start Codex on this account
 How it works:
 
 - The account's directory is its `CODEX_HOME`: Codex keeps its login, sessions and `config.toml` there. `kindric-agent.json` in it says the account runs Codex.
-- `AGENTS.md`, `skills/` and `prompts/` are linked to `~/.codex`, like the shared parts of a Claude account. `~/.codex` is never written, and it is not an account of its own.
+- `AGENTS.md` and `prompts/` are linked to `~/.codex`, like the shared parts of a Claude account. `~/.codex` is never written, and it is not an account of its own.
+- `skills/` is a folder of links, made again before each session (since 3.0.0): one per skill of `~/.codex/skills`, then one per skill of the account's groups. A skill name already taken is left out with a warning. A file or folder you put there yourself is kept, and so is the `.system` folder Codex writes. Before 3.0.0, `skills/` was a link to `~/.codex/skills`: it gives way to the folder.
+- The MCP servers of the account's groups are declared through Codex too, as `mcp_servers.<group>-<server>`, and taken out when a group no longer has them. See [What a group shares](#what-a-group-shares).
 - `run` starts `codex` with `CODEX_HOME` set to the account's directory, without `OPENAI_API_KEY` and `CODEX_API_KEY`, and without the variables of a Claude Code or Codex session (`CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR`, `CLAUDE_JOB_DIR`, `CODEX_THREAD_ID`): the daemon keeps the environment it starts with and hands it to every command of every session. To use an OpenAI key instead of ChatGPT: `printenv OPENAI_API_KEY | kindric-accounts run cx login --with-api-key`. Codex keeps that key itself.
 - Before a session, kindric-accounts declares kindric's MCP server in the account through Codex (`config/batchWrite`, never by writing `config.toml`): `mcp_servers.kindric` runs `kindric mcp --account <name>`, with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` passed on and its tools allowed without asking. Only when the `kindric` in `PATH` can run it, and never for an isolated account. `.kindric-mcp` in the account's directory remembers what was declared, so that Codex is asked again only when it changes.
 - Before a session, kindric-accounts also adds kindric's overview folder (`overview` next to kindric's data) to the account's `sandbox_workspace_write.writable_roots`, through Codex, after the folders already there: `kindric ask` writes its question there from Codex's sandbox. `.kindric-overview` in the account's directory remembers it.
@@ -278,7 +280,8 @@ How it works:
 - OpenCode keeps everything under the four XDG base directories. The account's directory holds `config/`, `data/`, `state/` and `cache/`, and `run` starts `opencode` with `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` pointing at them. `HOME` stays yours. `kindric-agent.json` says the account runs OpenCode.
 - The commands of its sessions would inherit those variables too, and git would no longer read `~/.config/git/config`. So `add` writes `kindric-shell` in the account's directory and names it as the shell in `config/opencode/opencode.json`: OpenCode runs each command with `kindric-shell -c <command>`, which gives the command your own XDG directories back, then runs your `$SHELL`. The same file declares kindric's MCP server, `mcp.kindric`, started through `kindric-shell` as `kindric mcp --account <name>`, when the `kindric` in `PATH` can run it and the account is not isolated. `opencode.json` is written again only while it holds nothing but what kindric-accounts writes; once you change it, `run` leaves it alone and warns when it names another shell or lacks the server, with the block to add.
 - When the `opencode` in your `PATH` is a [mise](https://mise.jdx.dev) shim, mise keeps your own folders: `run` sets `MISE_CONFIG_DIR`, `MISE_DATA_DIR`, `MISE_STATE_DIR` and `MISE_CACHE_DIR` from your XDG directories (else their defaults under `HOME`), unless you set them yourself. With the account's folders, mise would not find the configurations you trusted and would refuse to start.
-- `AGENTS.md`, `agents/`, `agent/`, `commands/` and `command/` are linked to your own OpenCode configuration (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`), like the shared parts of a Claude account. That folder is never written. Skills are not linked: OpenCode does not read them from there.
+- `AGENTS.md`, `agents/`, `agent/`, `commands/` and `command/` are linked to your own OpenCode configuration (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`), like the shared parts of a Claude account. That folder is never written.
+- The skills of the account's groups are linked in `config/opencode/skills/` of the account, where OpenCode reads them (since 3.0.0), and the MCP servers of its groups are written in its `opencode.json` as `<group>-<server>`, started through `kindric-shell`. See [What a group shares](#what-a-group-shares).
 - OpenCode keeps the sessions of an account in a background service on 127.0.0.1, and every service takes the port 49374 unless told otherwise. `add` gives each OpenCode account the first free port from 49375, with `opencode service set port`, so that two accounts and your own OpenCode run at the same time.
 - `run` starts `opencode` without `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `OPENCODE_API_KEY`, and without the variables of a Claude Code or Codex session (`CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR`, `CLAUDE_JOB_DIR`, `CODEX_HOME`, `CODEX_THREAD_ID`): the service keeps the environment it starts with and hands it to every command of every session. OpenCode keeps its keys itself.
 - `status` asks only while the account's service runs, since asking would start it: `opencode auth list` for the login, the running sessions from its API. While the service is stopped, the state is `unknown` and `sessions` is `0`.
@@ -425,6 +428,16 @@ Each group has a folder, `~/.config/kindric-accounts/groups/<group>/` (since 3.0
 | `plugins/<mod>/` | Each folder is a plugin of its own: the mods of the group |
 
 A conversation started by kindric-accounts or kindric gets `--plugin-dir` with the folder of each of its groups, and with its `plugins/` folder when it holds a mod. Subcommands of Claude Code (`claude mcp`, `claude agents`…) get nothing. A closed group shares its folder with its members too. Changes apply from the next launch.
+
+Codex and OpenCode accounts get the skills and the MCP servers of their groups, not the rest (since 3.0.0):
+
+| | Claude Code | Codex | OpenCode |
+| --- | --- | --- | --- |
+| `skills/` | `<group>:<name>` | Linked in the account's `skills/` | Linked in the account's `config/opencode/skills/` |
+| `.mcp.json` | Read by Claude Code | `mcp_servers.<group>-<server>` | `mcp.<group>-<server>` in `opencode.json` |
+| `commands/`, `agents/`, `hooks/`, `plugins/` | Yes | No | No |
+
+For Codex and OpenCode, a stdio server (`command`, `args`, `env`) or an HTTP one (`"type": "http"`, `url`, `headers`) is taken; an SSE one is left out with a warning. `${CLAUDE_PLUGIN_ROOT}` becomes the group's folder; other `${...}` stay as they are. An `opencode.json` you changed is not written again: a warning names the servers it lacks.
 
 The MCP servers you add with `claude mcp add -s user` in an account still come from that account: they go to the accounts that share a group with it. See [Shared MCP servers](#shared-mcp-servers).
 

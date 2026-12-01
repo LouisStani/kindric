@@ -530,7 +530,7 @@ test_codex() {
 	check "fichier de l'agent écrit" json_true '.agent == "codex"' "$dir/kindric-agent.json"
 	check "dossier Codex en 700" test "$(perm_of "$dir")" = 700
 	check "AGENTS.md lié à ~/.codex" test "$(readlink "$dir/AGENTS.md")" = "$HOME/.codex/AGENTS.md"
-	check "skills liés à ~/.codex" test "$(readlink "$dir/skills")" = "$HOME/.codex/skills"
+	check "skills pas liés d'office (dossier fait au lancement)" test ! -e "$dir/skills"
 	check "CLAUDE.md non lié dans un compte Codex" test ! -e "$dir/CLAUDE.md"
 	out=$(ca status --json)
 	check "status --json : compte Codex déconnecté" jq -e --arg d "$dir" \
@@ -539,7 +539,11 @@ test_codex() {
 	check "status : compte Codex connecté" bash -c '"$0" status | grep -qE "^cx +logged in +codex$"' "$SCRIPT"
 	check "status sans codex : compte Codex inconnu" bash -c \
 		'PATH=$1 "$0" status --json | jq -e ".[] | select(.name == \"cx\") | .state == \"unknown\"" >/dev/null' "$SCRIPT" "$SANDBOX/claude-only:$BASE_PATH"
+	mkdir -p "$HOME/.codex/skills/sk-codex" "$HOME/.config/kindric-accounts/groups/all/skills/sk-group"
 	out=$(OPENAI_API_KEY=sk-shell ca run cx login)
+	check "skills : dossier de liens, ~/.codex puis groupes" bash -c \
+		'test -d "$0/skills" && test ! -L "$0/skills" && test "$(readlink "$0/skills/sk-codex")" = "$1/.codex/skills/sk-codex" && test "$(readlink "$0/skills/sk-group")" = "$1/.config/kindric-accounts/groups/all/skills/sk-group"' "$dir" "$HOME"
+	rm -rf -- "$HOME/.codex/skills/sk-codex" "$HOME/.config/kindric-accounts/groups/all/skills"
 	check "run lance codex avec CODEX_HOME" grep -qxF "CODEX_HOME=$dir" <<<"$out"
 	check "run retire OPENAI_API_KEY" grep -qxF "OPENAI=unset" <<<"$out"
 	check "run passe les arguments à codex" grep -qxF "ARGS=login" <<<"$out"
