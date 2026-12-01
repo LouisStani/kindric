@@ -5,8 +5,10 @@
 //! Without `groups.json`, the groups are worked out from the account list and the old `isolated`
 //! list, and nothing is written: only a command that changes a group writes the file.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,16 @@ use crate::registry;
 
 /// The group every new account joins.
 pub const ALL: &str = "all";
+
+/// Names of the plugins kindric already passes to Claude Code (the memory, kindric's own): a
+/// group folder is a plugin of the group's name, so these would clash.
+const RESERVED: [&str; 2] = ["memory", "kindric"];
+
+/// The plugin manifest that makes a group folder a plugin, in `.claude-plugin/`.
+const MANIFEST: &str = "plugin.json";
+
+/// Inside a group folder, one plugin per folder: the mods of the group.
+const MODS: &str = "plugins";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
@@ -86,6 +98,13 @@ impl Groups {
         self.groups_of(account).iter().any(|group| group.closed)
     }
 
+    /// Whether `a` and `b` are members of the same open group: they share their MCP servers.
+    pub fn share_open_group(&self, a: &str, b: &str) -> bool {
+        self.groups.iter().any(|group| {
+            !group.closed && group.members.iter().any(|member| member == a) && group.members.iter().any(|member| member == b)
+        })
+    }
+
     /// Members of closed groups, each once, in the order of the groups.
     pub fn closed_members(&self) -> Vec<String> {
         let mut members: Vec<String> = Vec::new();
@@ -99,6 +118,9 @@ impl Groups {
 
     pub fn create(&self, name: &str, closed: bool) -> Result<Self> {
         registry::validate_new_name(name)?;
+        if RESERVED.contains(&name) {
+            return fail(format!("'{name}' is the name of a plugin of kindric: choose another name for the group"));
+        }
         if self.find(name).is_some() {
             return fail(format!("group already exists: {name}"));
         }
@@ -215,6 +237,82 @@ pub fn update(paths: &Paths, change: impl FnOnce(&Groups) -> Result<Groups>) -> 
         save(paths, &after)?;
     }
     Ok((before, after))
+}
+
+pub fn group_dir(paths: &Paths, name: &str) -> PathBuf {
+    paths.groups_dir().join(name)
+}
+
+fn manifest_of(dir: &std::path::Path) -> PathBuf {
+    dir.join(".claude-plugin").join(MANIFEST)
+}
+
+/// Makes the folder of `name` a plugin of Claude Code, once: an existing manifest is left alone.
+pub fn ensure_dir(paths: &Paths, name: &str) -> io::Result<PathBuf> {
+    let dir = group_dir(paths, name);
+    let manifest = manifest_of(&dir);
+    if !manifest.exists() {
+        files::create_private_dir(&dir.join(".claude-plugin"))?;
+        files::write_atomic(&manifest, &format!("{}\n", serde_json::json!({ "name": name, "version": "0.0.0" })))?;
+    }
+    Ok(dir)
+}
+
+/// Creates the group and its folder. Returns the folder.
+pub fn create_group(paths: &Paths, name: &str, closed: bool) -> Result<PathBuf> {
+    update(paths, |groups| groups.create(name, closed))?;
+    match ensure_dir(paths, name) {
+        Ok(dir) => Ok(dir),
+        Err(error) => fail(format!("group {name} created, but not its folder {}: {error}", group_dir(paths, name).display())),
+    }
+}
+
+/// Deletes the group, and its folder when it holds nothing but what kindric-accounts wrote.
+/// Returns the folder when it was kept.
+pub fn delete_group(paths: &Paths, name: &str) -> Result<Option<PathBuf>> {
+    update(paths, |groups| groups.delete(name))?;
+    let dir = group_dir(paths, name);
+    let manifest = manifest_of(&dir);
+    let _ = fs::remove_file(&manifest);
+    let _ = fs::remove_dir(manifest.parent().unwrap_or(&dir));
+    match fs::remove_dir(&dir) {
+        Ok(()) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => {
+            // Something of the user's is in it: the group is no longer a plugin, its files stay.
+            Ok(Some(dir))
+        },
+    }
+}
+
+/// `--plugin-dir` for the folder of each group of `account`, and for the mods of the group when
+/// it has some, so that its sessions get the skills, MCP servers and mods of their groups.
+/// A problem costs the plugins and is a warning: the session still starts.
+pub fn plugin_args(paths: &Paths, account: &str) -> (Vec<OsString>, Vec<String>) {
+    let groups = match load(paths) {
+        Ok(groups) => groups,
+        Err(error) => return (Vec::new(), vec![format!("plugins of the groups not loaded: {error}")]),
+    };
+    let mut args = Vec::new();
+    let mut warnings = Vec::new();
+    for group in groups.groups_of(account) {
+        let dir = match ensure_dir(paths, &group.name) {
+            Ok(dir) => dir,
+            Err(error) => {
+                warnings.push(format!("plugin of the group {} not loaded: {}: {error}", group.name, group_dir(paths, &group.name).display()));
+                continue;
+            },
+        };
+        args.push(OsString::from("--plugin-dir"));
+        args.push(dir.clone().into_os_string());
+        let mods = dir.join(MODS);
+        let has_mods = fs::read_dir(&mods).is_ok_and(|mut entries| entries.any(|entry| entry.is_ok_and(|entry| entry.path().is_dir())));
+        if has_mods {
+            args.push(OsString::from("--plugin-dir"));
+            args.push(mods.into_os_string());
+        }
+    }
+    (args, warnings)
 }
 
 /// Refuses a member that is neither an account of the list nor `default`.
@@ -353,6 +451,78 @@ mod tests {
         assert_eq!(load(&paths).unwrap().groups[0].members, ["default", "louis", "joe"]);
         forget(&paths, "louis").unwrap();
         assert!(load(&paths).unwrap().groups_of("louis").is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_names_of_kindrics_plugins_are_refused() {
+        let groups = Groups::from_legacy(&[], &[]);
+        for name in RESERVED {
+            assert!(groups.create(name, false).unwrap_err().0.contains("plugin of kindric"), "{name}");
+        }
+    }
+
+    #[test]
+    fn open_groups_share_and_closed_ones_do_not() {
+        let groups = Groups { groups: vec![group(ALL, false, &["a", "b"]), group("duo", false, &["a", "c"]), group("work", true, &["d", "e"])] };
+        assert!(groups.share_open_group("a", "b") && groups.share_open_group("c", "a"));
+        assert!(!groups.share_open_group("b", "c") && !groups.share_open_group("d", "e"));
+    }
+
+    fn plugin_dirs(args: &[OsString]) -> Vec<PathBuf> {
+        args.chunks(2)
+            .map(|pair| {
+                assert_eq!(pair[0], "--plugin-dir");
+                PathBuf::from(&pair[1])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_group_of_the_account_is_a_plugin_and_its_mods_come_when_it_has_some() {
+        let (root, paths) = setup("groups-plugins", &["louis", "pro"], &["pro"]);
+        create_group(&paths, "bench", false).unwrap();
+        update(&paths, |groups| groups.add("bench", "louis")).unwrap();
+        let (args, warnings) = plugin_args(&paths, "louis");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(plugin_dirs(&args), [group_dir(&paths, ALL), group_dir(&paths, "bench")]);
+        let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(manifest_of(&group_dir(&paths, ALL))).unwrap()).unwrap();
+        assert_eq!(manifest, serde_json::json!({ "name": "all", "version": "0.0.0" }));
+
+        fs::create_dir_all(group_dir(&paths, "bench").join("plugins/moda")).unwrap();
+        let (args, _) = plugin_args(&paths, "louis");
+        assert_eq!(plugin_dirs(&args)[2], group_dir(&paths, "bench").join("plugins"));
+
+        let (args, _) = plugin_args(&paths, "pro");
+        assert_eq!(plugin_dirs(&args), [group_dir(&paths, "pro")], "a closed group shares with its members");
+        assert!(plugin_args(&paths, "nobody").0.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_written_by_the_user_is_left_alone() {
+        let (root, paths) = setup("groups-manifest", &[], &[]);
+        let manifest = manifest_of(&group_dir(&paths, ALL));
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(&manifest, "{\"name\":\"all\",\"version\":\"2.0.0\"}").unwrap();
+        ensure_dir(&paths, ALL).unwrap();
+        assert!(fs::read_to_string(&manifest).unwrap().contains("2.0.0"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_group_keeps_its_folder_when_the_user_put_something_in_it() {
+        let (root, paths) = setup("groups-delete", &[], &[]);
+        assert_eq!(create_group(&paths, "empty", false).unwrap(), group_dir(&paths, "empty"));
+        assert_eq!(delete_group(&paths, "empty").unwrap(), None);
+        assert!(!group_dir(&paths, "empty").exists());
+        let dir = create_group(&paths, "full", false).unwrap();
+        fs::create_dir_all(dir.join("skills/x")).unwrap();
+        fs::write(dir.join("skills/x/SKILL.md"), "mine").unwrap();
+        assert_eq!(delete_group(&paths, "full").unwrap(), Some(dir.clone()));
+        assert_eq!(fs::read_to_string(dir.join("skills/x/SKILL.md")).unwrap(), "mine");
+        assert!(!manifest_of(&dir).exists(), "no longer a plugin");
+        assert!(load(&paths).unwrap().find("full").is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

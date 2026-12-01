@@ -72,6 +72,11 @@ impl Paths {
         self.config_dir.join("groups.json")
     }
 
+    /// One folder per group, each a plugin of Claude Code: what the group shares.
+    pub fn groups_dir(&self) -> PathBuf {
+        self.config_dir.join("groups")
+    }
+
     pub fn account_dir(&self, name: &str) -> PathBuf {
         self.data_root.join(name)
     }
