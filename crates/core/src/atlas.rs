@@ -381,6 +381,89 @@ pub fn index_note(root: &Path, path: &str) -> Result<String, String> {
     Ok(line)
 }
 
+/// The folder where the sessions of `zone` work: the first its header declares (`directory:`),
+/// `~` read against `home`; None when it declares none.
+pub fn zone_directory(root: &Path, zone: &str, home: &Path) -> Result<Option<PathBuf>, String> {
+    let folders = kindric_accounts::memory::Memory::at(root.to_path_buf()).folders_of(zone, home).map_err(|error| format!("zone {zone}: {error}"))?;
+    Ok(folders.into_iter().next())
+}
+
+/// The folder of a zone's put-away status notes, from the zone, and its line in `INDEX.md`.
+const ARCHIVE_FOLDER: &str = "status/archive/";
+const ARCHIVE_LINE: &str = "- status/archive/ : old status notes, history only";
+
+/// The file and text of a note kindric may change: inside the memory, not a link, not a decision
+/// (never written again), not a note of the user (no header, or `author: human`, decision 109).
+pub(crate) fn changeable_note(root: &Path, path: &str) -> Result<(PathBuf, String), String> {
+    let file = note_file(root, path)?;
+    if fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(format!("{path} is a link: kindric does not write through it"));
+    }
+    if path.split('/').any(|part| part == "decisions") {
+        return Err(format!("{path} is a decision: decisions are never written again"));
+    }
+    let text = fs::read_to_string(&file).map_err(|error| format!("{path}: {error}"))?;
+    let header = header_of(&text);
+    if header.is_empty() || field(header, "author").is_some_and(|author| author == "human") {
+        return Err(format!("{path} is a note of the user: kindric does not change it"));
+    }
+    Ok((file, text))
+}
+
+/// Puts a status note away (decision 540): `projets/<zone>/status/<name>.md` moves to
+/// `status/archive/`, the lines of `INDEX.md` that name it alone go, and the index gets one line
+/// for the archive once, so the notes there stay indexed. Gives the new path. Refused for anything
+/// but a status note kindric may change, and when a note of that name is already put away.
+pub fn archive_status(root: &Path, path: &str) -> Result<String, String> {
+    let mut parts = path.splitn(3, '/');
+    let (Some(PROJECTS), Some(zone), Some(from_zone)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("{path}: not a note of a project"));
+    };
+    let Some(name) = from_zone.strip_prefix("status/").filter(|name| !name.contains('/')) else {
+        return Err(format!("{path}: only a status note is put away"));
+    };
+    let (file, _) = changeable_note(root, path)?;
+    let zone_dir = root.join(PROJECTS).join(zone);
+    let index_file = zone_dir.join(INDEX);
+    if fs::symlink_metadata(&index_file).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(format!("{PROJECTS}/{zone}/{INDEX} is a link: kindric does not write through it"));
+    }
+    let archive = zone_dir.join(ARCHIVE_FOLDER);
+    let target = archive.join(name);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(format!("{PROJECTS}/{zone}/{ARCHIVE_FOLDER}{name} already exists"));
+    }
+    let index = match fs::read_to_string(&index_file) {
+        Ok(index) => index,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{PROJECTS}/{zone}/{INDEX}: {error}")),
+    };
+    fs::create_dir_all(&archive).map_err(|error| format!("{PROJECTS}/{zone}/{ARCHIVE_FOLDER}: {error}"))?;
+    fs::rename(&file, &target).map_err(|error| format!("{path}: {error}"))?;
+    fs::write(&index_file, index_without(&index, from_zone)).map_err(|error| format!("{PROJECTS}/{zone}/{INDEX}: {error}"))?;
+    Ok(format!("{PROJECTS}/{zone}/{ARCHIVE_FOLDER}{name}"))
+}
+
+/// `index` without the lines that name `from_zone` and no other file, with the archive's line
+/// added at the end when no line names the archive folder alone.
+fn index_without(index: &str, from_zone: &str) -> String {
+    let mut kept: String = index
+        .split_inclusive('\n')
+        .filter(|line| {
+            let words = crate::memory_health::md_words(line);
+            !(words.len() == 1 && words[0].1 == from_zone)
+        })
+        .collect();
+    if !names_alone(&kept, ARCHIVE_FOLDER) {
+        if !kept.is_empty() && !kept.ends_with('\n') {
+            kept.push('\n');
+        }
+        kept.push_str(ARCHIVE_LINE);
+        kept.push('\n');
+    }
+    kept
+}
+
 /// Adds `text` at the end of `file`, which is created if missing: what sessions wrote meanwhile
 /// is kept.
 fn append(file: &Path, text: &str) -> io::Result<()> {
@@ -603,5 +686,55 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(root.join("projets/app/INDEX.md")).unwrap(), "- x\n", "untouched");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_status_note_put_away_leaves_the_index_but_stays_indexed_by_its_folder() {
+        let root = scratch("archive");
+        let index = "- status/old.md : where it was\n- status/now.md : where it is\n- knowledge/a.md, status/old.md : two files\n";
+        write(&root, "projets/api/INDEX.md", index);
+        write(&root, "projets/api/status/old.md", &header("where it was", "2026-11-06"));
+        write(&root, "projets/api/status/now.md", &header("where it is", "2026-12-01"));
+        assert_eq!(archive_status(&root, "projets/api/status/old.md").unwrap(), "projets/api/status/archive/old.md");
+        assert!(!root.join("projets/api/status/old.md").exists());
+        assert!(root.join("projets/api/status/archive/old.md").is_file());
+        let after = fs::read_to_string(root.join("projets/api/INDEX.md")).unwrap();
+        assert_eq!(after, "- status/now.md : where it is\n- knowledge/a.md, status/old.md : two files\n- status/archive/ : old status notes, history only\n");
+        assert!(is_indexed("status/archive/old.md", &after));
+        // A second one: the archive's line is there already.
+        archive_status(&root, "projets/api/status/now.md").unwrap();
+        let again = fs::read_to_string(root.join("projets/api/INDEX.md")).unwrap();
+        assert_eq!(again.matches("status/archive/").count(), 1);
+        let atlas = read(&root);
+        assert!(atlas.systems[0].sun.as_ref().unwrap().notes.iter().all(|note| !note.lost));
+    }
+
+    #[test]
+    fn only_a_status_note_of_claude_not_put_away_yet_is_put_away() {
+        let root = scratch("archive-refused");
+        write(&root, "projets/api/INDEX.md", "- status/ : all\n");
+        write(&root, "projets/api/status/mine.md", "no header, written by the user");
+        write(&root, "projets/api/status/human.md", "---\nauthor: human\n---\n");
+        write(&root, "projets/api/status/twice.md", &header("twice", "2026-11-06"));
+        write(&root, "projets/api/status/archive/twice.md", &header("twice", "2026-11-01"));
+        write(&root, "projets/api/knowledge/a.md", &header("a", "2026-11-06"));
+        assert!(archive_status(&root, "projets/api/status/mine.md").unwrap_err().contains("note of the user"));
+        assert!(archive_status(&root, "projets/api/status/human.md").unwrap_err().contains("note of the user"));
+        assert!(archive_status(&root, "projets/api/status/twice.md").unwrap_err().contains("already exists"));
+        assert!(archive_status(&root, "projets/api/knowledge/a.md").unwrap_err().contains("only a status note"));
+        assert!(archive_status(&root, "projets/api/status/archive/twice.md").unwrap_err().contains("only a status note"));
+        assert!(archive_status(&root, "global/regles.md").unwrap_err().contains("not a note of a project"));
+        assert!(root.join("projets/api/status/mine.md").is_file());
+        assert_eq!(fs::read_to_string(root.join("projets/api/INDEX.md")).unwrap(), "- status/ : all\n");
+    }
+
+    #[test]
+    fn a_zone_works_in_the_first_folder_it_declares() {
+        let root = scratch("zone-directory");
+        let home = root.join("h");
+        write(&root, "projets/api/claude.md", "---\ndirectory: ~/Dev/api, ~/Srv/api\n---\nrules\n");
+        write(&root, "projets/bare/claude.md", "---\naccess: skills/rust\n---\n");
+        assert_eq!(zone_directory(&root, "api", &home).unwrap(), Some(home.join("Dev").join("api")));
+        assert_eq!(zone_directory(&root, "bare", &home).unwrap(), None);
     }
 }

@@ -167,6 +167,12 @@ impl Memory {
         Ok(names)
     }
 
+    /// The folders a zone declares in its header (`directory:`), `~` read against `home`: where
+    /// its sessions work.
+    pub fn folders_of(&self, zone: &str, home: &Path) -> io::Result<Vec<PathBuf>> {
+        self.declared_folders(zone, home)
+    }
+
     /// The `directory:` folders of a zone's header, `~` read against `home`. A folder that is not
     /// absolute is an error: it would depend on where the session starts.
     fn declared_folders(&self, zone: &str, home: &Path) -> io::Result<Vec<PathBuf>> {
@@ -675,6 +681,18 @@ mod tests {
         assert_eq!(zone_of(&memory, &home, "Dev/api2").as_deref(), Some("dev"), "compared by component");
         assert_eq!(zone_of(&memory, &home, "Dev").as_deref(), Some("dev"));
         assert_eq!(zone_of(&memory, &home, ""), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_folders_of_a_zone_are_those_its_header_declares() {
+        let root = scratch("folders-of");
+        let home = root.join("h");
+        zone_with(&root, "api", "---\ndirectory: ~/Dev/api, ~/Srv/api\n---\nrules\n");
+        zone_with(&root, "bare", "---\naccess: skills/rust\n---\n");
+        let memory = Memory::at(root.clone());
+        assert_eq!(memory.folders_of("api", &home).unwrap(), vec![home.join("Dev").join("api"), home.join("Srv").join("api")]);
+        assert!(memory.folders_of("bare", &home).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

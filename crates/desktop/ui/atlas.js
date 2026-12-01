@@ -36,6 +36,10 @@ import {
   sunPaths,
   problemGroups,
   readerText,
+  actionsFor,
+  zoneOf,
+  linkTarget,
+  delegatePrompt,
 } from "./atlas-scene.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -47,6 +51,7 @@ const DOUBT = "255,176,46";
 // How bright a sound note stays once the problems are read.
 const SOUND_DIM = 0.3;
 const LEVEL_NAMES = { broken: "broken", doubt: "to check" };
+const ACTION_NAMES = { archive: "put away", relink: "pick the right note", unlink: "remove the link", delegate: "give it to Claude", dismiss: "not a problem" };
 
 const SEARCH_MS = 200;
 const FLIGHT_MS = 1600;
@@ -179,7 +184,9 @@ function shade(context, x, y, radius, ux, uy, planet) {
 // ----- The window -----
 
 export class AtlasWindow {
-  constructor(dialog, { onError }) {
+  // `onDelegate({ directory, prompt })`: a new session in that folder, asked that (« give it to
+  // Claude »).
+  constructor(dialog, { onError, onDelegate = () => {} }) {
     this.dialog = dialog;
     this.canvas = dialog.querySelector(".atlas-map");
     this.context = this.canvas.getContext("2d");
@@ -189,6 +196,7 @@ export class AtlasWindow {
     this.search = dialog.querySelector(".atlas-search");
     this.problems = dialog.querySelector(".atlas-problems");
     this.onError = onError;
+    this.onDelegate = onDelegate;
     // The title of a session the user knows, from the app's list: (account, session id) → title.
     this.titleOf = () => null;
     // Note path → the sessions that read or wrote it in the last day (`memory_uses`).
@@ -222,6 +230,12 @@ export class AtlasWindow {
     // Note path → "broken" or "doubt" (`memory_health`); empty until read.
     this.health = new Map();
     this.findings = [];
+    this.setAside = 0;
+    this.memoryRoot = "";
+    // Where the list had the focus when a problem was opened from it (-1: not from the list), and
+    // whether a button just dealt with that problem.
+    this.listFocus = -1;
+    this.afterAct = false;
     this.counted = "";
     this.searchRequest = 0;
     this.drawn = [];
@@ -354,16 +368,18 @@ export class AtlasWindow {
   // What is broken or doubtful (decision 537): listed and ringed once read, without holding the
   // map back. Nothing is shown when it cannot be read.
   async loadHealth() {
-    let findings;
+    let health;
     try {
-      findings = await invoke("memory_health");
+      health = await invoke("memory_health");
     } catch (error) {
       this.say(`${error}`);
       return;
     }
     if (!this.dialog.open || !this.scene) return;
-    this.findings = findings;
-    this.health = healthByPath(findings);
+    this.findings = health.findings;
+    this.setAside = health.set_aside;
+    this.memoryRoot = health.root;
+    this.health = healthByPath(health.findings);
     this.showCount();
     this.showProblems();
   }
@@ -371,7 +387,8 @@ export class AtlasWindow {
   showCount() {
     const groups = problemGroups(this.findings);
     const problems = groups.map((group) => `${group.items.length} ${LEVEL_NAMES[group.level]}`).join(" · ");
-    this.title.textContent = `${this.counted}${problems ? ` · ${problems}` : ""}${this.notRead}`;
+    const aside = this.setAside > 0 ? ` · ${this.setAside} set aside` : "";
+    this.title.textContent = `${this.counted}${problems ? ` · ${problems}` : ""}${aside}${this.notRead}`;
   }
 
   // The list beside the map: the broken notes, then those to check. A click, or Enter, flies to the
@@ -393,7 +410,7 @@ export class AtlasWindow {
         what.className = "atlas-problem-what";
         what.textContent = problemLabel(finding);
         button.append(where, what);
-        button.addEventListener("click", () => this.goToProblem(finding));
+        button.addEventListener("click", () => this.goToProblem(finding, true));
         const item = document.createElement("li");
         item.append(button);
         list.append(item);
@@ -404,6 +421,12 @@ export class AtlasWindow {
     this.problems.replaceChildren(...sections);
     this.problems.hidden = sections.length === 0;
     this.fitCanvas();
+    // Once a problem opened from the list was dealt with: the one that took its place.
+    if (this.afterAct && this.listFocus >= 0) {
+      const buttons = this.problems.querySelectorAll("button");
+      buttons[Math.min(this.listFocus, buttons.length - 1)]?.focus();
+    }
+    this.afterAct = false;
   }
 
   // Up and down the list with the arrows; the map's own keys stay out of it.
@@ -422,8 +445,10 @@ export class AtlasWindow {
 
   // Flies to the note of a finding and opens it at its line: a planet, a status of a sun, or a
   // project's INDEX.md, read from its sun.
-  goToProblem(finding) {
+  // `fromList`: the focus goes to the reader's first button, and back to the list once acted.
+  goToProblem(finding, fromList = false) {
     if (!this.scene) return;
+    this.listFocus = fromList ? [...this.problems.querySelectorAll("button")].indexOf(document.activeElement) : -1;
     for (const system of this.scene.systems) {
       const planet = system.planets.find((each) => each.note.path === finding.path);
       if (planet) {
@@ -802,7 +827,7 @@ export class AtlasWindow {
       const problem = document.createElement("p");
       problem.className = `atlas-problem atlas-problem-${each.level}`;
       problem.textContent = `${LEVEL_NAMES[each.level]}${each.line ? ` · l.${each.line}` : ""} · ${problemLabel(each)}`;
-      head.append(problem);
+      head.append(problem, this.actionButtons(each, note));
     }
     if (note.lost) head.append(this.repairButton(note, planet));
     const uses = this.uses.get(note.path);
@@ -812,6 +837,8 @@ export class AtlasWindow {
     this.reader.replaceChildren(head, body);
     this.reader.hidden = false;
     this.findMiddle();
+    // Opened from the list: the focus goes to what can be done about it.
+    if (finding && this.listFocus >= 0) head.querySelector(".atlas-actions button")?.focus();
     let text;
     try {
       text = await invoke("memory_note", { path: note.path });
@@ -827,6 +854,99 @@ export class AtlasWindow {
       return shown;
     }));
     if (at >= 0) body.children[at].scrollIntoView({ block: "center" });
+  }
+
+  // The buttons of a problem (decision 540); what they did replaces them.
+  actionButtons(finding, note) {
+    const row = document.createElement("p");
+    row.className = "atlas-actions";
+    for (const action of actionsFor(finding)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = ACTION_NAMES[action];
+      button.addEventListener("click", () => this.act(action, finding, note, row));
+      row.append(button);
+    }
+    return row;
+  }
+
+  async act(action, finding, note, row) {
+    for (const button of row.querySelectorAll("button")) button.disabled = true;
+    const done = (text) => {
+      const said = document.createElement("p");
+      said.className = "muted atlas-repaired";
+      said.textContent = text;
+      row.replaceWith(said);
+    };
+    try {
+      if (action === "dismiss") {
+        await invoke("memory_dismiss", { key: finding.key });
+        done("set aside: no longer listed");
+        this.afterAct = true;
+      } else if (action === "archive") {
+        const moved = await invoke("memory_archive", { path: finding.path });
+        note.path = moved;
+        done(`put away: ${moved}`);
+        this.afterAct = true;
+      } else if (action === "unlink") {
+        await invoke("memory_fix_link", { path: finding.path, line: finding.line, target: linkTarget(finding), replacement: null });
+        await this.reopen(note);
+        this.afterAct = true;
+      } else if (action === "relink") {
+        await this.offerChoices(finding, note, row);
+        return;
+      } else if (action === "delegate") {
+        const directory = await invoke("memory_zone_directory", { zone: zoneOf(finding.path) });
+        if (!directory) throw new Error(`the zone ${zoneOf(finding.path)} declares no folder (directory: in its claude.md)`);
+        this.dialog.close();
+        this.onDelegate({ directory, prompt: delegatePrompt(finding, this.memoryRoot) });
+        return;
+      }
+    } catch (error) {
+      for (const button of row.querySelectorAll("button")) button.disabled = false;
+      this.say(`${error.message ?? error}`);
+      return;
+    }
+    await this.loadHealth();
+  }
+
+  // The notes a dead link may have meant, one button each; none: only removing it is left.
+  async offerChoices(finding, note, row) {
+    const target = linkTarget(finding);
+    const choices = await invoke("memory_link_choices", { target });
+    const list = document.createElement("p");
+    list.className = "atlas-actions";
+    if (choices.length === 0) {
+      list.textContent = `no note is named like ${target}: remove the link, or set it aside`;
+      for (const button of row.querySelectorAll("button")) button.disabled = button.textContent === ACTION_NAMES.relink;
+      row.after(list);
+      return;
+    }
+    for (const choice of choices) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = `[[${choice}]]`;
+      button.addEventListener("click", async () => {
+        try {
+          await invoke("memory_fix_link", { path: finding.path, line: finding.line, target, replacement: choice });
+        } catch (error) {
+          this.say(`${error.message ?? error}`);
+          return;
+        }
+        await this.reopen(note);
+        this.afterAct = true;
+        await this.loadHealth();
+      });
+      list.append(button);
+    }
+    row.replaceWith(list);
+    list.querySelector("button").focus();
+  }
+
+  // The note read again once kindric changed it.
+  async reopen(note) {
+    const planet = this.focus.planet?.note === note ? this.focus.planet : null;
+    await this.showNote(note, planet);
   }
 
   // Who read or wrote the note in the last day (decision 337), newest first.

@@ -1,7 +1,9 @@
 //! What is wrong in the memory (decision 537), for the atlas. A finding is `Broken` only when the
 //! files prove it; what is only a suspicion is a `Doubt`, with its reason. Nothing here writes.
 
+use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -58,6 +60,29 @@ pub struct Finding {
     pub kind: Kind,
     /// What is wrong, in a few words: the dead link, the missing file, the age.
     pub reason: String,
+    /// Names the problem across readings, to set it aside (`dismiss`): `kind|path|reason`, the
+    /// date the note was written instead of the reason for an old status, whose age grows daily.
+    pub key: String,
+}
+
+impl Kind {
+    /// The name it is serialized with.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DeadLink => "dead-link",
+            Self::IndexedMissing => "indexed-missing",
+            Self::NotIndexed => "not-indexed",
+            Self::SupersedesMissing => "supersedes-missing",
+            Self::JobFolderGone => "job-folder-gone",
+            Self::CitedPathGone => "cited-path-gone",
+            Self::OldStatus => "old-status",
+            Self::BigNote => "big-note",
+        }
+    }
+}
+
+fn key_of(kind: Kind, path: &str, detail: &str) -> String {
+    format!("{}|{path}|{detail}", kind.name())
 }
 
 /// Every finding of the memory under `root`; `home` expands `~/` in cited paths, `today` is in
@@ -121,7 +146,7 @@ impl Note {
             Kind::DeadLink | Kind::IndexedMissing | Kind::NotIndexed | Kind::SupersedesMissing | Kind::JobFolderGone => Level::Broken,
             Kind::CitedPathGone | Kind::OldStatus | Kind::BigNote => Level::Doubt,
         };
-        Finding { level, path: self.path.clone(), line, kind, reason }
+        Finding { level, path: self.path.clone(), line, kind, key: key_of(kind, &self.path, &reason), reason }
     }
 }
 
@@ -204,7 +229,7 @@ fn is_path_character(character: char) -> bool {
 
 /// The words of a line that end with `.md`, with where each starts: runs of letters, digits and
 /// `-_./`.
-fn md_words(line: &str) -> Vec<(usize, &str)> {
+pub(crate) fn md_words(line: &str) -> Vec<(usize, &str)> {
     let mut words = Vec::new();
     let mut start = None;
     for (at, character) in line.char_indices().chain([(line.len(), ' ')]) {
@@ -318,7 +343,10 @@ fn old_status(status: &Note, today: i64, decision_days: &[String]) -> Option<Fin
     let updated = field(header_of(&status.text), "updated")?;
     let age = today - day_number(&updated)?;
     let since = decision_days.iter().filter(|day| day.as_str() > updated.as_str()).count();
-    (age > OLD_STATUS_DAYS && since > 0).then(|| status.finding(None, Kind::OldStatus, format!("not written to for {age} days, {since} decisions since")))
+    (age > OLD_STATUS_DAYS && since > 0).then(|| Finding {
+        key: key_of(Kind::OldStatus, &status.path, &updated),
+        ..status.finding(None, Kind::OldStatus, format!("not written to for {age} days, {since} decisions since"))
+    })
 }
 
 /// The paths of the home folder a line cites: words that start with `~/` or `/home/`, without a
@@ -361,6 +389,101 @@ fn cited_paths_gone(status: &Note, home: &Path) -> Vec<Finding> {
             status.finding(Some(number), kind, path)
         })
         .collect()
+}
+
+/// The keys of the problems set aside, kept in `file` (a JSON list); none when it is missing.
+pub fn dismissed(file: &Path) -> Result<HashSet<String>, String> {
+    match fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str::<Vec<String>>(&text).map(|keys| keys.into_iter().collect()).map_err(|error| format!("{}: {error}", file.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
+}
+
+/// Sets the problem named `key` aside for good (« not a problem »): added to `file`, written whole
+/// to a file beside it, then put in its place.
+pub fn dismiss(file: &Path, key: &str) -> Result<(), String> {
+    let mut keys: Vec<String> = dismissed(file)?.into_iter().collect();
+    if keys.iter().any(|kept| kept == key) {
+        return Ok(());
+    }
+    keys.push(key.to_owned());
+    keys.sort();
+    let text = serde_json::to_string_pretty(&keys).map_err(|error| error.to_string())?;
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
+    let beside = file.with_extension("json.new");
+    fs::write(&beside, text).map_err(|error| format!("{}: {error}", beside.display()))?;
+    fs::rename(&beside, file).map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// The notes a dead link may have meant: those whose file is named like its last part, each
+/// written as the shortest end of its path no other note has. Those of the link's project first.
+pub fn link_choices(root: &Path, target: &str) -> Vec<String> {
+    let names: Vec<String> = memory_notes(root).iter().map(|note| note.path.strip_suffix(".md").unwrap_or(&note.path).to_owned()).collect();
+    let wanted = target.trim().rsplit('/').next().unwrap_or_default().trim_end_matches(".md").to_lowercase();
+    let project = target.split('/').next().unwrap_or_default().to_lowercase();
+    let mut choices: Vec<(bool, String)> = names
+        .iter()
+        .filter(|name| name.rsplit('/').next().is_some_and(|last| last.to_lowercase() == wanted))
+        .map(|name| (!name.to_lowercase().split('/').any(|part| part == project), shortest_unique_end(name, &names)))
+        .collect();
+    choices.sort();
+    choices.into_iter().map(|(_, choice)| choice).collect()
+}
+
+/// The fewest last parts of `name` that no other of `names` ends with.
+fn shortest_unique_end(name: &str, names: &[String]) -> String {
+    let parts: Vec<&str> = name.split('/').collect();
+    for count in 1..parts.len() {
+        let end = parts[parts.len() - count..].join("/").to_lowercase();
+        let tail = format!("/{end}");
+        let others = names.iter().filter(|other| other.as_str() != name).any(|other| {
+            let other = other.to_lowercase();
+            other == end || other.ends_with(&tail)
+        });
+        if !others {
+            return parts[parts.len() - count..].join("/");
+        }
+    }
+    name.to_owned()
+}
+
+/// Repairs the dead link `[[target]]` on line `line` (from 1) of the note at `path`: it points to
+/// `replacement`, its alias and part kept, or with none it becomes text, its alias else its
+/// target. Refused when the line no longer holds that link, and for what kindric does not change.
+pub fn fix_link(root: &Path, path: &str, line: usize, target: &str, replacement: Option<&str>) -> Result<(), String> {
+    let (file, text) = crate::atlas::changeable_note(root, path)?;
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+    let changed = line
+        .checked_sub(1)
+        .and_then(|index| lines.get(index))
+        .and_then(|old| relinked(old, target, replacement))
+        .ok_or_else(|| format!("{path}: line {line} no longer holds [[{target}]]; the note changed, read it again"))?;
+    lines[line - 1] = changed;
+    fs::write(&file, lines.concat()).map_err(|error| format!("{path}: {error}"))
+}
+
+/// `line` with its first `[[target…]]` pointed to `replacement`, or made text; None without one.
+fn relinked(line: &str, target: &str, replacement: Option<&str>) -> Option<String> {
+    let mut from = 0;
+    while let Some(start) = line[from..].find("[[").map(|at| from + at) {
+        let inner_start = start + 2;
+        let end = inner_start + line[inner_start..].find("]]")?;
+        let inner = &line[inner_start..end];
+        let cut = inner.find(['|', '#']).unwrap_or(inner.len());
+        if inner[..cut].trim() == target {
+            let rest = &inner[cut..];
+            let new = match replacement {
+                Some(replacement) => format!("[[{replacement}{rest}]]"),
+                None => rest.rsplit_once('|').map_or_else(|| target.to_owned(), |(_, alias)| alias.to_owned()),
+            };
+            return Some(format!("{}{new}{}", &line[..start], &line[end + 2..]));
+        }
+        from = end + 2;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -528,5 +651,76 @@ mod tests {
         write(&root, "projets/api/status/archive/old.md", "---\nupdated: 2026-11-01\n---\n- ~/gone/folder\n");
         write(&root, "projets/api/decisions/2026-11-20-001.md", "a choice");
         assert!(check(&root, &root, day("2026-12-01")).is_empty());
+    }
+
+    // The buttons of the atlas (decision 540).
+
+    const CLAUDE: &str = "---\ndescription: a note\nauthor: claude\nupdated: 2026-12-01\n---\n";
+
+    #[test]
+    fn a_problem_keeps_its_key_while_an_old_status_grows_older() {
+        let root = scratch("keys");
+        write(&root, "projets/api/INDEX.md", "- status/ : all\n- decisions/ : all\n- knowledge/ : all\n");
+        write(&root, "projets/api/status/old.md", "---\nupdated: 2026-11-06\n---\n");
+        write(&root, "projets/api/decisions/2026-11-20-001.md", "a choice");
+        write(&root, "projets/api/knowledge/a.md", "[[gone]]\n");
+        let keys = |today: &str| check(&root, &root, day(today)).into_iter().map(|finding| finding.key).collect::<Vec<_>>();
+        let first = keys("2026-12-01");
+        assert_eq!(first, vec!["dead-link|projets/api/knowledge/a.md|[[gone]]".to_owned(), "old-status|projets/api/status/old.md|2026-11-06".to_owned()]);
+        assert_eq!(keys("2026-12-09"), first);
+    }
+
+    #[test]
+    fn a_problem_set_aside_is_kept_once_in_its_file() {
+        let root = scratch("dismiss");
+        let file = root.join("kindric").join("memory-dismissed.json");
+        assert!(dismissed(&file).unwrap().is_empty());
+        dismiss(&file, "big-note|projets/api/knowledge/fiche.md|25 KB").unwrap();
+        dismiss(&file, "big-note|projets/api/knowledge/fiche.md|25 KB").unwrap();
+        dismiss(&file, "dead-link|a.md|[[x]]").unwrap();
+        let kept = dismissed(&file).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains("dead-link|a.md|[[x]]"));
+        fs::write(&file, "not json").unwrap();
+        assert!(dismissed(&file).unwrap_err().contains("memory-dismissed.json"));
+    }
+
+    #[test]
+    fn a_dead_link_is_offered_the_notes_of_its_name_those_of_its_project_first() {
+        let root = scratch("choices");
+        write(&root, "projets/robot/knowledge/design.md", CLAUDE);
+        write(&root, "projets/api/knowledge/design.md", CLAUDE);
+        write(&root, "projets/robot/knowledge/fiche.md", CLAUDE);
+        assert_eq!(link_choices(&root, "robot/design"), vec!["robot/knowledge/design", "api/knowledge/design"]);
+        assert_eq!(link_choices(&root, "fiche"), vec!["fiche"]);
+        assert!(link_choices(&root, "roblox/README").is_empty());
+    }
+
+    #[test]
+    fn a_dead_link_is_pointed_elsewhere_or_made_text() {
+        let root = scratch("fix");
+        let text = format!("{CLAUDE}- see [[robot/design|the design]] and [[robot/design#rules]]\n- [[roblox/README|README Roblox]], [[roblox/README]]\n");
+        write(&root, "projets/robot/knowledge/fiche.md", &text);
+        fix_link(&root, "projets/robot/knowledge/fiche.md", 6, "robot/design", Some("robot/knowledge/design")).unwrap();
+        fix_link(&root, "projets/robot/knowledge/fiche.md", 7, "roblox/README", None).unwrap();
+        fix_link(&root, "projets/robot/knowledge/fiche.md", 7, "roblox/README", None).unwrap();
+        let fixed = fs::read_to_string(root.join("projets/robot/knowledge/fiche.md")).unwrap();
+        assert_eq!(fixed, format!("{CLAUDE}- see [[robot/knowledge/design|the design]] and [[robot/design#rules]]\n- README Roblox, roblox/README\n"));
+    }
+
+    #[test]
+    fn a_link_is_not_repaired_in_a_changed_line_a_decision_or_a_note_of_the_user() {
+        let root = scratch("fix-refused");
+        write(&root, "projets/api/knowledge/a.md", &format!("{CLAUDE}[[gone]]\n"));
+        write(&root, "projets/api/knowledge/mine.md", "[[gone]]\n");
+        write(&root, "projets/api/knowledge/human.md", "---\nauthor: human\n---\n[[gone]]\n");
+        write(&root, "projets/api/decisions/2026-11-01-001.md", &format!("{CLAUDE}[[gone]]\n"));
+        assert!(fix_link(&root, "projets/api/knowledge/a.md", 5, "gone", None).unwrap_err().contains("no longer holds"));
+        assert!(fix_link(&root, "projets/api/knowledge/a.md", 60, "gone", None).unwrap_err().contains("no longer holds"));
+        assert!(fix_link(&root, "projets/api/knowledge/mine.md", 1, "gone", None).unwrap_err().contains("note of the user"));
+        assert!(fix_link(&root, "projets/api/knowledge/human.md", 4, "gone", None).unwrap_err().contains("note of the user"));
+        assert!(fix_link(&root, "projets/api/decisions/2026-11-01-001.md", 6, "gone", None).unwrap_err().contains("decision"));
+        assert!(fix_link(&root, "../outside.md", 1, "gone", None).is_err());
+        assert_eq!(fs::read_to_string(root.join("projets/api/knowledge/mine.md")).unwrap(), "[[gone]]\n");
     }
 }

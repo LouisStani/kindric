@@ -792,13 +792,15 @@ function ago(seconds) {
   return `${Math.floor(seconds / 86400)}d ago`;
 }
 
-function openNewSessionForm() {
+// `directory` instead of the tab's folder; the message that waits for the session is dropped.
+function openNewSessionForm(directory = null) {
   const form = document.getElementById("new-form");
   const fields = form.elements;
   const project = panes.activeTab().project;
+  pendingPrompt = null;
   newAccount.forget();
   newAccount.show(project, lastView.accounts);
-  fields.directory.value = project ? project.directory : "~";
+  fields.directory.value = directory ?? (project ? project.directory : "~");
   sessionDirectory.reset();
   fields.name.value = "";
   document.getElementById("new-message").textContent = "";
@@ -873,8 +875,36 @@ async function startNewSession(event) {
     return;
   }
   dialog.close();
+  const prompt = pendingPrompt;
+  pendingPrompt = null;
   await openSession(created);
   if (created.warnings.length > 0) setStatus(created.warnings.join(" · "));
+  if (prompt) sayOnceDrawn(created, prompt).catch((error) => setStatus(`${error.message ?? error}`));
+}
+
+// « give it to Claude » from the atlas (decision 540): the form of a new session in the zone's
+// folder, and the message typed into it once it runs.
+let pendingPrompt = null;
+
+function delegateToClaude({ directory, prompt }) {
+  openNewSessionForm(directory);
+  pendingPrompt = prompt;
+  document.getElementById("new-message").textContent = "once started, the session is asked to split the note";
+}
+
+// Types `text` into a session just started, once its pane shows it drawn: typed earlier, Claude
+// Code would not be there yet to read it.
+async function sayOnceDrawn(session, text) {
+  const key = { account: session.account, short_id: session.short_id };
+  for (let tries = 0; tries < 60; tries += 1) {
+    const view = panes.viewShowing(key);
+    if (view && !view.waiting) {
+      await new Promise((done) => setTimeout(done, 1500));
+      return typePrompt(key, text);
+    }
+    await new Promise((done) => setTimeout(done, 500));
+  }
+  throw new Error("the new session did not show: its message was not sent");
 }
 
 function openProjectForm() {
@@ -1293,7 +1323,7 @@ const dialogLaunch = new AccountList(document.getElementById("quick-launch"), {
 const tabLaunch = new AccountList(document.getElementById("quick"), {
   labelsOf: accountLabels,
   onStart: startInProject,
-  onForm: openNewSessionForm,
+  onForm: () => openNewSessionForm(),
   onTrust: askTrust,
 });
 // The account of the full form: picked only, the session starts when the form is sent.
@@ -1353,7 +1383,7 @@ const panes = new Panes(document.getElementById("panes"), document.getElementByI
 const artifactsWindow = new ArtifactsWindow(document.getElementById("artifacts"), { onError: setStatus });
 const changesWindow = new ChangesWindow(document.getElementById("changes"));
 const worktreesWindow = new WorktreesWindow(document.getElementById("worktrees"));
-const atlasWindow = new AtlasWindow(document.getElementById("atlas"), { onError: setStatus });
+const atlasWindow = new AtlasWindow(document.getElementById("atlas"), { onError: setStatus, onDelegate: delegateToClaude });
 // From the overview, every session is searched; from a tab, its sessions.
 const historyWindow = new HistoryWindow(document.getElementById("history"), {
   search: (query, search) => invoke("search_history", { tab: panes.state === null || panes.state.overview ? null : panes.state.active, query, search }),
