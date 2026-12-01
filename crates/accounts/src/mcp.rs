@@ -67,7 +67,7 @@ fn foreign_servers(paths: &Paths, name: &str) -> Result<Option<(Servers, Vec<Str
     let mut merged = Servers::new();
     let mut warnings = Vec::new();
     for other in registry::list_accounts(paths)? {
-        if other == name || !groups.share_open_group(name, &other) {
+        if other == name || !groups.share_group(name, &other) {
             continue;
         }
         match read_state(paths, &other) {
@@ -97,17 +97,22 @@ fn write(file: &Path, content: &str) -> io::Result<()> {
     files::write_atomic(file, content)
 }
 
-/// Prepares the shared MCP file of `name`. An isolated account gives nothing and gets
-/// an empty file. A write failure means Claude Code starts without shared servers.
+/// Prepares the shared MCP file of `name`: the servers of the accounts it shares a group with.
+/// An isolated account, a member of a closed group, gets those of its group only, and always a
+/// file, empty when there is nothing. A write failure means Claude Code starts without shared
+/// servers.
 pub fn prepare(paths: &Paths, name: &str) -> Result<SharedMcp> {
     let file = paths.shared_mcp_file(name);
-    if registry::is_isolated(paths, name)? {
-        let file = write(&file, EMPTY).ok().map(|()| file);
-        return Ok(SharedMcp { file, warnings: Vec::new() });
-    }
-    let Some((servers, warnings)) = foreign_servers(paths, name)? else {
-        return Ok(SharedMcp { file: None, warnings: Vec::new() });
+    let isolated = registry::is_isolated(paths, name)?;
+    let (servers, warnings) = match foreign_servers(paths, name)? {
+        Some(found) => found,
+        None if isolated => (Servers::new(), Vec::new()),
+        None => return Ok(SharedMcp { file: None, warnings: Vec::new() }),
     };
+    if servers.is_empty() && isolated {
+        let file = write(&file, EMPTY).ok().map(|()| file);
+        return Ok(SharedMcp { file, warnings });
+    }
     if servers.is_empty() {
         if file.exists() {
             let _ = write(&file, EMPTY);
@@ -185,6 +190,29 @@ mod tests {
         .unwrap();
         prepare(&paths, "me").unwrap();
         assert_eq!(shared(&paths, "me")["mcpServers"], serde_json::json!({ "shared": {} }));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_members_of_a_closed_group_share_with_each_other_only() {
+        let (root, paths) = setup("mcp-closed", &[
+            ("work1", Some(r#"{"mcpServers":{"jira":{}}}"#)),
+            ("work2", Some(r#"{"mcpServers":{"slack":{}}}"#)),
+            ("perso", Some(r#"{"mcpServers":{"buffer":{}}}"#)),
+            ("alone", Some(r#"{"mcpServers":{"secret":{}}}"#)),
+        ]);
+        fs::write(
+            paths.groups_file(),
+            r#"{"groups":[{"name":"all","members":["perso"]},{"name":"work","closed":true,"members":["work1","work2"]},{"name":"solo","closed":true,"members":["alone"]}]}"#,
+        )
+        .unwrap();
+        prepare(&paths, "work1").unwrap();
+        assert_eq!(shared(&paths, "work1")["mcpServers"], serde_json::json!({ "slack": {} }));
+        prepare(&paths, "perso").unwrap();
+        assert!(!paths.shared_mcp_file("perso").exists(), "nothing for perso from the closed groups");
+        let alone = prepare(&paths, "alone").unwrap();
+        assert_eq!(alone.file, Some(paths.shared_mcp_file("alone")), "an isolated account always gets a file");
+        assert_eq!(fs::read_to_string(paths.shared_mcp_file("alone")).unwrap(), EMPTY);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -296,7 +296,7 @@ Add an MCP server once, in any account, with the user scope:
 claude mcp add -s user --transport http sentry https://mcp.sentry.dev/mcp
 ```
 
-Every account that shares an open group with it gets it on its next launch: every account, while they are all in `all`. Remove it from the account where you added it and it disappears everywhere on the next launch.
+Every account that shares a group with it gets it on its next launch: every account, while they are all in `all`. Remove it from the account where you added it and it disappears everywhere on the next launch.
 
 At each launch, kindric-accounts reads the `mcpServers` of the other accounts, merges them into its own file and passes it with `--mcp-config`. It never writes to Claude Code's files.
 
@@ -426,7 +426,7 @@ Each group has a folder, `~/.config/kindric-accounts/groups/<group>/` (since 3.0
 
 A conversation started by kindric-accounts or kindric gets `--plugin-dir` with the folder of each of its groups, and with its `plugins/` folder when it holds a mod. Subcommands of Claude Code (`claude mcp`, `claude agents`…) get nothing. A closed group shares its folder with its members too. Changes apply from the next launch.
 
-The MCP servers you add with `claude mcp add -s user` in an account still come from that account: they go to the accounts that share an open group with it. See [Shared MCP servers](#shared-mcp-servers).
+The MCP servers you add with `claude mcp add -s user` in an account still come from that account: they go to the accounts that share a group with it. See [Shared MCP servers](#shared-mcp-servers).
 
 `group delete` removes the folder when it holds nothing but `plugin.json`. Otherwise it removes `plugin.json` only, and leaves your files where they are.
 
@@ -436,13 +436,13 @@ An isolated account may not read the folders of the groups it is not in.
 
 ### Isolated accounts
 
-The members of a closed group are isolated. For now, each one is kept apart from every other account, members of its own group included.
+The members of a closed group are isolated: kept apart from every account outside their group. Between themselves, they share their MCP servers and may read each other's folders. They do not send each other messages yet.
 
-An isolated account gives its MCP servers to no other account and receives none from them. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
+An isolated account gives its MCP servers to no account outside its group and receives none from them. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
 
 Joining or leaving a closed group applies from the next launch. Sessions already running keep the servers they loaded: restart them, on the isolated account and on the others.
 
-Its sessions also get `permissions.deny` rules against reading and editing the folders of the other accounts, the transcripts in `~/.claude/projects`, the folders of the groups it is not in, and the data and memory of kindric. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
+Its sessions also get `permissions.deny` rules against reading and editing the folders of the accounts outside its group, the transcripts in `~/.claude/projects`, the folders of the groups it is not in, and the data and memory of kindric. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
 
 Its sessions also receive the files of `~/.kindric/memory/global`, if there are any, and nothing else from that folder. They do not load `~/CLAUDE.md`, which Claude Code would otherwise read for any folder under your home.
 

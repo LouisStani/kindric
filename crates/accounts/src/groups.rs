@@ -98,11 +98,12 @@ impl Groups {
         self.groups_of(account).iter().any(|group| group.closed)
     }
 
-    /// Whether `a` and `b` are members of the same open group: they share their MCP servers.
-    pub fn share_open_group(&self, a: &str, b: &str) -> bool {
-        self.groups.iter().any(|group| {
-            !group.closed && group.members.iter().any(|member| member == a) && group.members.iter().any(|member| member == b)
-        })
+    /// Whether `a` and `b` are members of the same group, open or closed: they share their MCP
+    /// servers, and an isolated account may read the folder of the other.
+    pub fn share_group(&self, a: &str, b: &str) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.members.iter().any(|member| member == a) && group.members.iter().any(|member| member == b))
     }
 
     /// Members of closed groups, each once, in the order of the groups.
@@ -463,10 +464,10 @@ mod tests {
     }
 
     #[test]
-    fn open_groups_share_and_closed_ones_do_not() {
+    fn accounts_share_through_any_group_in_common() {
         let groups = Groups { groups: vec![group(ALL, false, &["a", "b"]), group("duo", false, &["a", "c"]), group("work", true, &["d", "e"])] };
-        assert!(groups.share_open_group("a", "b") && groups.share_open_group("c", "a"));
-        assert!(!groups.share_open_group("b", "c") && !groups.share_open_group("d", "e"));
+        assert!(groups.share_group("a", "b") && groups.share_group("c", "a") && groups.share_group("d", "e"));
+        assert!(!groups.share_group("b", "c") && !groups.share_group("a", "d"));
     }
 
     fn plugin_dirs(args: &[OsString]) -> Vec<PathBuf> {
