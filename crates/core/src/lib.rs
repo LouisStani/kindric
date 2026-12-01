@@ -18,6 +18,7 @@ pub mod images;
 pub mod launcher;
 pub mod mailbox;
 pub mod mcp;
+pub mod memory_health;
 pub mod note_uses;
 pub mod ollama;
 pub mod opencode;

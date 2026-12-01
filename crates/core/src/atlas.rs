@@ -13,12 +13,12 @@ use std::path::{Component, Path, PathBuf};
 use kindric_accounts::files::files_under;
 use serde::Serialize;
 
-const PROJECTS: &str = "projets";
-const INDEX: &str = "INDEX.md";
+pub(crate) const PROJECTS: &str = "projets";
+pub(crate) const INDEX: &str = "INDEX.md";
 /// The files of a zone that are not notes: what sessions are given, and the index itself.
-const ZONE_FILES: [&str; 3] = ["claude.md", "skills.md", INDEX];
+pub(crate) const ZONE_FILES: [&str; 3] = ["claude.md", "skills.md", INDEX];
 const PLANETS: [&str; 3] = ["decisions", "knowledge", "lessons"];
-const STATUS: &str = "status";
+pub(crate) const STATUS: &str = "status";
 /// The folders of the center, in the order drawn.
 const CENTER: [&str; 4] = ["global", "setup", "perso", "skills"];
 /// Decisions are drawn in runs of this many, oldest first.
@@ -212,7 +212,7 @@ fn note(root: &Path, path: &Path, indexed: Option<(&Path, &str)>) -> Note {
 
 /// Whether the index names the note (`knowledge/tests.md`) or its folder alone (`decisions/ :`);
 /// `knowledge/tests.md` does not name the folder `knowledge/`.
-fn is_indexed(from_zone: &str, index: &str) -> bool {
+pub(crate) fn is_indexed(from_zone: &str, index: &str) -> bool {
     if index.contains(from_zone) {
         return true;
     }
@@ -249,14 +249,14 @@ fn names_alone(index: &str, folder: &str) -> bool {
 }
 
 /// The header between the opening `---` and the next one; empty without one.
-fn header_of(text: &str) -> &str {
+pub(crate) fn header_of(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
         return "";
     };
     rest.find("\n---").map_or("", |end| &rest[..end])
 }
 
-fn field(header: &str, name: &str) -> Option<String> {
+pub(crate) fn field(header: &str, name: &str) -> Option<String> {
     header.lines().find_map(|line| {
         let value = line.strip_prefix(name)?.strip_prefix(':')?.trim();
         (!value.is_empty()).then(|| value.to_owned())
@@ -264,7 +264,7 @@ fn field(header: &str, name: &str) -> Option<String> {
 }
 
 /// `2026-11-12-266.md` → `2026-11-12`.
-fn leading_date(name: &str) -> Option<String> {
+pub(crate) fn leading_date(name: &str) -> Option<String> {
     let date = name.get(..10)?;
     is_date(date).then(|| date.to_owned())
 }
@@ -300,7 +300,7 @@ fn dates_before_subject(line: &str) -> usize {
 }
 
 /// `path` from `base`, with `/` between its parts on every system.
-fn relative(base: &Path, path: &Path) -> String {
+pub(crate) fn relative(base: &Path, path: &Path) -> String {
     let inside = path.strip_prefix(base).unwrap_or(path);
     inside.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
 }
