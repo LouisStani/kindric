@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::codex;
 use crate::opencode;
 use crate::error::{Result, fail};
+use crate::groups;
 use crate::injection;
 use crate::isolation::{self, IsolatedSettings};
 use crate::paths::Paths;
@@ -174,7 +175,8 @@ fn hooks_for(isolated: bool, all: usage::KindricHooks) -> usage::KindricHooks {
 
 /// Prepares `claude` for `name`: links the shared configuration again (a shared
 /// directory may have appeared since `add`), cleans the environment, adds the args. With
-/// `conversation_dir`, the directory a conversation starts in, the memory of its zone is added;
+/// `conversation_dir`, the directory a conversation starts in, the memory of its zone and the
+/// plugins of the account's groups are added;
 /// leave it out for a subcommand of Claude Code. With `theme`, the session draws with Claude
 /// Code's theme `custom:<theme>`.
 pub fn prepare(
@@ -205,11 +207,13 @@ pub fn prepare(
     let args = claude_args(paths, isolated.as_ref(), settings.as_deref(), mcp_config, conversation_dir.is_some());
     let memory = conversation_dir.map(|directory| injection::for_session(paths, name, directory)).unwrap_or_default();
     warnings.extend(memory.warnings);
+    let (group_plugins, group_warnings) = if conversation_dir.is_some() { groups::plugin_args(paths, name) } else { Default::default() };
+    warnings.extend(group_warnings);
     let mut command = Command::new(claude);
     for variable in STRIPPED_ENV {
         command.env_remove(variable);
     }
-    command.env("CLAUDE_CONFIG_DIR", &dir).args(args).args(memory.args).args(user_args);
+    command.env("CLAUDE_CONFIG_DIR", &dir).args(args).args(memory.args).args(group_plugins).args(user_args);
     Ok(Launch { command, warnings })
 }
 

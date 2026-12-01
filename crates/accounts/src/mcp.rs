@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::error::Result;
 use crate::files;
+use crate::groups;
 use crate::paths::Paths;
 use crate::registry;
 
@@ -62,11 +63,11 @@ fn foreign_servers(paths: &Paths, name: &str) -> Result<Option<(Servers, Vec<Str
         State::Unreadable => return Ok(None),
         State::Read(state) => own_servers(&state),
     };
-    let isolated = registry::list_isolated(paths)?;
+    let groups = groups::load(paths)?;
     let mut merged = Servers::new();
     let mut warnings = Vec::new();
     for other in registry::list_accounts(paths)? {
-        if other == name || isolated.contains(&other) {
+        if other == name || !groups.share_open_group(name, &other) {
             continue;
         }
         match read_state(paths, &other) {
@@ -167,6 +168,23 @@ mod tests {
         let work = prepare(&paths, "work").unwrap();
         assert_eq!(work.file, Some(paths.shared_mcp_file("work")));
         assert_eq!(fs::read_to_string(paths.shared_mcp_file("work")).unwrap(), EMPTY);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn servers_go_only_to_the_accounts_of_an_open_group_in_common() {
+        let (root, paths) = setup("mcp-groups", &[
+            ("me", Some("{}")),
+            ("mate", Some(r#"{"mcpServers":{"shared":{}}}"#)),
+            ("stranger", Some(r#"{"mcpServers":{"foreign":{}}}"#)),
+        ]);
+        fs::write(
+            paths.groups_file(),
+            r#"{"groups":[{"name":"all","members":["mate","stranger"]},{"name":"duo","members":["me","mate"]}]}"#,
+        )
+        .unwrap();
+        prepare(&paths, "me").unwrap();
+        assert_eq!(shared(&paths, "me")["mcpServers"], serde_json::json!({ "shared": {} }));
         fs::remove_dir_all(root).unwrap();
     }
 

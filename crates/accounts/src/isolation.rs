@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{Result, fail};
 use crate::files;
+use crate::groups;
 use crate::paths::{MEMORY_ROOT_VARIABLE, Paths};
 use crate::registry;
 
@@ -56,6 +57,11 @@ fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> R
     }
     protected.extend(memory_root);
     protected.extend(paths.kindric_data_dir());
+    // What the other groups share, their MCP servers and keys among it.
+    let groups = groups::load(paths)?;
+    protected.extend(
+        groups.groups.iter().filter(|group| !group.members.iter().any(|member| member == name)).map(|group| groups::group_dir(paths, &group.name)),
+    );
     let (listed, warnings) = listed_paths(paths)?;
     protected.extend(listed);
     Ok((protected, warnings))
@@ -289,6 +295,7 @@ mod tests {
             paths.shared_root.join("projects"),
             memory,
             paths.kindric_data_dir().unwrap(),
+            groups::group_dir(&paths, groups::ALL),
         ];
         for path in &expected {
             for rule in rules_for(path) {
@@ -296,7 +303,7 @@ mod tests {
             }
         }
         assert_eq!(deny.len(), expected.len() * 2);
-        for rule in rules_for(&paths.account_dir("work")) {
+        for rule in rules_for(&paths.account_dir("work")).into_iter().chain(rules_for(&groups::group_dir(&paths, "work"))) {
             assert!(!deny.contains(&rule), "its own folder is denied: {rule}");
         }
         fs::remove_dir_all(root).unwrap();

@@ -32,11 +32,12 @@ Remove-Item Env:ANTHROPIC_API_KEY
 if ($out -notmatch [regex]::Escape("CONFIG=$dir")) { Fail "wrong CLAUDE_CONFIG_DIR: $out" }
 if ($out -match 'secret') { Fail "ANTHROPIC_API_KEY not removed: $out" }
 # The account's own settings, with the status line of kindric-accounts, come before the arguments.
-if ($out -notmatch 'ARGS=--settings \S*\\\.shared-settings\\ci1\.json --resume') { Fail "arguments not passed: $out" }
+if ($out -notmatch 'ARGS=--settings \S*\\\.shared-settings\\ci1\.json --plugin-dir \S*\\kindric-accounts\\groups\\all --resume') { Fail "arguments not passed: $out" }
 
 & $Bin group remove all ci1 | Out-Null
 & $Bin group create work --closed | Out-Null
 & $Bin group add work ci1 | Out-Null
 $groups = (& $Bin groups --json | Out-String).Trim()
-if ($groups -ne '[{"name":"all","closed":false,"members":["default"]},{"name":"work","closed":true,"members":["ci1"]}]') { Fail "groups --json: $groups" }
+# -like would read [ and ] as a set of characters: a regular expression, brackets escaped.
+if ($groups -notmatch '^\[\{"name":"all","closed":false,"members":\["default"\],"dir":"[^"]*"\},\{"name":"work","closed":true,"members":\["ci1"\],"dir":"[^"]*"\}\]$') { Fail "groups --json: $groups" }
 Write-Host 'smoke test OK'

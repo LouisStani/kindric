@@ -305,13 +305,27 @@ fn cmd_status(paths: &Paths, args: &[String]) -> Result<Exit> {
     Ok(Exit::Success)
 }
 
+/// A group as `groups --json` shows it: its fields, then its folder.
+#[derive(serde::Serialize)]
+struct ListedGroup<'a> {
+    name: &'a str,
+    closed: bool,
+    members: &'a [String],
+    dir: PathBuf,
+}
+
 fn cmd_groups(paths: &Paths, args: &[String]) -> Result<Exit> {
     let Some(json) = wants_json(args) else {
         return Ok(Exit::Usage);
     };
     let groups = groups::load(paths)?;
     if json {
-        println!("{}", to_json(&groups.groups)?);
+        let listed: Vec<ListedGroup> = groups
+            .groups
+            .iter()
+            .map(|group| ListedGroup { name: &group.name, closed: group.closed, members: &group.members, dir: groups::group_dir(paths, &group.name) })
+            .collect();
+        println!("{}", to_json(&listed)?);
     } else {
         for group in &groups.groups {
             let closed = if group.closed { " (closed)" } else { "" };
@@ -328,13 +342,16 @@ fn cmd_group(paths: &Paths, args: &[String]) -> Result<Exit> {
     match words.as_slice() {
         ["create", name] | ["create", name, "--closed"] => {
             let closed = words.len() == 3;
-            groups::update(paths, |groups| groups.create(name, closed))?;
+            let dir = groups::create_group(paths, name, closed)?;
             let kind = if closed { "closed: its members will give and receive no MCP servers" } else { "open" };
             println!("Group \"{name}\" created, {kind}.");
+            println!("What it shares with its members goes in {}: skills/, .mcp.json, plugins/.", dir.display());
         },
         ["delete", name] => {
-            groups::update(paths, |groups| groups.delete(name))?;
-            println!("Group \"{name}\" deleted.");
+            match groups::delete_group(paths, name)? {
+                None => println!("Group \"{name}\" deleted."),
+                Some(dir) => println!("Group \"{name}\" deleted. Its files stay in {}: delete them yourself if you no longer need them.", dir.display()),
+            }
         },
         ["add", name, account] => {
             groups::require_member(paths, account)?;

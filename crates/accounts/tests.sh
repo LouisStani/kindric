@@ -166,7 +166,8 @@ test_run() {
 	check "run retire ANTHROPIC_API_KEY" grep -qx 'APIKEY=unset' <<<"$out"
 	local own="$HOME/.local/share/kindric-accounts/.shared-settings/pro2.json"
 	check "run charge les réglages du compte et passe les arguments" \
-		grep -qxF "ARGS=--settings $own --resume" <<<"$out"
+		grep -qxF "ARGS=--settings $own --plugin-dir $HOME/.config/kindric-accounts/groups/all --resume" <<<"$out"
+	check "le groupe all est un plugin" json_true '.name == "all"' "$HOME/.config/kindric-accounts/groups/all/.claude-plugin/plugin.json"
 	check "réglages du compte : la ligne d'état passe par kindric-accounts" \
 		json_true '.statusLine.command | endswith("kindric-accounts\" statusline")' "$own"
 	check "deux comptes, deux dossiers distincts" \
@@ -271,7 +272,7 @@ test_shared_mcp() {
 		>"$(data_dir pro4)/.claude.json"
 	out=$(ca run pro1 hello)
 	check "run passe les MCP des autres comptes avec --mcp-config=" grep -qxF \
-		"ARGS=--settings $HOME/.local/share/kindric-accounts/.shared-settings/pro1.json --mcp-config=$shared/pro1.json hello" <<<"$out"
+		"ARGS=--settings $HOME/.local/share/kindric-accounts/.shared-settings/pro1.json --mcp-config=$shared/pro1.json --plugin-dir $HOME/.config/kindric-accounts/groups/all hello" <<<"$out"
 	check "MCP d'un autre compte partagé, le premier compte gagne" \
 		json_true '.mcpServers.alpha.command == "a"' "$shared/pro1.json"
 	check "MCP déjà présent dans le compte lancé non transmis" \
@@ -504,7 +505,7 @@ test_providers() {
 	check "status : compte avec clé connecté" bash -c '"$0" status | grep -q "^router *logged in *openrouter qwen/qwen3-coder"' "$SCRIPT"
 	out=$(ca run router --resume)
 	own="$HOME/.local/share/kindric-accounts/.shared-settings/provider/router.json"
-	check "run passe les réglages du fournisseur" grep -qxF "ARGS=--settings $own --resume" <<<"$out"
+	check "run passe les réglages du fournisseur" grep -qxF "ARGS=--settings $own --plugin-dir $HOME/.config/kindric-accounts/groups/all --resume" <<<"$out"
 	check "réglages : adresse, modèle et assistant de clé" json_true \
 		'.env.ANTHROPIC_BASE_URL == "https://openrouter.ai/api" and .env.ANTHROPIC_MODEL == "qwen/qwen3-coder" and (.apiKeyHelper | endswith("kindric-accounts\" token router --print"))' "$own"
 	check "réglages : la clé n'y est pas" bash -c '! grep -q sk-or-test "$0"' "$own"
