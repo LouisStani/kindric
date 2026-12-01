@@ -1993,7 +1993,8 @@ input:focus, select:focus {
 .atlas-legend { right: 18px; bottom: 16px; display: grid; gap: 3px; }
 .atlas-legend span::before { content: "● "; }
 .atlas-legend .sun::before { color: #ffd166; }
-.atlas-legend .pale::before { color: #ff5a4f; }
+.atlas-legend .broken::before { content: "○ "; color: rgb(255,74,61); }
+.atlas-legend .doubt::before { content: "○ "; color: rgb(255,176,46); }
 .atlas-legend .planet::before { color: #6bd3ff; }
 .atlas-legend .again::before { color: #ff3b30; }
 .atlas-legend .rock::before { content: "◆ "; color: #949494; }
@@ -2038,6 +2039,45 @@ input:focus, select:focus {
   line-height: 1.55;
   color: var(--text);
 }
+
+/* What is wrong in the memory (decision 537): beside the map, under the cartouche. */
+.atlas-problems {
+  position: absolute;
+  top: 84px;
+  left: 18px;
+  bottom: 48px;
+  width: min(380px, 30vw);
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--background) 82%, transparent);
+  font-size: 11px;
+}
+.atlas-problems[hidden] { display: none; }
+.atlas-problems h3 { margin: 4px 0 6px; font-size: 12px; font-weight: normal; }
+.atlas-problems-broken h3 { color: var(--error); }
+.atlas-problems-doubt h3 { color: var(--waiting); }
+.atlas-problems ol { margin: 0 0 12px; padding: 0; list-style: none; }
+.atlas-problems button {
+  display: grid;
+  width: 100%;
+  gap: 1px;
+  padding: 4px 6px;
+  border: var(--stroke) solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.atlas-problems button:hover, .atlas-problems button:focus-visible { border-color: var(--line-strong); background: var(--raised); outline: none; }
+.atlas-problem-where { color: var(--text); overflow-wrap: anywhere; }
+.atlas-problem-what { color: var(--muted); overflow-wrap: anywhere; }
+.atlas-note .atlas-problem { margin: 0 0 8px; font-size: 11px; }
+.atlas-note .atlas-problem-broken { color: var(--error); }
+.atlas-note .atlas-problem-doubt { color: var(--waiting); }
+.atlas-line { display: block; min-height: 1.55em; }
+.atlas-line-wrong { background: color-mix(in srgb, var(--waiting) 20%, transparent); outline: 1px solid var(--waiting); }
 
 .atlas-search {
   position: absolute;

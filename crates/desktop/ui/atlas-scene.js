@@ -374,6 +374,11 @@ export function anglesOf(camera) {
 }
 
 // Where `point` falls on the screen, with its depth; null behind the camera.
+// The x where the camera looks: the middle of the screen, or of the part a panel leaves free.
+function middleOf(screen) {
+  return screen.middle ?? screen.width / 2;
+}
+
 export function projectPoint(camera, angles, screen, point) {
   const { target, dist } = camera;
   const { cy, sy, cp, sp } = angles;
@@ -385,7 +390,7 @@ export function projectPoint(camera, angles, screen, point) {
   const y2 = ry * cp + z1 * sp;
   const z2 = -ry * sp + z1 * cp + dist;
   if (z2 < 0.5) return null;
-  return { x: screen.width / 2 + (screen.lens * x1) / z2, y: screen.height / 2 - (screen.lens * y2) / z2, z: z2 };
+  return { x: middleOf(screen) + (screen.lens * x1) / z2, y: screen.height / 2 - (screen.lens * y2) / z2, z: z2 };
 }
 
 // Where a direction of the sky falls on the screen: it turns with the camera, never comes closer.
@@ -396,13 +401,13 @@ export function projectDirection(angles, screen, d) {
   const y2 = d.y * cp + z1 * sp;
   const z2 = -d.y * sp + z1 * cp;
   if (z2 < 0.05) return null;
-  return { x: screen.width / 2 + (screen.lens * x1) / z2, y: screen.height / 2 - (screen.lens * y2) / z2, z: z2 };
+  return { x: middleOf(screen) + (screen.lens * x1) / z2, y: screen.height / 2 - (screen.lens * y2) / z2, z: z2 };
 }
 
 // The point of the target's level plane under a screen point: zooming keeps it in place.
 export function groundUnder(camera, screen, sx, sy) {
   const { yaw, pitch, dist, target } = camera;
-  const dx = (sx - screen.width / 2) / screen.lens;
+  const dx = (sx - middleOf(screen)) / screen.lens;
   const dy = -(sy - screen.height / 2) / screen.lens;
   const cy = Math.cos(yaw);
   const syaw = Math.sin(yaw);
@@ -436,4 +441,68 @@ export function moveCenters(scene, clock) {
       system.center = { x: project.center.x + local.x, y: project.center.y + local.y, z: project.center.z + local.z };
     }
   }
+}
+
+// ----- Health (decision 537): what `memory_health` found broken or doubtful -----
+
+const PROBLEM_LABELS = {
+  "dead-link": (finding) => `dead link ${finding.reason}`,
+  "indexed-missing": (finding) => `INDEX.md names a missing file: ${finding.reason}`,
+  "not-indexed": (finding) => finding.reason,
+  "supersedes-missing": (finding) => `${finding.reason}: no such file`,
+  "job-folder-gone": (finding) => `points into a deleted session folder: ${finding.reason}`,
+  "cited-path-gone": (finding) => `cites a path no longer there: ${finding.reason}`,
+  "old-status": (finding) => finding.reason,
+  "big-note": (finding) => `${finding.reason}: long for an agent to read`,
+};
+
+// What is wrong, in words: the kind and its reason.
+export function problemLabel(finding) {
+  return PROBLEM_LABELS[finding.kind]?.(finding) ?? finding.reason;
+}
+
+// Note path → its worst level: "broken" over "doubt".
+export function healthByPath(findings) {
+  const levels = new Map();
+  for (const finding of findings) if (levels.get(finding.path) !== "broken") levels.set(finding.path, finding.level);
+  return levels;
+}
+
+// The worst level among the notes at `paths`, or null when none has a problem.
+export function worstOf(levels, paths) {
+  let worst = null;
+  for (const path of paths) {
+    const level = levels.get(path);
+    if (level === "broken") return "broken";
+    if (level) worst = level;
+  }
+  return worst;
+}
+
+// The notes a sun stands for: its project's status notes and, for a project's main system, its
+// INDEX.md, which is drawn nowhere else.
+export function sunPaths(system) {
+  const paths = (system.status ?? []).map((note) => note.path);
+  if (system.main && !system.project.isCore) paths.push(`projets/${system.project.name}/INDEX.md`);
+  return paths;
+}
+
+// The findings for the list: the broken ones, then the doubtful ones, each kept in the order given.
+export function problemGroups(findings) {
+  return ["broken", "doubt"].map((level) => ({ level, items: findings.filter((finding) => finding.level === level) })).filter((group) => group.items.length > 0);
+}
+
+// A note's text as the reader shows it, its header cut, and where line `line` of the file (from 1)
+// falls in it: -1 when it is in the header, or when no line is asked.
+export function readerText(text, line = null) {
+  const header = text.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/);
+  const rest = header ? text.slice(header[0].length) : text;
+  const lines = rest.split(/\r?\n/);
+  let dropped = 0;
+  while (dropped < lines.length && lines[dropped].trim() === "") dropped += 1;
+  const shown = lines.slice(dropped);
+  while (shown.length > 0 && shown[shown.length - 1].trim() === "") shown.pop();
+  const headerLines = header ? header[0].split("\n").length - 1 : 0;
+  const at = line === null ? -1 : line - 1 - headerLines - dropped;
+  return { lines: shown, at: at >= 0 && at < shown.length ? at : -1 };
 }

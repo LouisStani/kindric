@@ -453,6 +453,15 @@ fn memory_atlas(shared: State<'_, Shared>) -> Result<atlas::Atlas, String> {
     Ok(atlas::read(&atlas::default_root()?))
 }
 
+/// What is broken or doubtful in the memory (decision 537), for the atlas, read again at each
+/// opening.
+#[tauri::command(async)]
+fn memory_health(shared: State<'_, Shared>) -> Result<Vec<kindric_core::memory_health::Finding>, String> {
+    let _span = shared.trace.span("memory_health");
+    let home = std::env::home_dir().ok_or("cannot find the home folder, which the memory's notes cite as ~/")?;
+    Ok(kindric_core::memory_health::check(&atlas::default_root()?, &home, kindric_core::memory_health::today()))
+}
+
 /// The text of one note of the memory, for the atlas; nothing outside the memory.
 #[tauri::command(async)]
 fn memory_note(path: String) -> Result<String, String> {
@@ -2044,6 +2053,7 @@ fn main() -> ExitCode {
             resize_pane,
             image_bytes,
             memory_atlas,
+            memory_health,
             memory_note,
             memory_search,
             memory_index_note,

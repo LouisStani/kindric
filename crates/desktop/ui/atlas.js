@@ -1,9 +1,11 @@
 // The memory atlas (Settings › memory, decisions 270-303): the whole memory in 3D, every file a
 // planet. A small project is one system around its sun, its status; a big one is a galaxy of
 // systems (its knowledge, its lessons, its decisions in runs, atlas.rs) whose places draw its form.
-// The core holds what belongs to no project. A pale sun is a status older than the last decision,
-// a red planet with a pulsing ring holds a lesson given again, a grey lumpy rock is a file
-// INDEX.md does not name. Nothing is drawn that is not a file, apart from the sky behind.
+// The core holds what belongs to no project. What `memory_health` finds wrong (decision 537) is
+// listed beside the map and ringed on it, red when the files prove it broken, orange when it is
+// only to be checked; once it is read, the sound notes go dim. A red planet with a pulsing ring
+// holds a lesson given again, a grey lumpy rock is a file INDEX.md does not name. Nothing is drawn
+// that is not a file, apart from the sky behind.
 // Dragging turns the view and it keeps turning a little once let go; a pinch or the wheel goes in
 // toward the pointer or out, and the view settles on a state: everything, a project, a system, a
 // file. Typing searches. Rust reads the files; this module only draws.
@@ -28,11 +30,23 @@ import {
   projectDirection,
   groundUnder,
   moveCenters,
+  problemLabel,
+  healthByPath,
+  worstOf,
+  sunPaths,
+  problemGroups,
+  readerText,
 } from "./atlas-scene.js";
 
 const { invoke } = window.__TAURI__.core;
 // The moon of a note a session used in the last day; the legend says so.
 const USED = "#7dffa8";
+// The rings of what is wrong; the legend and the list say so.
+const BROKEN = "255,74,61";
+const DOUBT = "255,176,46";
+// How bright a sound note stays once the problems are read.
+const SOUND_DIM = 0.3;
+const LEVEL_NAMES = { broken: "broken", doubt: "to check" };
 
 const SEARCH_MS = 200;
 const FLIGHT_MS = 1600;
@@ -173,6 +187,7 @@ export class AtlasWindow {
     this.reader = dialog.querySelector(".atlas-note");
     this.title = dialog.querySelector(".atlas-cartouche-count");
     this.search = dialog.querySelector(".atlas-search");
+    this.problems = dialog.querySelector(".atlas-problems");
     this.onError = onError;
     // The title of a session the user knows, from the app's list: (account, session id) → title.
     this.titleOf = () => null;
@@ -204,6 +219,10 @@ export class AtlasWindow {
     this.gesture = { active: false, startDist: 0, x: 0, y: 0, timer: 0 };
     this.found = null;
     this.uses = new Map();
+    // Note path → "broken" or "doubt" (`memory_health`); empty until read.
+    this.health = new Map();
+    this.findings = [];
+    this.counted = "";
     this.searchRequest = 0;
     this.drawn = [];
     this.hovered = null;
@@ -220,6 +239,12 @@ export class AtlasWindow {
       cancelAnimationFrame(this.loop);
       this.loop = 0;
       this.resizer?.disconnect();
+    });
+    this.problems.addEventListener("keydown", (event) => {
+      if (this.onProblemsKey(event)) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") event.preventDefault();
+        event.stopPropagation();
+      }
     });
     dialog.addEventListener("keydown", (event) => {
       if (this.onKey(event)) {
@@ -272,6 +297,7 @@ export class AtlasWindow {
     this.resetState();
     this.scene = null;
     this.reader.hidden = true;
+    this.problems.hidden = true;
     this.search.value = "";
     this.search.hidden = true;
     this.title.textContent = "";
@@ -292,9 +318,12 @@ export class AtlasWindow {
     if (!this.dialog.open) return;
     this.scene = buildScene(atlas);
     const files = this.scene.systems.reduce((sum, system) => sum + system.planets.length + (system.status?.length ?? 0), 0);
-    this.title.textContent = `${files} files · ${atlas.systems.length} projects${atlas.warnings.length > 0 ? ` · not read: ${atlas.warnings.join(" · ")}` : ""}`;
+    this.counted = `${files} files · ${atlas.systems.length} projects`;
+    this.notRead = atlas.warnings.length > 0 ? ` · not read: ${atlas.warnings.join(" · ")}` : "";
+    this.showCount();
     this.say();
     this.loadUses();
+    this.loadHealth();
     let last = performance.now();
     const step = (now) => {
       const seconds = Math.min(0.05, (now - last) / 1000);
@@ -322,14 +351,117 @@ export class AtlasWindow {
     this.uses = byPath;
   }
 
+  // What is broken or doubtful (decision 537): listed and ringed once read, without holding the
+  // map back. Nothing is shown when it cannot be read.
+  async loadHealth() {
+    let findings;
+    try {
+      findings = await invoke("memory_health");
+    } catch (error) {
+      this.say(`${error}`);
+      return;
+    }
+    if (!this.dialog.open || !this.scene) return;
+    this.findings = findings;
+    this.health = healthByPath(findings);
+    this.showCount();
+    this.showProblems();
+  }
+
+  showCount() {
+    const groups = problemGroups(this.findings);
+    const problems = groups.map((group) => `${group.items.length} ${LEVEL_NAMES[group.level]}`).join(" · ");
+    this.title.textContent = `${this.counted}${problems ? ` · ${problems}` : ""}${this.notRead}`;
+  }
+
+  // The list beside the map: the broken notes, then those to check. A click, or Enter, flies to the
+  // note and opens it at the line; the arrows go up and down the list.
+  showProblems() {
+    const sections = problemGroups(this.findings).map((group) => {
+      const section = document.createElement("section");
+      section.className = `atlas-problems-${group.level}`;
+      const heading = document.createElement("h3");
+      heading.textContent = `${LEVEL_NAMES[group.level]} · ${group.items.length}`;
+      const list = document.createElement("ol");
+      for (const finding of group.items) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const where = document.createElement("span");
+        where.className = "atlas-problem-where";
+        where.textContent = `${finding.path.replace(/^projets\//, "")}${finding.line ? ` · l.${finding.line}` : ""}`;
+        const what = document.createElement("span");
+        what.className = "atlas-problem-what";
+        what.textContent = problemLabel(finding);
+        button.append(where, what);
+        button.addEventListener("click", () => this.goToProblem(finding));
+        const item = document.createElement("li");
+        item.append(button);
+        list.append(item);
+      }
+      section.append(heading, list);
+      return section;
+    });
+    this.problems.replaceChildren(...sections);
+    this.problems.hidden = sections.length === 0;
+    this.fitCanvas();
+  }
+
+  // Up and down the list with the arrows; the map's own keys stay out of it.
+  onProblemsKey(event) {
+    const buttons = [...this.problems.querySelectorAll("button")];
+    const at = buttons.indexOf(document.activeElement);
+    if (at < 0) return false;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const next = buttons[Math.min(buttons.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
+      next.focus();
+      next.scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    return event.key === "Enter" || event.key === " ";
+  }
+
+  // Flies to the note of a finding and opens it at its line: a planet, a status of a sun, or a
+  // project's INDEX.md, read from its sun.
+  goToProblem(finding) {
+    if (!this.scene) return;
+    for (const system of this.scene.systems) {
+      const planet = system.planets.find((each) => each.note.path === finding.path);
+      if (planet) {
+        this.setFocus(planet.project, system, planet, finding);
+        return;
+      }
+      const status = (system.status ?? []).find((note) => note.path === finding.path);
+      if (status) {
+        this.setFocus(system.project, system, null);
+        this.showNote(status, null, finding);
+        return;
+      }
+      if (sunPaths(system).includes(finding.path)) {
+        this.setFocus(system.project, system, null);
+        this.showNote({ path: finding.path, description: finding.path.split("/").slice(-2).join("/"), date: null }, null, finding);
+        return;
+      }
+    }
+  }
+
   fitCanvas() {
     const box = this.canvas.getBoundingClientRect();
     this.ratio = window.devicePixelRatio || 1;
     this.width = box.width;
     this.height = box.height;
     this.lens = Math.min(box.width, box.height) * 1.1;
+    this.findMiddle();
     this.canvas.width = Math.max(1, Math.round(box.width * this.ratio));
     this.canvas.height = Math.max(1, Math.round(box.height * this.ratio));
+  }
+
+  // The list covers the left and the reader the right: the camera looks at the middle of what they
+  // leave free.
+  findMiddle() {
+    const box = this.canvas.getBoundingClientRect();
+    const left = this.problems.hidden ? 0 : this.problems.getBoundingClientRect().right - box.left;
+    const right = this.reader.hidden ? box.width : this.reader.getBoundingClientRect().left - box.left;
+    this.middle = left > 0 || right < box.width ? (left + right) / 2 : undefined;
   }
 
   makeGrain() {
@@ -378,12 +510,13 @@ export class AtlasWindow {
     return { at: () => ({ x: 0, y: 0, z: 0 }), dist: 3000 };
   }
 
-  setFocus(project, system, planet) {
+  setFocus(project, system, planet, finding = null) {
     this.focus = { project, system: system ?? (project && !project.galaxy ? project.systems[0] : null), planet };
     this.selected = -1;
     this.flight = { from: { target: { ...this.camera.target }, dist: this.camera.dist }, goal: this.goal(), start: performance.now() };
-    if (planet) this.showNote(planet.note, planet);
+    if (planet) this.showNote(planet.note, planet, finding);
     else this.reader.hidden = true;
+    this.findMiddle();
     this.say();
   }
 
@@ -406,7 +539,7 @@ export class AtlasWindow {
 
   // ----- Zooming: the camera moves while the gesture lasts, then settles on a state -----
 
-  zoom(factor, sx = this.width / 2, sy = this.height / 2) {
+  zoom(factor, sx = this.middle ?? this.width / 2, sy = this.height / 2) {
     if (!this.scene || !Number.isFinite(factor) || factor <= 0) return;
     if (!this.gesture.active) Object.assign(this.gesture, { active: true, startDist: this.camera.dist });
     this.gesture.x = sx;
@@ -628,7 +761,7 @@ export class AtlasWindow {
       return true;
     }
     if (key === "+" || key === "=") {
-      this.enterToward(this.width / 2, this.height / 2);
+      this.enterToward(this.middle ?? this.width / 2, this.height / 2);
       return true;
     }
     if (key === "-") {
@@ -655,7 +788,9 @@ export class AtlasWindow {
 
   // ----- Reading -----
 
-  async showNote(note, planet = null) {
+  // `finding`, when the note was opened from the list: what is wrong, said on top, and its line
+  // marked and scrolled to.
+  async showNote(note, planet = null, finding = null) {
     const head = document.createElement("header");
     const title = document.createElement("h2");
     title.textContent = note.description;
@@ -663,6 +798,12 @@ export class AtlasWindow {
     where.className = "muted";
     where.textContent = `${note.date ?? ""} · ${note.path}`;
     head.append(title, where);
+    for (const each of finding ? [finding] : this.findings.filter((one) => one.path === note.path)) {
+      const problem = document.createElement("p");
+      problem.className = `atlas-problem atlas-problem-${each.level}`;
+      problem.textContent = `${LEVEL_NAMES[each.level]}${each.line ? ` · l.${each.line}` : ""} · ${problemLabel(each)}`;
+      head.append(problem);
+    }
     if (note.lost) head.append(this.repairButton(note, planet));
     const uses = this.uses.get(note.path);
     if (uses) head.append(this.usesList(uses));
@@ -670,12 +811,22 @@ export class AtlasWindow {
     body.textContent = "reading…";
     this.reader.replaceChildren(head, body);
     this.reader.hidden = false;
+    this.findMiddle();
+    let text;
     try {
-      const text = await invoke("memory_note", { path: note.path });
-      body.textContent = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+      text = await invoke("memory_note", { path: note.path });
     } catch (error) {
       body.textContent = `${error}`;
+      return;
     }
+    const { lines, at } = readerText(text, finding?.line ?? null);
+    body.replaceChildren(...lines.map((line, index) => {
+      const shown = document.createElement("span");
+      shown.className = index === at ? "atlas-line atlas-line-wrong" : "atlas-line";
+      shown.textContent = `${line}\n`;
+      return shown;
+    }));
+    if (at >= 0) body.children[at].scrollIntoView({ block: "center" });
   }
 
   // Who read or wrote the note in the last day (decision 337), newest first.
@@ -911,7 +1062,7 @@ export class AtlasWindow {
       const ex = this.project({ x: project.center.x + u.x, y: project.center.y + u.y, z: project.center.z + u.z });
       const ez = this.project({ x: project.center.x + w.x, y: project.center.y + w.y, z: project.center.z + w.z });
       if (!ex || !ez) continue;
-      context.globalAlpha = (project.sun?.stale ? 0.35 : 0.85) * fade * (this.focus.project === project ? 0.3 : 1);
+      context.globalAlpha = 0.85 * fade * (this.focus.project === project ? 0.3 : 1);
       context.setTransform(
         (this.ratio * (ex.x - p.x)) / 256,
         (this.ratio * (ex.y - p.y)) / 256,
@@ -951,14 +1102,35 @@ export class AtlasWindow {
     return this.foundIn(body.system) > 0;
   }
 
+  // "broken", "doubt" or null: the worst problem of a planet's note, or of the notes a sun stands for.
+  levelOf(body) {
+    return body.kind === "planet" ? this.health.get(body.planet.note.path) ?? null : worstOf(this.health, sunPaths(body.system));
+  }
+
+  // A ring around what is wrong: red and pulsing when broken, orange when to be checked.
+  drawProblemRing(body, level, radius, fog) {
+    const context = this.context;
+    const pulse = level === "broken" && !this.still ? 0.5 + 0.5 * Math.sin(this.clock * 2.4) : 1;
+    context.globalAlpha = 1;
+    context.strokeStyle = `rgba(${level === "broken" ? BROKEN : DOUBT},${(0.55 + 0.4 * pulse) * Math.max(0.6, fog)})`;
+    context.lineWidth = level === "broken" ? 2 : 1.5;
+    context.beginPath();
+    context.arc(body.sx, body.sy, radius + (level === "broken" ? pulse * 2 : 0), 0, TAU);
+    context.stroke();
+  }
+
   drawBodies(bodies) {
     const context = this.context;
     this.drawn = [];
     for (const body of bodies) {
       const lit = this.lit(body);
-      const fog = this.fog(body.z) * (lit ? 1 : 0.12);
+      const level = this.levelOf(body);
+      // Once the problems are read, the sound notes step back; a search keeps its own light.
+      const sound = !this.found && this.health.size > 0 && !level;
+      const fog = this.fog(body.z) * (lit ? 1 : 0.12) * (sound ? SOUND_DIM : 1);
       if (body.kind === "sun") {
         this.drawSun(body, fog);
+        if (level && !this.found) this.drawProblemRing(body, level, Math.max(9, body.pr * 2.2), fog);
         this.drawn.push({ ...body, hit: Math.max(10, body.pr * 1.5) });
         continue;
       }
@@ -1010,6 +1182,7 @@ export class AtlasWindow {
         context.fill();
         context.globalAlpha = 1;
       }
+      if (level && !this.found) this.drawProblemRing(body, level, Math.max(6, body.pr * 1.7), fog);
       if (this.found && lit && body.pr > 0.3) {
         context.strokeStyle = "rgba(232,163,60,0.95)";
         context.lineWidth = 1.2;
@@ -1018,7 +1191,8 @@ export class AtlasWindow {
         context.stroke();
       }
       if (this.focus.planet === planet) {
-        context.strokeStyle = "rgba(232,163,60,0.9)";
+        // White: orange is what is to be checked, and what a search found.
+        context.strokeStyle = "rgba(255,255,255,0.85)";
         context.lineWidth = 1.5;
         context.beginPath();
         context.arc(body.sx, body.sy, Math.max(6, body.pr * 1.35), 0, TAU);
@@ -1031,16 +1205,15 @@ export class AtlasWindow {
   drawSun(body, fog) {
     const context = this.context;
     const { system } = body;
-    const pale = system.stale;
     const hue = system.star === "giant" ? (system.hue * 0.15 + 12) % 360 : system.star === "dwarf" ? 210 : system.hue;
-    const glow = this.glow(hue, pale ? 15 : system.star === "dwarf" ? 40 : 100);
+    const glow = this.glow(hue, system.star === "dwarf" ? 40 : 100);
     const r = Math.min(this.height * 0.45, Math.max(3, body.pr * 4.5));
     context.globalCompositeOperation = "lighter";
-    context.globalAlpha = fog * (pale ? 0.5 : 0.95);
+    context.globalAlpha = fog * 0.95;
     context.drawImage(glow, body.sx - r, body.sy - r, r * 2, r * 2);
     if (body.pr > 0.8) {
       const k = Math.min(this.height * 0.6, Math.max(14, body.pr * 9));
-      context.globalAlpha = fog * (pale ? 0.25 : 0.6);
+      context.globalAlpha = fog * 0.6;
       context.drawImage(this.spikes, body.sx - k, body.sy - k, k * 2, k * 2);
     }
     context.globalCompositeOperation = "source-over";
@@ -1211,6 +1384,18 @@ export class AtlasWindow {
     return this.fontFamily;
   }
 
+  // The lines under a label: how many notes of these systems are broken, and how many to check.
+  problemLines(systems) {
+    const counts = { broken: 0, doubt: 0 };
+    for (const system of systems) {
+      for (const path of [...system.planets.map((planet) => planet.note.path), ...sunPaths(system)]) {
+        const level = this.health.get(path);
+        if (level) counts[level] += 1;
+      }
+    }
+    return [["broken", `rgb(${BROKEN})`], ["doubt", `rgb(${DOUBT})`]].filter(([level]) => counts[level] > 0).map(([level, color]) => [`${counts[level]} ${LEVEL_NAMES[level]}`, color]);
+  }
+
   drawLabels() {
     const placed = [];
     const level = this.level();
@@ -1226,10 +1411,7 @@ export class AtlasWindow {
           const hits = project.systems.reduce((sum, system) => sum + this.foundIn(system), 0);
           if (hits > 0) under.push([`${hits} found`, "#e8a33c"]);
         } else {
-          if (project.sun?.stale) {
-            const told = project.sun.notes.length === 0 ? "no status" : `status of ${day(project.sun.updated)}`;
-            under.push([`stale: ${told} · decision ${day(project.sun.last_decision)}`, "#ff7a6b"]);
-          }
+          under.push(...this.problemLines(project.systems));
           const again = project.systems.flatMap((system) => system.planets).filter((planet) => planet.repeated).length;
           if (again > 0) under.push([`a lesson given again`, "#ff6a5a"]);
         }
@@ -1242,7 +1424,7 @@ export class AtlasWindow {
         if (level >= 2 && system !== this.focus.system) continue;
         const p = this.project(system.center);
         if (!p) continue;
-        const under = this.found ? (this.foundIn(system) > 0 ? [[`${this.foundIn(system)} found`, "#e8a33c"]] : []) : system.stale ? [["stale", "#ff7a6b"]] : system.repeated > 0 ? [["a lesson given again", "#ff6a5a"]] : [];
+        const under = this.found ? (this.foundIn(system) > 0 ? [[`${this.foundIn(system)} found`, "#e8a33c"]] : []) : [...this.problemLines([system]), ...(system.repeated > 0 ? [["a lesson given again", "#ff6a5a"]] : [])];
         this.label(placed, `${system.label} · ${system.planets.length || system.status?.length || 0}`, p.x, p.y + Math.max(16, (this.lens * system.sunRadius * 2.2) / p.z), `hsl(${system.hue},90%,78%)`, 11, under);
       }
     }
