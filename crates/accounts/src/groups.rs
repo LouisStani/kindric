@@ -5,6 +5,7 @@
 //! Without `groups.json`, the groups are worked out from the account list and the old `isolated`
 //! list, and nothing is written: only a command that changes a group writes the file.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -316,6 +317,106 @@ pub fn plugin_args(paths: &Paths, account: &str) -> (Vec<OsString>, Vec<String>)
     (args, warnings)
 }
 
+/// How a server of a group is reached, as its `.mcp.json` says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String> },
+    Http { url: String, headers: BTreeMap<String, String> },
+}
+
+/// An MCP server of a group, for an agent that does not read the group's folder as a plugin
+/// (Codex, OpenCode). `name` is `<group>-<server>`, so that two groups never clash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupServer {
+    pub name: String,
+    pub transport: Transport,
+}
+
+/// Where Claude Code puts the folder of the plugin, in a `.mcp.json` of a plugin.
+const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
+
+fn strings(value: Option<&serde_json::Value>, root: &str) -> Vec<String> {
+    let items = value.and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    items.iter().filter_map(serde_json::Value::as_str).map(|text| text.replace(PLUGIN_ROOT, root)).collect()
+}
+
+fn string_map(value: Option<&serde_json::Value>, root: &str) -> BTreeMap<String, String> {
+    let Some(entries) = value.and_then(serde_json::Value::as_object) else {
+        return BTreeMap::new();
+    };
+    entries.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.replace(PLUGIN_ROOT, root)))).collect()
+}
+
+/// One server of a `.mcp.json`, or why it is left out.
+fn server(group: &str, name: &str, config: &serde_json::Value, root: &str) -> std::result::Result<GroupServer, String> {
+    let kind = config.get("type").and_then(serde_json::Value::as_str).unwrap_or("stdio");
+    let text = |key: &str| config.get(key).and_then(serde_json::Value::as_str).map(|text| text.replace(PLUGIN_ROOT, root));
+    let transport = match (kind, text("command"), text("url")) {
+        ("stdio", Some(command), _) => Transport::Stdio { command, args: strings(config.get("args"), root), env: string_map(config.get("env"), root) },
+        ("http", _, Some(url)) => Transport::Http { url, headers: string_map(config.get("headers"), root) },
+        ("sse", _, _) => return Err(format!("server {name} of the group {group} uses SSE, which Codex and OpenCode do not take from a group: left out")),
+        _ => return Err(format!("server {name} of the group {group} has no command or url: left out")),
+    };
+    Ok(GroupServer { name: format!("{group}-{name}"), transport })
+}
+
+/// The servers of `text`, the `.mcp.json` of `group` in `root`: `{"mcpServers": {...}}`, or the
+/// servers themselves at the top, as Claude Code takes both.
+fn parse_servers(group: &str, text: &str, root: &str) -> (Vec<GroupServer>, Vec<String>) {
+    let parsed: serde_json::Value = match serde_json::from_str(text) {
+        Ok(parsed) => parsed,
+        Err(error) => return (Vec::new(), vec![format!("MCP servers of the group {group} left out: .mcp.json: {error}")]),
+    };
+    let servers = parsed.get("mcpServers").unwrap_or(&parsed);
+    let Some(servers) = servers.as_object() else {
+        return (Vec::new(), vec![format!("MCP servers of the group {group} left out: .mcp.json holds no servers")]);
+    };
+    let mut found = Vec::new();
+    let mut warnings = Vec::new();
+    for (name, config) in servers {
+        match server(group, name, config, root) {
+            Ok(server) => found.push(server),
+            Err(warning) => warnings.push(warning),
+        }
+    }
+    (found, warnings)
+}
+
+/// The MCP servers of the groups of `account`, from the `.mcp.json` of each group folder, for
+/// Codex and OpenCode. A group without one has none; a problem is a warning.
+pub fn mcp_servers(paths: &Paths, account: &str) -> (Vec<GroupServer>, Vec<String>) {
+    let groups = match load(paths) {
+        Ok(groups) => groups,
+        Err(error) => return (Vec::new(), vec![format!("MCP servers of the groups not loaded: {error}")]),
+    };
+    let mut servers = Vec::new();
+    let mut warnings = Vec::new();
+    for group in groups.groups_of(account) {
+        let dir = group_dir(paths, &group.name);
+        let text = match fs::read_to_string(dir.join(".mcp.json")) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                warnings.push(format!("MCP servers of the group {} left out: {error}", group.name));
+                continue;
+            },
+        };
+        let (found, problems) = parse_servers(&group.name, &text, &dir.to_string_lossy());
+        servers.extend(found);
+        warnings.extend(problems);
+    }
+    (servers, warnings)
+}
+
+/// The skill folders of the groups of `account`, `<group>/skills/<skill>`, for Codex and OpenCode,
+/// in the order of the groups.
+pub fn skill_dirs(paths: &Paths, account: &str) -> Vec<PathBuf> {
+    let Ok(groups) = load(paths) else {
+        return Vec::new();
+    };
+    groups.groups_of(account).iter().flat_map(|group| crate::shared::skills_in(&group_dir(paths, &group.name).join("skills"))).collect()
+}
+
 /// Refuses a member that is neither an account of the list nor `default`.
 pub fn require_member(paths: &Paths, account: &str) -> Result<()> {
     if account == registry::DEFAULT_ACCOUNT {
@@ -524,6 +625,58 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("skills/x/SKILL.md")).unwrap(), "mine");
         assert!(!manifest_of(&dir).exists(), "no longer a plugin");
         assert!(load(&paths).unwrap().find("full").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
+    }
+
+    #[test]
+    fn the_servers_of_a_group_are_read_with_their_transport_and_its_folder() {
+        let text = r#"{"mcpServers": {
+            "echo": {"command": "${CLAUDE_PLUGIN_ROOT}/srv", "args": ["--dir", "${CLAUDE_PLUGIN_ROOT}"], "env": {"TOKEN": "t"}},
+            "web": {"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer y"}},
+            "old": {"type": "sse", "url": "https://x/sse"},
+            "empty": {}
+        }}"#;
+        let (servers, warnings) = parse_servers("bench", text, "/g/bench");
+        assert_eq!(servers, vec![
+            GroupServer {
+                name: "bench-echo".into(),
+                transport: Transport::Stdio { command: "/g/bench/srv".into(), args: vec!["--dir".into(), "/g/bench".into()], env: map(&[("TOKEN", "t")]) },
+            },
+            GroupServer { name: "bench-web".into(), transport: Transport::Http { url: "https://x/mcp".into(), headers: map(&[("Authorization", "Bearer y")]) } },
+        ]);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|warning| warning.contains("old") && warning.contains("SSE")));
+        assert!(warnings.iter().any(|warning| warning.contains("empty") && warning.contains("no command")));
+    }
+
+    #[test]
+    fn servers_may_sit_at_the_top_and_a_broken_file_is_a_warning() {
+        let (servers, warnings) = parse_servers("g", r#"{"x": {"command": "run"}}"#, "/g");
+        assert_eq!(servers[0].name, "g-x");
+        assert!(warnings.is_empty());
+        let (servers, warnings) = parse_servers("g", "{", "/g");
+        assert!(servers.is_empty() && warnings[0].starts_with("MCP servers of the group g left out"));
+    }
+
+    #[test]
+    fn an_account_gets_the_servers_and_skills_of_its_groups_only() {
+        let (root, paths) = setup("groups-servers", &["louis", "pro"], &["pro"]);
+        let all = ensure_dir(&paths, ALL).unwrap();
+        fs::write(all.join(".mcp.json"), r#"{"mcpServers":{"a":{"command":"a"}}}"#).unwrap();
+        fs::create_dir_all(all.join("skills/zeta")).unwrap();
+        fs::create_dir_all(all.join("skills/alpha")).unwrap();
+        fs::write(all.join("skills/not-a-skill.md"), "").unwrap();
+        let work = ensure_dir(&paths, "pro").unwrap();
+        fs::write(work.join(".mcp.json"), r#"{"mcpServers":{"jira":{"command":"j"}}}"#).unwrap();
+        let names = |account: &str| mcp_servers(&paths, account).0.into_iter().map(|server| server.name).collect::<Vec<_>>();
+        assert_eq!(names("louis"), ["all-a"]);
+        assert_eq!(names("pro"), ["pro-jira"]);
+        assert_eq!(skill_dirs(&paths, "louis"), [all.join("skills/alpha"), all.join("skills/zeta")]);
+        assert!(skill_dirs(&paths, "pro").is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

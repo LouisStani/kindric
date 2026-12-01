@@ -116,7 +116,7 @@ fn launch_codex(paths: &Paths, request: &Request) -> Result<Launched, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", request.account);
     // Before the daemon starts, so that it reads kindric's hooks and messages server.
     let isolated = registry::is_isolated(paths, &request.account).map_err(library_error)?;
-    let warnings = codex::prepare_kindric(&codex, &dir, &request.account, isolated);
+    let warnings = codex::prepare_kindric(paths, &codex, &dir, &request.account, isolated);
     codex::ensure_daemon(&codex, &dir).map_err(failed)?;
     let short_id = codex::start_session(&dir, &request.directory, &request.name).map_err(failed)?;
     Ok(Launched { short_id, warnings })

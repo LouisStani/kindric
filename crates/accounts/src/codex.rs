@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 
 use crate::error::{Result, fail};
 use crate::files;
+use crate::groups::{self, GroupServer, Transport as ServerTransport};
+use crate::paths::Paths;
 use crate::launch;
 use crate::shared;
 use crate::usage;
@@ -817,13 +819,29 @@ pub fn prepare_hooks(codex: &Path, dir: &Path, hooks: &usage::KindricHooks) -> V
     warnings
 }
 
+/// The skills of the Codex account `name` in `dir`: those of `~/.codex/skills`, then those of its
+/// groups, as links in `<dir>/skills`, where Codex reads them. The link of 2.x to `~/.codex/skills`
+/// gives way to this folder.
+fn prepare_skills(paths: &Paths, dir: &Path, name: &str) -> Vec<String> {
+    let folder = dir.join("skills");
+    let mut skills = paths.codex_root().map(|root| shared::skills_in(&root.join("skills"))).unwrap_or_default();
+    skills.extend(groups::skill_dirs(paths, name));
+    match shared::remove_link(&folder).and_then(|_| shared::link_skills(&folder, &skills)) {
+        Ok(warnings) => warnings,
+        Err(error) => vec![format!("skills of {name} not linked: {error}")],
+    }
+}
+
 /// What kindric gives the Codex account `name` in `dir` before a session: its hooks, its messages
-/// server, with the `kindric` in `PATH`, and the overview's folder writable from the sandbox.
-/// Returns what went wrong, as warnings.
-pub fn prepare_kindric(codex: &Path, dir: &Path, name: &str, isolated: bool) -> Vec<String> {
-    let mut warnings = prepare_hooks(codex, dir, &kindric_hooks(usage::kindric_hooks()));
-    warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), isolated));
-    let overview = crate::paths::Paths::from_env().ok().and_then(|paths| paths.kindric_data_dir()).map(|data| data.join("overview"));
+/// server, with the `kindric` in `PATH`, the skills and MCP servers of its groups, and the overview's
+/// folder writable from the sandbox. Returns what went wrong, as warnings.
+pub fn prepare_kindric(paths: &Paths, codex: &Path, dir: &Path, name: &str, isolated: bool) -> Vec<String> {
+    let mut warnings = prepare_skills(paths, dir, name);
+    warnings.extend(prepare_hooks(codex, dir, &kindric_hooks(usage::kindric_hooks())));
+    let (servers, problems) = groups::mcp_servers(paths, name);
+    warnings.extend(problems);
+    warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), isolated, &servers));
+    let overview = paths.kindric_data_dir().map(|data| data.join("overview"));
     warnings.extend(overview.map(|overview| prepare_overview(codex, dir, &overview)).unwrap_or_default());
     warnings
 }
@@ -887,10 +905,27 @@ fn app_server(codex: &Path, dir: &Path) -> io::Result<AppServer> {
 /// The name of kindric's MCP server in Codex's configuration.
 const MESSAGES_SERVER: &str = "kindric";
 
-/// The fingerprint of kindric's MCP server as Codex was last asked to declare it: asked again only
-/// when it changed, or when it failed.
+/// The MCP servers Codex was last asked to declare, kindric's and those of the account's groups: asked
+/// again only when they changed, or when it failed.
 fn mcp_mark(dir: &Path) -> PathBuf {
     dir.join(".kindric-mcp")
+}
+
+/// What `.kindric-mcp` remembers: the fingerprint of the servers declared, and the names of those
+/// that came from groups, to take out the ones a group no longer has. Before 3.0.0 it held the
+/// fingerprint alone, which reads as a mark without servers of groups.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct McpMark {
+    fingerprint: String,
+    #[serde(default)]
+    servers: Vec<String>,
+}
+
+fn read_mark(dir: &Path) -> McpMark {
+    match fs::read_to_string(mcp_mark(dir)) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or(McpMark { fingerprint: text, servers: Vec::new() }),
+        Err(_) => McpMark::default(),
+    }
 }
 
 /// What Codex gives its MCP servers is only HOME, LANG, LOGNAME, PATH, SHELL, TERM and USER (Codex
@@ -900,8 +935,8 @@ const MCP_ENV: [&str; 2] = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"];
 /// The edit of `config/batchWrite` that declares kindric's MCP server for the Codex account `name`.
 /// Codex names the session in each call, so the server only needs the account. Its tools are allowed
 /// without asking: else every message stops the session on a permission prompt (Codex 0.172.0).
-fn mcp_edits(kindric: &Path, name: &str) -> Value {
-    json!([{
+fn kindric_edit(kindric: &Path, name: &str) -> Value {
+    json!({
         "keyPath": format!("mcp_servers.{MESSAGES_SERVER}"),
         "value": {
             "command": kindric,
@@ -910,30 +945,79 @@ fn mcp_edits(kindric: &Path, name: &str) -> Value {
             "default_tools_approval_mode": "approve",
         },
         "mergeStrategy": "replace",
-    }])
+    })
 }
 
-/// Declares kindric's MCP server (messages between sessions, artifacts) in the Codex account `name`
-/// in `dir`, through its daemon or an app server: Codex writes its own `config.toml`. Nothing for an
-/// isolated account, whose sessions take no part in messages, nor without a `kindric` that runs it.
-/// Returns what went wrong, as warnings: a session without the server still works.
-pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>, isolated: bool) -> Vec<String> {
-    let Some(kindric) = kindric.filter(|_| !isolated) else {
-        return Vec::new();
+/// The edit that declares a server of a group as Codex takes it (`command`, `args`, `env`, or `url`
+/// and `http_headers`, Codex 0.172.0).
+fn group_edit(server: &GroupServer) -> Value {
+    let value = match &server.transport {
+        ServerTransport::Stdio { command, args, env } => {
+            let mut value = json!({ "command": command, "args": args });
+            if !env.is_empty() {
+                value["env"] = json!(env);
+            }
+            value
+        },
+        ServerTransport::Http { url, headers } => {
+            let mut value = json!({ "url": url });
+            if !headers.is_empty() {
+                value["http_headers"] = json!(headers);
+            }
+            value
+        },
     };
-    let edits = mcp_edits(kindric, name);
-    let wanted = shared::fingerprint(edits.to_string().as_bytes());
-    if fs::read_to_string(mcp_mark(dir)).is_ok_and(|done| done == wanted) || !usage::runs_mcp_for(kindric, name) {
+    json!({ "keyPath": format!("mcp_servers.{}", server.name), "value": value, "mergeStrategy": "replace" })
+}
+
+/// The edits that declare kindric's server, when given, then those of the groups.
+fn mcp_edits(kindric: Option<&Path>, name: &str, servers: &[GroupServer]) -> Vec<Value> {
+    kindric.map(|kindric| kindric_edit(kindric, name)).into_iter().chain(servers.iter().map(group_edit)).collect()
+}
+
+/// The edits that take out the servers of groups declared before and gone since (`value: null`).
+fn removal_edits(declared: &[String], servers: &[GroupServer]) -> Vec<Value> {
+    declared
+        .iter()
+        .filter(|name| !servers.iter().any(|server| &&server.name == name))
+        .map(|name| json!({ "keyPath": format!("mcp_servers.{name}"), "value": null, "mergeStrategy": "replace" }))
+        .collect()
+}
+
+fn fingerprint_of(edits: &[Value]) -> String {
+    shared::fingerprint(Value::Array(edits.to_vec()).to_string().as_bytes())
+}
+
+/// Declares in the Codex account `name` in `dir` kindric's MCP server (messages between sessions,
+/// artifacts) and the servers of its groups (`servers`), and takes out those its groups no longer
+/// have, through its daemon or an app server: Codex writes its own `config.toml`. kindric's server
+/// is left out for an isolated account, whose sessions take no part in messages, and without a
+/// `kindric` that runs it. Returns what went wrong, as warnings: a session without the servers
+/// still works.
+pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>, isolated: bool, servers: &[GroupServer]) -> Vec<String> {
+    let kindric = kindric.filter(|_| !isolated);
+    let mark = read_mark(dir);
+    if mark.fingerprint == fingerprint_of(&mcp_edits(kindric, name, servers)) {
+        return Vec::new();
+    }
+    // Declared without kindric's server when it cannot run: the mark then differs, and it is tried
+    // again at the next launch.
+    let wanted = mcp_edits(kindric.filter(|kindric| usage::runs_mcp_for(kindric, name)), name, servers);
+    let mut edits = wanted.clone();
+    edits.extend(removal_edits(&mark.servers, servers));
+    if edits.is_empty() {
         return Vec::new();
     }
     let declared = app_server(codex, dir)
         .and_then(|mut server| server.request("config/batchWrite", json!({ "edits": edits, "reloadUserConfig": true })).map(|_| ()));
-    match declared {
-        Ok(()) => match files::write_atomic(&mcp_mark(dir), &wanted) {
-            Ok(()) => Vec::new(),
-            Err(error) => vec![format!("{}: {error}", mcp_mark(dir).display())],
-        },
-        Err(error) => vec![format!("kindric's messages server not declared to Codex: {error}")],
+    if let Err(error) = declared {
+        return vec![format!("MCP servers not declared to Codex: {error}")];
+    }
+    let done = McpMark { fingerprint: fingerprint_of(&wanted), servers: servers.iter().map(|server| server.name.clone()).collect() };
+    let text = serde_json::to_string(&done).unwrap_or_default();
+    match files::write_atomic(&mcp_mark(dir), &text) {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![format!("{}: {error}", mcp_mark(dir).display())],
     }
 }
 
@@ -957,9 +1041,9 @@ mod tests {
 
     #[test]
     fn the_messages_server_runs_for_the_account_and_asks_nothing() {
-        let edits = mcp_edits(Path::new("/usr/bin/kindric"), "cx");
+        let edits = mcp_edits(Some(Path::new("/usr/bin/kindric")), "cx", &[]);
         assert_eq!(
-            edits,
+            Value::Array(edits),
             json!([{
                 "keyPath": "mcp_servers.kindric",
                 "value": {
@@ -990,9 +1074,53 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kindric-codex-mcp-{}", std::process::id()));
         // Neither reaches Codex: a missing program would otherwise come back as a warning.
         let codex = Path::new("/nonexistent/codex");
-        assert!(prepare_mcp(codex, &dir, "cx", Some(Path::new("/usr/bin/kindric")), true).is_empty());
-        assert!(prepare_mcp(codex, &dir, "cx", None, false).is_empty());
+        assert!(prepare_mcp(codex, &dir, "cx", Some(Path::new("/usr/bin/kindric")), true, &[]).is_empty());
+        assert!(prepare_mcp(codex, &dir, "cx", None, false, &[]).is_empty());
         assert!(!mcp_mark(&dir).exists());
+    }
+
+    fn stdio(name: &str) -> GroupServer {
+        GroupServer {
+            name: name.into(),
+            transport: ServerTransport::Stdio { command: "run".into(), args: vec!["-x".into()], env: [("K".to_string(), "v".to_string())].into() },
+        }
+    }
+
+    #[test]
+    fn the_servers_of_groups_are_declared_as_codex_takes_them() {
+        let web = GroupServer { name: "all-web".into(), transport: ServerTransport::Http { url: "https://x/mcp".into(), headers: Default::default() } };
+        let edits = mcp_edits(None, "cx", &[stdio("all-echo"), web]);
+        assert_eq!(
+            Value::Array(edits),
+            json!([
+                {"keyPath": "mcp_servers.all-echo", "value": {"command": "run", "args": ["-x"], "env": {"K": "v"}}, "mergeStrategy": "replace"},
+                {"keyPath": "mcp_servers.all-web", "value": {"url": "https://x/mcp"}, "mergeStrategy": "replace"},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_server_a_group_no_longer_has_is_taken_out() {
+        let declared = ["all-echo".to_string(), "all-gone".to_string()];
+        assert_eq!(
+            removal_edits(&declared, &[stdio("all-echo")]),
+            [json!({"keyPath": "mcp_servers.all-gone", "value": null, "mergeStrategy": "replace"})]
+        );
+    }
+
+    #[test]
+    fn the_mark_of_2x_reads_as_a_fingerprint_without_servers() {
+        let dir = std::env::temp_dir().join(format!("kindric-codex-mark-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(mcp_mark(&dir), "0123abcd").unwrap();
+        assert_eq!(read_mark(&dir), McpMark { fingerprint: "0123abcd".into(), servers: Vec::new() });
+        let kindric = Some(Path::new("/usr/bin/kindric"));
+        assert_eq!(
+            fingerprint_of(&mcp_edits(kindric, "cx", &[])),
+            shared::fingerprint(json!([kindric_edit(Path::new("/usr/bin/kindric"), "cx")]).to_string().as_bytes()),
+            "the fingerprint of 2.x for kindric's server alone: nothing is declared again"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

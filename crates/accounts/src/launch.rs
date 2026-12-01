@@ -229,7 +229,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
         Some(codex_root) => shared::link_entries(&codex_root, &dir, &shared::CODEX_SHARED_ENTRIES)?,
         None => Vec::new(),
     };
-    warnings.extend(codex::prepare_kindric(&codex, &dir, name, registry::is_isolated(paths, name)?));
+    warnings.extend(codex::prepare_kindric(paths, &codex, &dir, name, registry::is_isolated(paths, name)?));
     let mut command = codex::command(&codex, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })

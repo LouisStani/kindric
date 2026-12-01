@@ -11,9 +11,10 @@ use std::path::Path;
 
 pub const SHARED_ENTRIES: [&str; 6] = ["CLAUDE.md", "skills", "agents", "commands", "plugins", "themes"];
 
-/// What a Codex account shares with `~/.codex`: its instructions, skills and prompts. Not
-/// `config.toml`, which Codex writes for each account (trusted folders, hooks).
-pub const CODEX_SHARED_ENTRIES: [&str; 3] = ["AGENTS.md", "skills", "prompts"];
+/// What a Codex account shares with `~/.codex`: its instructions and prompts. Not `config.toml`,
+/// which Codex writes for each account (trusted folders, hooks), nor `skills/`, a folder of links
+/// to those of `~/.codex` and of the account's groups (`link_skills`, since 3.0.0).
+pub const CODEX_SHARED_ENTRIES: [&str; 2] = ["AGENTS.md", "prompts"];
 
 /// What is found at the destination of a shared entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +190,56 @@ pub fn link_entries(shared_root: &Path, account_dir: &Path, entries: &[&str]) ->
     Ok(warnings)
 }
 
+/// Takes out `path` when it is a link (or a junction) and nothing else. Returns whether it did.
+pub fn remove_link(path: &Path) -> io::Result<bool> {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let parent = path.parent().unwrap_or(path);
+    match platform::existing(parent, &name, path).map_err(with_path(path))? {
+        Existing::Symlink | Existing::Junction => platform::remove(path).map_err(with_path(path)).map(|()| true),
+        _ => Ok(false),
+    }
+}
+
+/// Keeps `dir` a folder of links to the skill folders `skills`, each named after its folder: the
+/// first of a name wins. Links to skills no longer among them are taken out; a file or folder that
+/// is not a link is never touched. Without skills, a missing `dir` is not created.
+pub fn link_skills(dir: &Path, skills: &[std::path::PathBuf]) -> io::Result<Vec<String>> {
+    if skills.is_empty() && fs::symlink_metadata(dir).is_err() {
+        return Ok(Vec::new());
+    }
+    crate::files::create_private_dir(dir).map_err(with_path(dir))?;
+    let mut warnings = Vec::new();
+    let mut wanted: Vec<String> = Vec::new();
+    for skill in skills {
+        let (Some(parent), Some(name)) = (skill.parent(), skill.file_name().and_then(|name| name.to_str())) else {
+            continue;
+        };
+        if wanted.iter().any(|taken| taken == name) {
+            warnings.push(format!("skill {} left out: another skill named {name} comes first", skill.display()));
+            continue;
+        }
+        wanted.push(name.to_string());
+        warnings.extend(link_entries(parent, dir, &[name])?);
+    }
+    for entry in fs::read_dir(dir).map_err(with_path(dir))? {
+        let entry = entry?;
+        if !wanted.iter().any(|name| entry.file_name() == name.as_str()) {
+            remove_link(&entry.path())?;
+        }
+    }
+    Ok(warnings)
+}
+
+/// The skill folders directly in `dir`, sorted; none when it does not exist.
+pub fn skills_in(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut skills: Vec<std::path::PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.is_dir()).collect();
+    skills.sort();
+    skills
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +280,32 @@ mod tests {
         fs::create_dir_all(shared.join("agents")).unwrap();
         link_shared(&shared, &account).unwrap();
         assert!(fs::symlink_metadata(account.join("agents")).unwrap().file_type().is_symlink());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_skills_follows_its_sources_and_keeps_what_is_not_a_link() {
+        use crate::files::test_dir;
+        let root = test_dir::fresh("shared-skills");
+        let (codex, group, dir) = (root.join("codex"), root.join("group"), root.join("account/skills"));
+        for skill in [codex.join("a"), codex.join("b"), group.join("b"), group.join("c")] {
+            fs::create_dir_all(skill).unwrap();
+        }
+        assert!(link_skills(&dir, &[]).unwrap().is_empty());
+        assert!(!dir.exists(), "nothing to link, nothing created");
+
+        let warnings = link_skills(&dir, &[codex.join("a"), codex.join("b"), group.join("b"), group.join("c")]).unwrap();
+        assert_eq!(fs::read_link(dir.join("b")).unwrap(), codex.join("b"), "the first of a name wins");
+        assert_eq!(fs::read_link(dir.join("c")).unwrap(), group.join("c"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("another skill named b"), "{warnings:?}");
+
+        fs::create_dir_all(dir.join("mine")).unwrap();
+        link_skills(&dir, &[codex.join("a")]).unwrap();
+        assert!(dir.join("a").exists() && !dir.join("b").exists() && !dir.join("c").exists());
+        assert!(dir.join("mine").is_dir(), "a folder of the user's is kept");
+        assert_eq!(skills_in(&codex), [codex.join("a"), codex.join("b")]);
         fs::remove_dir_all(root).unwrap();
     }
 }
