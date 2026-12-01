@@ -38,5 +38,6 @@ if ($out -notmatch 'ARGS=--settings \S*\\\.shared-settings\\ci1\.json --plugin-d
 & $Bin group create work --closed | Out-Null
 & $Bin group add work ci1 | Out-Null
 $groups = (& $Bin groups --json | Out-String).Trim()
-if ($groups -notlike '[{"name":"all","closed":false,"members":["default"],"dir":*},{"name":"work","closed":true,"members":["ci1"],"dir":*}]') { Fail "groups --json: $groups" }
+# -like would read [ and ] as a set of characters: a regular expression, brackets escaped.
+if ($groups -notmatch '^\[\{"name":"all","closed":false,"members":\["default"\],"dir":"[^"]*"\},\{"name":"work","closed":true,"members":\["ci1"\],"dir":"[^"]*"\}\]$') { Fail "groups --json: $groups" }
 Write-Host 'smoke test OK'
