@@ -49,7 +49,7 @@ pub struct SessionInfo {
     pub name: String,
     pub cwd: String,
     pub state: SessionState,
-    /// Account isolated by `kindric-accounts isolate`: kept out of messages.
+    /// Account of a closed group of kindric-accounts: kept out of messages.
     pub isolated: bool,
     /// What the session last said it is doing (see `progress`); background sessions only.
     pub progress: Option<String>,

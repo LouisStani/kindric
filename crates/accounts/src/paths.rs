@@ -18,7 +18,7 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
-    /// Account list and isolated list.
+    /// Account list and groups.
     pub config_dir: PathBuf,
     /// One `CLAUDE_CONFIG_DIR` per account, plus `.shared-mcp/`.
     pub data_root: PathBuf,
@@ -63,8 +63,13 @@ impl Paths {
         self.config_dir.join("accounts")
     }
 
+    /// The isolated accounts of 2.x, read only while `groups.json` does not exist.
     pub fn isolated_file(&self) -> PathBuf {
         self.config_dir.join("isolated")
+    }
+
+    pub fn groups_file(&self) -> PathBuf {
+        self.config_dir.join("groups.json")
     }
 
     pub fn account_dir(&self, name: &str) -> PathBuf {

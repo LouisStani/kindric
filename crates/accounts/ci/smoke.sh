@@ -32,6 +32,8 @@ out=$(ANTHROPIC_API_KEY=secret "$bin" run ci1 --resume)
 printf '%s\n' "$out" | grep -qx "CONFIG=$dir" || fail "wrong CLAUDE_CONFIG_DIR: $out"
 printf '%s\n' "$out" | grep -qx 'APIKEY=unset' || fail "ANTHROPIC_API_KEY not removed: $out"
 printf '%s\n' "$out" | grep -qxF "ARGS=--settings $HOME/.local/share/kindric-accounts/.shared-settings/ci1.json --resume" || fail "arguments not passed: $out"
-"$bin" isolate ci1 >/dev/null
-[ "$("$bin" isolated --json)" = '["ci1"]' ] || fail "isolated --json"
+"$bin" group remove all ci1 >/dev/null
+"$bin" group create work --closed >/dev/null
+"$bin" group add work ci1 >/dev/null
+[ "$("$bin" groups --json)" = '[{"name":"all","closed":false,"members":["default"]},{"name":"work","closed":true,"members":["ci1"]}]' ] || fail "groups --json"
 printf 'smoke test OK\n'

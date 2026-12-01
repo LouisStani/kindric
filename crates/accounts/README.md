@@ -115,9 +115,13 @@ Or just run `kindric-accounts` to open the menu. It shows whether each account i
 | `kindric-accounts status [--json]` | Shows whether each account is logged in, its plan (`pro`, `max`…) and its active sessions. |
 | `kindric-accounts remove <name> [--delete-dir \| --keep-dir]` | Removes an account from the list. Its directory is deleted only after you confirm, or as the option says. |
 | `kindric-accounts run <name> [args]` | Starts Claude with this account, or Codex, or OpenCode, on an account of those. Extra arguments go to `claude` (or `codex`, `opencode`), for example `--resume`. |
-| `kindric-accounts isolate <name>` | Stops sharing MCP servers with and from this account. See [Isolated accounts](#isolated-accounts). |
-| `kindric-accounts unisolate <name>` | Shares MCP servers again from the next launch. |
-| `kindric-accounts isolated [--json]` | Lists isolated accounts. |
+| `kindric-accounts groups [--json]` | Lists the groups of accounts and their members. See [Groups](#groups). |
+| `kindric-accounts group create <group> [--closed]` | Creates an empty group. The members of a closed group can be in no other group. |
+| `kindric-accounts group delete <group>` | Deletes a group without members. `all` is never deleted. |
+| `kindric-accounts group add <group> <account>` | Puts an account, or `default`, in a group. |
+| `kindric-accounts group remove <group> <account>` | Takes an account out of a group. |
+| `kindric-accounts group close <group>` | Closes a group: its members share nothing with the other accounts. Refused while one of them is in another group. |
+| `kindric-accounts group open <group>` | Opens a closed group again. |
 | `kindric-accounts statusline` | The status line of the sessions it starts. Claude Code runs it; it notes how much of its limits the account used, then shows your own status line. See [Usage of the limits](#usage-of-the-limits). |
 | `kindric-accounts --version` | Prints the installed version. |
 
@@ -131,7 +135,7 @@ alias cw='kindric-accounts run work'
 
 ## Scripting
 
-Other programs can drive kindric-accounts through the commands below. Their output stays stable across all 2.x versions: new fields may be added, existing ones are not renamed or removed.
+Other programs can drive kindric-accounts through the commands below. Their output stays stable across all 3.x versions: new fields may be added, existing ones are not renamed or removed. 3.0.0 removed `isolate`, `unisolate` and `isolated`: see [Groups](#groups).
 
 [kindric](https://github.com/LouisStani/kindric) uses them to show the Claude sessions of all your accounts side by side in one window, and to let them send each other messages.
 
@@ -143,9 +147,9 @@ Other programs can drive kindric-accounts through the commands below. Their outp
 | `remove <name> --delete-dir` | Removes the account and deletes its directory, without asking. |
 | `remove <name> --keep-dir` | Removes the account and keeps its directory, without asking. |
 | `run <name> [args]` | Replaces itself with `claude` running on this account. |
-| `isolated --json` | `["work"]`, or `[]` |
+| `groups --json` | `[{"name":"all","closed":false,"members":["default","personal"]},{"name":"work","closed":true,"members":["work"]}]` |
 | `token <name> --print` | The key of a provider account, for Claude Code's `apiKeyHelper`. `no-key` for Ollama without a key. Exit code 1 when a needed key is missing. |
-| `--version` | `kindric-accounts 2.5.0` |
+| `--version` | `kindric-accounts 3.0.0` |
 
 ```json
 [
@@ -160,7 +164,7 @@ Other programs can drive kindric-accounts through the commands below. Their outp
 - `sessions` is the number of running Claude sessions on the account; for a Codex account, the sessions loaded in its daemon (always `0` on Windows for now); for an OpenCode account, those running a turn in its service (`0` while it is stopped).
 - `plan` is the subscription type reported by Claude Code, or `null`.
 - `dir` is the account's `CLAUDE_CONFIG_DIR`, the `CODEX_HOME` of a Codex account, or the folder that holds the XDG directories of an OpenCode account.
-- `isolated` is `true` for an isolated account (since 1.2.0).
+- `isolated` is `true` for a member of a closed group (since 1.2.0; an isolated account before 3.0.0).
 - `login_expires` is when the login must be renewed, in ISO UTC as Claude Code gives it, or `null` (since 2.1.0).
 - `provider` is where the model comes from: `claude` for a Claude login, else `api`, `openrouter`, `ollama` or `gateway` (since 2.2.0), `openai` for a Codex account (since 2.3.0) and `opencode` for an OpenCode account (since 2.4.0). For `api`, `openrouter`, `ollama` and `gateway`, `state` is `logged-in` once the account has the key it needs.
 - `model` is the model of a provider account, as the provider names it, or `null` (since 2.2.0).
@@ -179,6 +183,7 @@ Each account gets its own `CLAUDE_CONFIG_DIR`.
 | Key of an API or gateway account | `kindric-token` in the account's directory, `600` on Linux and macOS |
 | `CLAUDE.md`, `skills/`, `agents/`, `commands/`, `plugins/`, `themes/` | Symbolic links to `~/.claude` (see Windows below) |
 | `settings.json` | Read from `~/.claude/settings.json`, copied at launch to `~/.local/share/kindric-accounts/.shared-settings/<name>.json` with the status line of kindric-accounts, and passed with `--settings`. Your file is never written. |
+| Groups of accounts | `~/.config/kindric-accounts/groups.json` (since 3.0.0), see [Groups](#groups) |
 | MCP servers of the other accounts | Merged at launch and passed with `--mcp-config` |
 | Read rules of an isolated account | Added to the same `.shared-settings/<name>.json` |
 | Usage of the limits | `~/.local/share/kindric-accounts/.usage/<name>.json`, written by `kindric-accounts statusline` |
@@ -255,7 +260,7 @@ Limits:
 
 - A Unix socket path cannot be longer than 103 bytes on every system, so `add` refuses a name that would make it longer. Take a shorter name.
 - On Windows, the sessions of a Codex account are not counted yet.
-- `--provider`, `token` and `isolate` do not apply to a Codex account yet: it shares no MCP servers with the other accounts.
+- `--provider` and `token` do not apply to a Codex account yet, and it shares no MCP servers with the other accounts. In a closed group, it does not get kindric's server.
 
 ## OpenCode accounts
 
@@ -280,7 +285,7 @@ How it works:
 Limits:
 
 - kindric lists, opens and starts the sessions of an OpenCode account through its service, which kindric itself asks: kindric-accounts makes no request to it.
-- `--provider`, `token` and `isolate` do not apply to an OpenCode account: OpenCode keeps its own providers, and the account shares no MCP servers with the other accounts besides kindric's.
+- `--provider` and `token` do not apply to an OpenCode account: OpenCode keeps its own providers, and the account shares no MCP servers with the other accounts besides kindric's. In a closed group, it does not get kindric's server.
 
 ## Shared MCP servers
 
@@ -297,7 +302,7 @@ At each launch, kindric-accounts reads the `mcpServers` of the other accounts, m
 - A server name the launched account already defines, at any scope, is not passed: the account keeps its own server and its own authentication.
 - If two other accounts define the same name, the first account in `kindric-accounts list` wins.
 - If an account's `.claude.json` cannot be read, that account is skipped with a warning. If the launched account's own file cannot be read, Claude starts without shared servers.
-- Headers and environment variables of a server, API keys included, become available to every account. Isolate an account to keep it out of this.
+- Headers and environment variables of a server, API keys included, become available to every account. Put an account in a closed group to keep it out of this.
 
 ## Usage of the limits
 
@@ -386,17 +391,36 @@ A generated `CLAUDE.md` or `AGENTS.md` starts with a mark that holds the fingerp
 
 kindric-accounts warns when what a session opens at startup is above 30 KB. Nothing is cut. To change that size, write a number of KB from 1 to 1024 in `~/.config/kindric-accounts/memory-warning`, or use the settings of kindric. Subcommands of Claude Code that open no conversation (`claude mcp`, `claude agents`…) receive nothing.
 
-## Isolated accounts
+## Groups
+
+Accounts belong to groups (since 3.0.0). `all` always exists, and every new account joins it. An open group adds up with the other groups of its members. A closed group keeps its members apart: they can be in no other group.
 
 Keep a work account apart from your personal ones:
 
 ```sh
-kindric-accounts isolate work
+kindric-accounts group create work --closed
+kindric-accounts group remove all work
+kindric-accounts group add work work
 ```
+
+`kindric-accounts groups` lists them:
+
+```
+all: default, personal
+work (closed): work
+```
+
+The groups live in `~/.config/kindric-accounts/groups.json`. `default` is Claude Code's own configuration, `~/.claude`: it can be a member although it is not an account of the list.
+
+**Upgrading from 2.x.** Until a `group` command changes something, the groups are worked out from your files of 2.x, and nothing is written: `all` holds `default` and every account that was not isolated, and each isolated account is alone in a closed group of its own name. The first change writes `groups.json`; from then on the old `isolated` list is no longer read, and it is left in place. `isolate`, `unisolate` and `isolated` are gone: use `group` and `groups`.
+
+### Isolated accounts
+
+The members of a closed group are isolated. For now, each one is kept apart from every other account, members of its own group included.
 
 An isolated account gives its MCP servers to no other account and receives none from them. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
 
-Isolation applies from the next launch. Sessions already running keep the servers they loaded: restart them, on the isolated account and on the others.
+Joining or leaving a closed group applies from the next launch. Sessions already running keep the servers they loaded: restart them, on the isolated account and on the others.
 
 Its sessions also get `permissions.deny` rules against reading and editing the folders of the other accounts, the transcripts in `~/.claude/projects` and the data and memory of kindric. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
 
@@ -404,7 +428,7 @@ Its sessions also receive the files of `~/.kindric/memory/global`, if there are 
 
 These are rules of Claude Code, not a wall. Its file tools and the file commands it recognizes in Bash obey them. A script that opens a file itself, or a `grep -r` run from inside the folder, does not. For a real barrier, run the account under another system user.
 
-[kindric](https://github.com/LouisStani/kindric) also keeps isolated accounts out of its messages between sessions. It shows Claude Code's own configuration, `~/.claude`, as an account named `default`: `kindric-accounts isolate default` keeps it out of messages too, although it is not an account of this list. kindric-accounts shares no MCP servers with it either way.
+[kindric](https://github.com/LouisStani/kindric) also keeps isolated accounts out of its messages between sessions. It shows `~/.claude` as the account `default`: putting `default` in a closed group keeps it out of messages too. kindric-accounts shares no MCP servers with it either way.
 
 ## Security and billing
 

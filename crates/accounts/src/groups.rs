@@ -1,0 +1,371 @@
+//! Groups of accounts (since 3.0.0), kept in `groups.json`. An open group adds up with the other
+//! groups of its members. A closed group keeps its members out of every other group: they are
+//! what the isolated accounts of 2.x were. `all` always exists and every new account joins it.
+//!
+//! Without `groups.json`, the groups are worked out from the account list and the old `isolated`
+//! list, and nothing is written: only a command that changes a group writes the file.
+
+use std::fs;
+use std::io;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, fail};
+use crate::files;
+use crate::paths::Paths;
+use crate::registry;
+
+/// The group every new account joins.
+pub const ALL: &str = "all";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub name: String,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Groups {
+    pub groups: Vec<Group>,
+}
+
+impl Groups {
+    /// The groups of 2.x: `all` holds `default` and every account not isolated, and each isolated
+    /// account has a closed group of its own name.
+    pub fn from_legacy(accounts: &[String], isolated: &[String]) -> Self {
+        let mut members = vec![registry::DEFAULT_ACCOUNT.to_string()];
+        members.extend(accounts.iter().cloned());
+        members.retain(|member| !isolated.contains(member));
+        members.dedup();
+        let mut groups = Self { groups: vec![Group { name: ALL.to_string(), closed: false, members }] };
+        for account in isolated {
+            if groups.is_closed_member(account) {
+                continue;
+            }
+            let name = if groups.find(account).is_some() { format!("{account}-closed") } else { account.clone() };
+            groups.groups.push(Group { name, closed: true, members: vec![account.clone()] });
+        }
+        groups
+    }
+
+    fn with_all(mut self) -> Self {
+        if self.find(ALL).is_none() {
+            self.groups.insert(0, Group { name: ALL.to_string(), closed: false, members: Vec::new() });
+        }
+        self
+    }
+
+    fn find(&self, name: &str) -> Option<&Group> {
+        self.groups.iter().find(|group| group.name == name)
+    }
+
+    fn require(&self, name: &str) -> Result<&Group> {
+        match self.find(name) {
+            Some(group) => Ok(group),
+            None => fail(format!("no such group: {name} (see: kindric-accounts groups)")),
+        }
+    }
+
+    fn changed(&self, name: &str, change: impl FnOnce(&mut Group)) -> Self {
+        let mut next = self.clone();
+        if let Some(group) = next.groups.iter_mut().find(|group| group.name == name) {
+            change(group);
+        }
+        next
+    }
+
+    /// The groups `account` is a member of.
+    pub fn groups_of(&self, account: &str) -> Vec<&Group> {
+        self.groups.iter().filter(|group| group.members.iter().any(|member| member == account)).collect()
+    }
+
+    pub fn is_closed_member(&self, account: &str) -> bool {
+        self.groups_of(account).iter().any(|group| group.closed)
+    }
+
+    /// Members of closed groups, each once, in the order of the groups.
+    pub fn closed_members(&self) -> Vec<String> {
+        let mut members: Vec<String> = Vec::new();
+        for member in self.groups.iter().filter(|group| group.closed).flat_map(|group| &group.members) {
+            if !members.contains(member) {
+                members.push(member.clone());
+            }
+        }
+        members
+    }
+
+    pub fn create(&self, name: &str, closed: bool) -> Result<Self> {
+        registry::validate_new_name(name)?;
+        if self.find(name).is_some() {
+            return fail(format!("group already exists: {name}"));
+        }
+        let mut next = self.clone();
+        next.groups.push(Group { name: name.to_string(), closed, members: Vec::new() });
+        Ok(next)
+    }
+
+    /// Refused while the group has members: deleting a closed group would let its members share
+    /// with the others, which nobody asked for.
+    pub fn delete(&self, name: &str) -> Result<Self> {
+        if name == ALL {
+            return fail(format!("the group {ALL} cannot be deleted: remove accounts from it instead"));
+        }
+        let group = self.require(name)?;
+        if !group.members.is_empty() {
+            return fail(format!(
+                "group {name} still has members ({}): remove them first with kindric-accounts group remove {name} <account>",
+                group.members.join(", ")
+            ));
+        }
+        let mut next = self.clone();
+        next.groups.retain(|group| group.name != name);
+        Ok(next)
+    }
+
+    /// `account` must already be known to the caller: an account of the list, or `default`.
+    pub fn add(&self, name: &str, account: &str) -> Result<Self> {
+        let group = self.require(name)?;
+        if group.members.iter().any(|member| member == account) {
+            return Ok(self.clone());
+        }
+        let others: Vec<&Group> = self.groups_of(account);
+        if let Some(closed) = others.iter().find(|other| other.closed) {
+            return fail(format!(
+                "{account} is in the closed group {}, so it can be in no other group: kindric-accounts group remove {} {account} first",
+                closed.name, closed.name
+            ));
+        }
+        if group.closed && !others.is_empty() {
+            let names: Vec<&str> = others.iter().map(|other| other.name.as_str()).collect();
+            return fail(format!(
+                "{name} is a closed group, so its members can be in no other group, and {account} is in {}: remove it from them first",
+                names.join(", ")
+            ));
+        }
+        Ok(self.changed(name, |group| group.members.push(account.to_string())))
+    }
+
+    pub fn remove(&self, name: &str, account: &str) -> Result<Self> {
+        self.require(name)?;
+        Ok(self.changed(name, |group| group.members.retain(|member| member != account)))
+    }
+
+    pub fn set_closed(&self, name: &str, closed: bool) -> Result<Self> {
+        let group = self.require(name)?;
+        if closed {
+            let shared: Vec<&String> = group.members.iter().filter(|member| self.groups_of(member).len() > 1).collect();
+            if let Some(member) = shared.first() {
+                return fail(format!(
+                    "{member} is also in another group, and the members of a closed group can be in no other group: remove it from the others first"
+                ));
+            }
+        }
+        Ok(self.changed(name, |group| group.closed = closed))
+    }
+
+    /// The groups without `account`, removed from the account list.
+    pub fn forget(&self, account: &str) -> Self {
+        let mut next = self.clone();
+        for group in &mut next.groups {
+            group.members.retain(|member| member != account);
+        }
+        next
+    }
+}
+
+fn parse(text: &str, paths: &Paths) -> Result<Groups> {
+    match serde_json::from_str::<Groups>(text) {
+        Ok(groups) => Ok(groups.with_all()),
+        Err(error) => fail(format!("cannot read {}: {error}; fix it, or delete it to get the groups of 2.x back", paths.groups_file().display())),
+    }
+}
+
+/// The groups: `groups.json`, else those of 2.x worked out from the account list and the
+/// `isolated` list. Never writes.
+pub fn load(paths: &Paths) -> Result<Groups> {
+    let file = paths.groups_file();
+    match fs::read_to_string(&file) {
+        Ok(text) => parse(&text, paths),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(Groups::from_legacy(&registry::list_accounts(paths)?, &files::read_lines(&paths.isolated_file())?))
+        },
+        Err(error) => fail(format!("cannot read {}: {error}", file.display())),
+    }
+}
+
+pub fn save(paths: &Paths, groups: &Groups) -> Result<()> {
+    files::create_private_dir(&paths.config_dir)?;
+    let text = serde_json::to_string_pretty(groups).map_err(|error| crate::Error(error.to_string()))?;
+    let file = paths.groups_file();
+    if let Err(error) = files::write_atomic(&file, &format!("{text}\n")) {
+        return fail(format!("cannot write {}: {error}", file.display()));
+    }
+    Ok(())
+}
+
+/// Applies `change` to the groups and writes them when they changed. Returns the groups before
+/// and after.
+pub fn update(paths: &Paths, change: impl FnOnce(&Groups) -> Result<Groups>) -> Result<(Groups, Groups)> {
+    let before = load(paths)?;
+    let after = change(&before)?;
+    if after != before || !paths.groups_file().exists() {
+        save(paths, &after)?;
+    }
+    Ok((before, after))
+}
+
+/// Refuses a member that is neither an account of the list nor `default`.
+pub fn require_member(paths: &Paths, account: &str) -> Result<()> {
+    if account == registry::DEFAULT_ACCOUNT {
+        return Ok(());
+    }
+    registry::require_existing_account(paths, account)
+}
+
+/// Puts a new account in `all`, once `groups.json` exists; before, `all` already counts it.
+pub fn join_all(paths: &Paths, account: &str) -> Result<()> {
+    if !paths.groups_file().exists() {
+        return Ok(());
+    }
+    update(paths, |groups| groups.add(ALL, account)).map(|_| ())
+}
+
+/// Takes a removed account out of every group, once `groups.json` exists.
+pub fn forget(paths: &Paths, account: &str) -> Result<()> {
+    if !paths.groups_file().exists() {
+        return Ok(());
+    }
+    update(paths, |groups| Ok(groups.forget(account))).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::test_dir;
+    use std::path::PathBuf;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    fn group(name: &str, closed: bool, members: &[&str]) -> Group {
+        Group { name: name.to_string(), closed, members: names(members) }
+    }
+
+    fn setup(label: &str, accounts: &[&str], isolated: &[&str]) -> (PathBuf, Paths) {
+        let root = test_dir::fresh(label);
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        for account in accounts {
+            files::append_line(&paths.registry_file(), account).unwrap();
+        }
+        for account in isolated {
+            files::append_line(&paths.isolated_file(), account).unwrap();
+        }
+        (root, paths)
+    }
+
+    #[test]
+    fn the_groups_of_2x_put_each_isolated_account_in_a_closed_group_of_its_own() {
+        let groups = Groups::from_legacy(&names(&["louis", "pro", "joe"]), &names(&["pro", "default"]));
+        assert_eq!(groups.groups, vec![
+            group(ALL, false, &["louis", "joe"]),
+            group("pro", true, &["pro"]),
+            group("default", true, &["default"]),
+        ]);
+        assert_eq!(groups.closed_members(), ["pro", "default"]);
+    }
+
+    #[test]
+    fn an_isolated_account_named_all_gets_another_group_name() {
+        let groups = Groups::from_legacy(&names(&["all"]), &names(&["all"]));
+        assert_eq!(groups.groups[1], group("all-closed", true, &["all"]));
+    }
+
+    #[test]
+    fn a_member_of_a_closed_group_joins_no_other_group() {
+        let groups = Groups::from_legacy(&names(&["louis", "pro"]), &names(&["pro"]));
+        let error = groups.add(ALL, "pro").unwrap_err().0;
+        assert!(error.contains("closed group pro"), "{error}");
+        let error = groups.add("pro", "louis").unwrap_err().0;
+        assert!(error.contains("closed group") && error.contains("all"), "{error}");
+        let work = groups.create("work", true).unwrap();
+        assert!(work.add("work", "louis").is_err());
+        let moved = work.remove(ALL, "louis").unwrap().add("work", "louis").unwrap();
+        assert_eq!(moved.closed_members(), ["pro", "louis"]);
+    }
+
+    #[test]
+    fn open_groups_add_up() {
+        let groups = Groups::from_legacy(&names(&["louis", "try"]), &[]);
+        let bench = groups.create("bench", false).unwrap().add("bench", "try").unwrap();
+        let of_try: Vec<&str> = bench.groups_of("try").iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(of_try, [ALL, "bench"]);
+        assert!(bench.closed_members().is_empty());
+        assert_eq!(bench.add("bench", "try").unwrap(), bench, "adding twice changes nothing");
+    }
+
+    #[test]
+    fn closing_a_group_whose_member_is_elsewhere_is_refused() {
+        let groups = Groups::from_legacy(&names(&["louis"]), &[]).create("bench", false).unwrap().add("bench", "louis").unwrap();
+        let error = groups.set_closed("bench", true).unwrap_err().0;
+        assert!(error.starts_with("louis is also in another group"), "{error}");
+        let alone = groups.remove(ALL, "louis").unwrap().set_closed("bench", true).unwrap();
+        assert!(alone.is_closed_member("louis"));
+        assert!(!alone.set_closed("bench", false).unwrap().is_closed_member("louis"));
+    }
+
+    #[test]
+    fn only_an_empty_group_other_than_all_is_deleted() {
+        let groups = Groups::from_legacy(&names(&["louis", "pro"]), &names(&["pro"]));
+        assert!(groups.delete(ALL).unwrap_err().0.contains("cannot be deleted"));
+        assert!(groups.delete("pro").unwrap_err().0.contains("still has members (pro)"));
+        assert!(groups.delete("nope").unwrap_err().0.starts_with("no such group: nope"));
+        let emptied = groups.remove("pro", "pro").unwrap().delete("pro").unwrap();
+        assert_eq!(emptied.groups.len(), 1);
+        assert!(groups.create("pro", false).unwrap_err().0.contains("already exists"));
+        assert!(groups.create("Bad", false).is_err());
+    }
+
+    #[test]
+    fn loading_without_the_file_writes_nothing_and_the_first_change_writes_it() {
+        let (root, paths) = setup("groups-load", &["louis", "pro"], &["pro"]);
+        let loaded = load(&paths).unwrap();
+        assert_eq!(loaded.closed_members(), ["pro"]);
+        assert!(!paths.groups_file().exists());
+        update(&paths, |groups| groups.create("bench", false)).unwrap();
+        assert_eq!(load(&paths).unwrap(), loaded.create("bench", false).unwrap());
+        files::append_line(&paths.isolated_file(), "louis").unwrap();
+        assert_eq!(load(&paths).unwrap().closed_members(), ["pro"], "the old list is no longer read");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_account_joins_all_and_a_removed_one_leaves_every_group() {
+        let (root, paths) = setup("groups-join", &["louis"], &[]);
+        join_all(&paths, "joe").unwrap();
+        assert!(!paths.groups_file().exists(), "without the file, all already counts the accounts of the list");
+        update(&paths, |groups| groups.create("bench", false)?.add("bench", "louis")).unwrap();
+        join_all(&paths, "joe").unwrap();
+        assert_eq!(load(&paths).unwrap().groups[0].members, ["default", "louis", "joe"]);
+        forget(&paths, "louis").unwrap();
+        assert!(load(&paths).unwrap().groups_of("louis").is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_without_all_gets_it_back_and_a_broken_file_is_an_error() {
+        let (root, paths) = setup("groups-file", &[], &[]);
+        fs::write(paths.groups_file(), r#"{"groups":[{"name":"work","closed":true,"members":["pro"]}]}"#).unwrap();
+        let groups = load(&paths).unwrap();
+        assert_eq!(groups.groups[0], group(ALL, false, &[]));
+        assert_eq!(groups.closed_members(), ["pro"]);
+        fs::write(paths.groups_file(), "{").unwrap();
+        let error = load(&paths).unwrap_err().0;
+        assert!(error.starts_with("cannot read") && error.contains("delete it"), "{error}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -223,13 +223,22 @@ fn launch_default(paths: &Paths, request: &Request, theme: Option<&str>) -> Resu
 mod tests {
     use super::*;
 
+    /// Puts `default` alone in a closed group, as `kindric-accounts group` would.
+    fn close_default(paths: &Paths) {
+        let default = registry::DEFAULT_ACCOUNT;
+        kindric_accounts::groups::update(paths, |groups| {
+            groups.remove(kindric_accounts::groups::ALL, default)?.create(default, true)?.add(default, default)
+        })
+        .unwrap();
+    }
+
     #[test]
     fn the_implicit_default_gets_read_rules_only_when_isolated() {
         let root = std::env::temp_dir().join(format!("kindric-default-settings-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let paths = Paths::from_roots(root.join("config"), root.join("data"), root.clone());
         assert_eq!(default_settings(&paths, None).unwrap(), (Vec::new(), Vec::new()));
-        kindric_accounts::isolation::isolate(&paths, registry::DEFAULT_ACCOUNT).unwrap();
+        close_default(&paths);
         let (args, warnings) = default_settings(&paths, None).unwrap();
         let file = paths.shared_settings_file(registry::DEFAULT_ACCOUNT);
         assert_eq!(args, [OsString::from("--settings"), file.clone().into_os_string()]);
@@ -253,7 +262,7 @@ mod tests {
         assert_eq!(args.len(), 2);
         assert_eq!(settings_of(&args), serde_json::json!({ "theme": "custom:kindric" }));
         assert!(warnings.is_empty(), "{warnings:?}");
-        kindric_accounts::isolation::isolate(&paths, registry::DEFAULT_ACCOUNT).unwrap();
+        close_default(&paths);
         let (args, _) = default_settings(&paths, Some("kindric")).unwrap();
         let settings = settings_of(&args);
         assert_eq!(settings["theme"], "custom:kindric");

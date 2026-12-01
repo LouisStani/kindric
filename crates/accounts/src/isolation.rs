@@ -1,4 +1,4 @@
-//! Isolated accounts (a work account, for example) give their MCP servers to no other
+//! Isolated accounts (the members of a closed group, a work account for example) give their MCP servers to no other
 //! account and receive none from them, and their sessions get rules against reading what
 //! belongs to the others. Those are rules of Claude Code, not a wall: its file tools and the
 //! file commands it recognizes obey them, a script that opens a file itself does not.
@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::agent::{self, Agent};
 use crate::error::{Result, fail};
 use crate::files;
 use crate::paths::{MEMORY_ROOT_VARIABLE, Paths};
@@ -40,47 +39,6 @@ impl IsolatedSettings {
         }
         args
     }
-}
-
-/// `default`, Claude Code's own configuration, can be isolated without being an account:
-/// kindric keeps it out of its messages.
-/// A Codex or OpenCode account shares no MCP servers yet: isolating it would change nothing.
-fn require_isolatable(paths: &Paths, name: &str) -> Result<()> {
-    if name == registry::DEFAULT_ACCOUNT {
-        return Ok(());
-    }
-    registry::require_existing_account(paths, name)?;
-    match agent::read(&paths.account_dir(name))? {
-        Agent::Codex => {
-            return fail(format!("{name} is a Codex account: it shares no MCP servers with the other accounts yet, so there is nothing to isolate"));
-        },
-        Agent::OpenCode => {
-            return fail(format!("{name} is an OpenCode account: it shares no MCP servers with the other accounts yet, so there is nothing to isolate"));
-        },
-        Agent::ClaudeCode => {},
-    }
-    Ok(())
-}
-
-/// Returns `false` when the account was already isolated.
-pub fn isolate(paths: &Paths, name: &str) -> Result<bool> {
-    require_isolatable(paths, name)?;
-    if registry::is_isolated(paths, name)? {
-        return Ok(false);
-    }
-    files::create_private_dir(&paths.config_dir)?;
-    files::append_line(&paths.isolated_file(), name)?;
-    Ok(true)
-}
-
-/// Returns `false` when the account was not isolated.
-pub fn unisolate(paths: &Paths, name: &str) -> Result<bool> {
-    require_isolatable(paths, name)?;
-    if !registry::is_isolated(paths, name)? {
-        return Ok(false);
-    }
-    files::remove_line(&paths.isolated_file(), name)?;
-    Ok(true)
 }
 
 /// What `name` may not read: the other accounts, whatever carries their settings or MCP servers,
@@ -273,6 +231,11 @@ pub fn prepare_settings(paths: &Paths, name: &str) -> Result<Option<IsolatedSett
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Puts `name` alone in a closed group of its name, as `kindric-accounts group` would.
+    fn isolate(paths: &Paths, name: &str) -> Result<()> {
+        crate::groups::update(paths, |groups| groups.remove(crate::groups::ALL, name)?.create(name, true)?.add(name, name)).map(|_| ())
+    }
     use crate::files::test_dir;
 
     fn setup(label: &str, accounts: &[&str]) -> (PathBuf, Paths) {
