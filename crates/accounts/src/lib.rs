@@ -12,6 +12,7 @@ pub mod codex;
 pub mod error;
 pub mod files;
 pub mod generate;
+pub mod groups;
 pub mod injection;
 pub mod isolation;
 pub mod launch;

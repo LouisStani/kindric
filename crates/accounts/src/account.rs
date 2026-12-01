@@ -7,6 +7,7 @@ use crate::agent::{self, Agent};
 use crate::codex;
 use crate::error::{Error, Result, fail};
 use crate::files;
+use crate::groups;
 use crate::opencode;
 use crate::paths::Paths;
 use crate::provider::{self, Provider};
@@ -33,8 +34,7 @@ pub fn add_with(paths: &Paths, name: &str, provider: Option<&Provider>) -> Resul
     if let Some(provider) = provider {
         provider::write(&dir, provider)?;
     }
-    files::append_line(&paths.registry_file(), name)?;
-    Ok(Created { dir, warnings })
+    register(paths, name, warnings, dir)
 }
 
 /// A Codex account (since 2.3.0): its directory is its `CODEX_HOME`, sharing `AGENTS.md`,
@@ -49,8 +49,7 @@ pub fn add_codex(paths: &Paths, name: &str) -> Result<Created> {
         None => Vec::new(),
     };
     agent::write(&dir, Agent::Codex)?;
-    files::append_line(&paths.registry_file(), name)?;
-    Ok(Created { dir, warnings })
+    register(paths, name, warnings, dir)
 }
 
 /// An OpenCode account (since 2.4.0): its directory holds the XDG folders OpenCode runs with,
@@ -66,7 +65,16 @@ pub fn add_opencode(paths: &Paths, name: &str) -> Result<Created> {
     let warnings = opencode::prepare(paths, &dir)?;
     opencode::set_port(&program, &dir, port)?;
     agent::write(&dir, Agent::OpenCode)?;
+    register(paths, name, warnings, dir)
+}
+
+/// Lists the account, which completes it, then puts it in the group `all`. Not being in `all`
+/// does not undo the account: it is a warning.
+fn register(paths: &Paths, name: &str, mut warnings: Vec<String>, dir: PathBuf) -> Result<Created> {
     files::append_line(&paths.registry_file(), name)?;
+    if let Err(error) = groups::join_all(paths, name) {
+        warnings.push(format!("{name} is not in the group {}: {error}", groups::ALL));
+    }
     Ok(Created { dir, warnings })
 }
 
@@ -95,10 +103,11 @@ fn create_dir(paths: &Paths, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Removes the name from the account list and from the isolated list.
+/// Removes the name from the account list, from its groups and from the isolated list of 2.x.
 pub fn forget(paths: &Paths, name: &str) -> Result<()> {
     registry::require_existing_account(paths, name)?;
     files::remove_line(&paths.registry_file(), name)?;
+    groups::forget(paths, name)?;
     files::remove_line(&paths.isolated_file(), name)?;
     Ok(())
 }

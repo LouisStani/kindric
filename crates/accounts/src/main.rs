@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use kindric_accounts::agent::{self, Agent};
 use kindric_accounts::provider::{self, Kind, Provider};
-use kindric_accounts::{Error, Paths, Result, account, injection, isolation, launch, mcp, registry, status, usage};
+use kindric_accounts::{Error, Paths, Result, account, groups, injection, launch, mcp, registry, status, usage};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -27,9 +27,15 @@ Usage:
   kindric-accounts remove <name> [--delete-dir|--keep-dir]
                                      remove the account (directory deleted only if confirmed)
   kindric-accounts run <name> [...]  start claude (or codex, opencode) with this account here (args passed to it)
-  kindric-accounts isolate <name>    stop sharing MCP servers with and from this account
-  kindric-accounts unisolate <name>  share MCP servers again
-  kindric-accounts isolated [--json] list isolated accounts
+  kindric-accounts groups [--json]   list groups of accounts and their members
+  kindric-accounts group create <group> [--closed]
+                                     create a group; a closed one keeps its members out of any other
+  kindric-accounts group delete <group>
+                                     delete an empty group (never all)
+  kindric-accounts group add|remove <group> <account>
+                                     put an account in a group, or take it out
+  kindric-accounts group close|open <group>
+                                     close a group (members share nothing with the others) or open it
   kindric-accounts statusline        status line of the sessions it starts (reads Claude Code's input)
   kindric-accounts --version         print the version
 ";
@@ -299,36 +305,74 @@ fn cmd_status(paths: &Paths, args: &[String]) -> Result<Exit> {
     Ok(Exit::Success)
 }
 
-fn cmd_isolate(paths: &Paths, name: &str) -> Result<Exit> {
-    if isolation::isolate(paths, name)? {
-        println!("Account \"{name}\" isolated: it no longer gives or receives MCP servers.");
-        println!("Restart the sessions already running, on this account and on the others, to apply it.");
-    } else {
-        println!("Account \"{name}\" is already isolated.");
-    }
-    Ok(Exit::Success)
-}
-
-fn cmd_unisolate(paths: &Paths, name: &str) -> Result<Exit> {
-    if isolation::unisolate(paths, name)? {
-        println!("Account \"{name}\" shares MCP servers again from its next launch.");
-    } else {
-        println!("Account \"{name}\" is not isolated.");
-    }
-    Ok(Exit::Success)
-}
-
-fn cmd_isolated(paths: &Paths, args: &[String]) -> Result<Exit> {
+fn cmd_groups(paths: &Paths, args: &[String]) -> Result<Exit> {
     let Some(json) = wants_json(args) else {
         return Ok(Exit::Usage);
     };
-    let names = registry::list_isolated(paths)?;
+    let groups = groups::load(paths)?;
     if json {
-        println!("{}", to_json(&names)?);
+        println!("{}", to_json(&groups.groups)?);
     } else {
-        for name in names {
-            println!("{name}");
+        for group in &groups.groups {
+            let closed = if group.closed { " (closed)" } else { "" };
+            println!("{}{closed}: {}", group.name, group.members.join(", "));
         }
+    }
+    Ok(Exit::Success)
+}
+
+const APPLY: &str = "Restart the sessions already running, on this account and on the others, to apply it.";
+
+fn cmd_group(paths: &Paths, args: &[String]) -> Result<Exit> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["create", name] | ["create", name, "--closed"] => {
+            let closed = words.len() == 3;
+            groups::update(paths, |groups| groups.create(name, closed))?;
+            let kind = if closed { "closed: its members will give and receive no MCP servers" } else { "open" };
+            println!("Group \"{name}\" created, {kind}.");
+        },
+        ["delete", name] => {
+            groups::update(paths, |groups| groups.delete(name))?;
+            println!("Group \"{name}\" deleted.");
+        },
+        ["add", name, account] => {
+            groups::require_member(paths, account)?;
+            let (before, after) = groups::update(paths, |groups| groups.add(name, account))?;
+            if before == after {
+                println!("Account \"{account}\" is already in group \"{name}\".");
+            } else if after.is_closed_member(account) {
+                println!("Account \"{account}\" joined the closed group \"{name}\": it no longer gives or receives MCP servers.");
+                println!("{APPLY}");
+            } else {
+                println!("Account \"{account}\" joined group \"{name}\".");
+            }
+        },
+        ["remove", name, account] => {
+            let (before, after) = groups::update(paths, |groups| groups.remove(name, account))?;
+            if before == after {
+                println!("Account \"{account}\" is not in group \"{name}\".");
+            } else if before.is_closed_member(account) && !after.is_closed_member(account) {
+                println!("Account \"{account}\" left the closed group \"{name}\": it gives and receives MCP servers again from its next launch.");
+                println!("{APPLY}");
+            } else {
+                println!("Account \"{account}\" left group \"{name}\".");
+            }
+        },
+        ["close", name] | ["open", name] => {
+            let closed = words[0] == "close";
+            let (before, after) = groups::update(paths, |groups| groups.set_closed(name, closed))?;
+            if before == after {
+                println!("Group \"{name}\" is already {}.", words[0].replace("close", "closed"));
+            } else if closed {
+                println!("Group \"{name}\" closed: its members no longer give or receive MCP servers.");
+                println!("{APPLY}");
+            } else {
+                println!("Group \"{name}\" opened: its members give and receive MCP servers again from their next launch.");
+                println!("{APPLY}");
+            }
+        },
+        _ => return Ok(Exit::Usage),
     }
     Ok(Exit::Success)
 }
@@ -434,9 +478,8 @@ fn dispatch(args: &[String], raw_args: &[OsString]) -> Result<Exit> {
         ("status", _) => cmd_status(&paths, &args[1..]),
         ("remove", Some(name)) => cmd_remove(&paths, name, &args[2..]),
         ("run", Some(name)) => cmd_run(&paths, name, &raw_args[2..]),
-        ("isolate", Some(name)) => cmd_isolate(&paths, name),
-        ("unisolate", Some(name)) => cmd_unisolate(&paths, name),
-        ("isolated", _) => cmd_isolated(&paths, &args[1..]),
+        ("groups", _) => cmd_groups(&paths, &args[1..]),
+        ("group", _) => cmd_group(&paths, &args[1..]),
         (usage::SUBCOMMAND, _) => cmd_statusline(&paths),
         _ => Ok(Exit::Usage),
     }

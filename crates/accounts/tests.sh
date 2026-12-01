@@ -246,6 +246,20 @@ json_true() {
 	jq -e "$1" "$2" >/dev/null
 }
 
+# Members of closed groups, one per line: the isolated accounts.
+isolated_list() {
+	ca groups --json | jq -r 'map(select(.closed) | .members[]) | .[]'
+}
+
+# Puts the account alone in a closed group of its name, then back in all.
+ca_close() {
+	ca group remove all "$1" >/dev/null && ca group create "$1" --closed >/dev/null && ca group add "$1" "$1" >/dev/null
+}
+
+ca_open() {
+	ca group remove "$1" "$1" >/dev/null && ca group delete "$1" >/dev/null && ca group add all "$1" >/dev/null
+}
+
 test_shared_mcp() {
 	local out shared="$HOME/.local/share/kindric-accounts/.shared-mcp"
 	printf '{"mcpServers":{"alpha":{"type":"stdio","command":"a"},"both":{"type":"stdio","command":"other"}}}\n' \
@@ -291,15 +305,21 @@ test_isolation() {
 	printf '{"mcpServers":{"perso":{"type":"stdio","command":"p"}}}\n' >"$(data_dir pro2)/.claude.json"
 	ca run pro1 >/dev/null
 	check "avant isolement : MCP de work partagé" json_true '.mcpServers | has("secret")' "$shared/pro1.json"
-	check "isolate sur compte inexistant échoue" bash -c '! "$0" isolate nope 2>/dev/null' "$SCRIPT"
-	check "isolate default sans compte de ce nom" bash -c \
-		'"$0" isolate default >/dev/null && test "$("$0" isolated --json)" = "[\"default\"]"' "$SCRIPT"
-	check "unisolate default" bash -c '"$0" unisolate default >/dev/null && test -z "$("$0" isolated)"' "$SCRIPT"
-	ca isolate work >/dev/null
-	check "isolate deux fois : pas de doublon" bash -c \
-		'"$0" isolate work >/dev/null && test "$("$0" isolated)" = work' "$SCRIPT"
-	check "isolated --json" test "$(ca isolated --json)" = '["work"]'
-	check "liste des isolés en 600" test "$(perm_of "$HOME/.config/kindric-accounts/isolated")" = 600
+	check "group add sur compte inexistant échoue" bash -c '! "$0" group add all nope 2>/dev/null' "$SCRIPT"
+	# The groups of the Codex and OpenCode tests are gone with their accounts: back to the files of 2.x.
+	rm -f -- "$HOME/.config/kindric-accounts/groups.json"
+	check "groups sans groups.json : rien d'écrit" bash -c \
+		'"$0" groups >/dev/null && test ! -e "$HOME/.config/kindric-accounts/groups.json"' "$SCRIPT"
+	ca_close default
+	check "default dans un groupe fermé sans compte de ce nom" test "$(isolated_list)" = default
+	ca_open default
+	check "default rouvert" test -z "$(isolated_list)"
+	ca_close work
+	check "group add deux fois : pas de doublon" bash -c \
+		'"$0" group add work work >/dev/null && test "$("$0" groups --json | jq -c "map(select(.name == \"work\") | .members)")" = "[[\"work\"]]"' "$SCRIPT"
+	check "membre d'un groupe fermé refusé ailleurs" bash -c '! "$0" group add all work 2>/dev/null' "$SCRIPT"
+	check "membres des groupes fermés" test "$(isolated_list)" = work
+	check "groups.json en 600" test "$(perm_of "$HOME/.config/kindric-accounts/groups.json")" = 600
 	ca run pro1 >/dev/null
 	check "MCP d'un compte isolé jamais donné" json_true '.mcpServers | has("secret") | not' "$shared/pro1.json"
 	check "MCP des autres comptes toujours partagés" json_true '.mcpServers | has("perso")' "$shared/pro1.json"
@@ -342,12 +362,13 @@ test_isolation() {
 		'"$0" status --json | jq -e "map(select(.isolated) | .name) == [\"work\"]" >/dev/null' "$SCRIPT"
 	check "status texte : isolated" bash -c '"$0" status | grep -qE "^work .*  isolated$"' "$SCRIPT"
 	check "menu : compte isolé signalé" grep -qF 'work  logged out · isolated' <<<"$(menu_screen)"
-	ca unisolate work >/dev/null
-	check "unisolate : plus isolé" test -z "$(ca isolated)"
-	check "unisolate sur compte non isolé : sans effet" bash -c '"$0" unisolate work >/dev/null' "$SCRIPT"
-	ca isolate work >/dev/null
+	ca_open work
+	check "groupe quitté : plus isolé" test -z "$(isolated_list)"
+	check "open d'un groupe ouvert : sans effet" bash -c '"$0" group open all >/dev/null' "$SCRIPT"
+	ca_close work
 	ca remove work --delete-dir >/dev/null
-	check "remove retire aussi de la liste des isolés" test -z "$(ca isolated)"
+	check "remove retire aussi des groupes" test -z "$(isolated_list)"
+	ca group delete work >/dev/null
 	rm -f -- "$(data_dir pro1)/.claude.json"
 }
 
@@ -394,10 +415,10 @@ test_memory() {
 	local outside="$HOME/.local/share/kindric/startup-outside.md"
 	check "hors zone : global/ et la ligne hors zone" bash -c \
 		'grep -qF -- "--append-system-prompt-file $1" <<<"$0" && grep -qxF REGLE "$1" && grep -qF "aucune zone" "$1"' "$out" "$outside"
-	ca isolate pro2 >/dev/null
+	ca_close pro2
 	out=$(cd "$project" && ca run pro2)
 	check "compte isolé dans une zone : pas de zone" bash -c '! grep -qF -- startup/ <<<"$0"' "$out"
-	ca unisolate pro2 >/dev/null
+	ca_open pro2
 	rm -rf -- "$HOME/.kindric" "$HOME/.local/share/kindric" "$project"
 }
 
@@ -524,8 +545,10 @@ test_codex() {
 	check "run sans codex échoue et le dit" bash -c \
 		'PATH=$1 "$0" run cx 2>&1 | grep -q "codex not found"' "$SCRIPT" "$SANDBOX/claude-only:$BASE_PATH"
 	check "token sur un compte Codex refusé" bash -c '"$0" token cx 2>&1 | grep -q "Codex account"' "$SCRIPT"
-	check "isolate sur un compte Codex refusé" bash -c '! "$0" isolate cx 2>/dev/null && ! "$0" isolated | grep -qx cx' "$SCRIPT"
+	ca_close cx
+	check "compte Codex accepté dans un groupe fermé" test "$(isolated_list)" = cx
 	ca remove cx --delete-dir >/dev/null
+	ca group delete cx >/dev/null
 	check "compte Codex retiré" bash -c '! "$0" list | grep -qx cx && [[ ! -d "$1" ]]' "$SCRIPT" "$dir"
 }
 
@@ -563,8 +586,10 @@ test_opencode() {
 	check "run sans opencode échoue et le dit" bash -c \
 		'PATH=$1 "$0" run oc 2>&1 | grep -q "opencode not found"' "$SCRIPT" "$SANDBOX/claude-only:$SANDBOX/sys"
 	check "token sur un compte OpenCode refusé" bash -c '"$0" token oc 2>&1 | grep -q "OpenCode account"' "$SCRIPT"
-	check "isolate sur un compte OpenCode refusé" bash -c '! "$0" isolate oc 2>/dev/null && ! "$0" isolated | grep -qx oc' "$SCRIPT"
+	ca_close oc
+	check "compte OpenCode accepté dans un groupe fermé" test "$(isolated_list)" = oc
 	ca remove oc --delete-dir >/dev/null
+	ca group delete oc >/dev/null
 	ca remove oc2 --delete-dir >/dev/null
 	check "comptes OpenCode retirés" bash -c '! "$0" list | grep -qxE "oc2?" && [[ ! -d "$1" && ! -d "$2" ]]' "$SCRIPT" "$dir" "$second"
 }

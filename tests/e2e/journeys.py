@@ -1027,7 +1027,9 @@ class AwayOnAnIsolatedAccount(Journey):
     @classmethod
     def prepare(cls) -> None:
         accounts("add", ISOLATED)
-        accounts("isolate", ISOLATED)
+        accounts("group", "remove", "all", ISOLATED)
+        accounts("group", "create", ISOLATED, "--closed")
+        accounts("group", "add", ISOLATED, ISOLATED)
 
     def test_isolated_session_away(self) -> None:
         driver = self.driver
@@ -1610,7 +1612,9 @@ class IsolatedOutOfMessages(Journey):
     @classmethod
     def prepare(cls) -> None:
         accounts("add", ISOLATED)
-        accounts("isolate", ISOLATED)
+        accounts("group", "remove", "all", ISOLATED)
+        accounts("group", "create", ISOLATED, "--closed")
+        accounts("group", "add", ISOLATED, ISOLATED)
 
     @classmethod
     def before_app(cls) -> None:
@@ -1635,7 +1639,7 @@ class IsolatedOutOfMessages(Journey):
 
         started = mcp_start(os.path.join(HOME, ".local/share/kindric-accounts", ISOLATED))
         self.assertNotEqual(started.returncode, 0, started.stdout)
-        self.assertIn("isolated", started.stderr)
+        self.assertIn("closed group", started.stderr)
         self.assertNotIn('"id":1', started.stdout.replace(" ", ""))
 
     @classmethod

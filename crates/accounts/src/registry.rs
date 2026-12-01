@@ -1,7 +1,8 @@
-//! The account list and the isolated-account list: one name per line.
+//! The account list, one name per line, and the accounts kept apart by a closed group.
 
 use crate::error::{Result, fail};
 use crate::files;
+use crate::groups;
 use crate::paths::Paths;
 
 /// Claude Code's own configuration, `~/.claude`: kindric shows it as an account
@@ -49,12 +50,14 @@ pub fn require_existing_account(paths: &Paths, name: &str) -> Result<()> {
     fail(format!("no such account: {name} (see: kindric-accounts list)"))
 }
 
+/// The members of closed groups (since 3.0.0): they give their MCP servers to no other account,
+/// receive none, and stay out of kindric's messages, as the isolated accounts of 2.x did.
 pub fn list_isolated(paths: &Paths) -> Result<Vec<String>> {
-    Ok(files::read_lines(&paths.isolated_file())?)
+    Ok(groups::load(paths)?.closed_members())
 }
 
 pub fn is_isolated(paths: &Paths, name: &str) -> Result<bool> {
-    Ok(list_isolated(paths)?.iter().any(|account| account == name))
+    Ok(groups::load(paths)?.is_closed_member(name))
 }
 
 #[cfg(test)]
@@ -73,6 +76,19 @@ mod tests {
             validate_name("Bad").unwrap_err().0,
             "invalid name 'Bad': use 1 to 32 characters among a-z 0-9 _ -"
         );
+    }
+
+    #[test]
+    fn the_members_of_closed_groups_are_the_isolated_accounts() {
+        let root = crate::files::test_dir::fresh("registry-closed");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        files::append_line(&paths.isolated_file(), "old").unwrap();
+        assert_eq!(list_isolated(&paths).unwrap(), ["old"]);
+        std::fs::write(paths.groups_file(), r#"{"groups":[{"name":"work","closed":true,"members":["pro","pro2"]}]}"#).unwrap();
+        assert_eq!(list_isolated(&paths).unwrap(), ["pro", "pro2"]);
+        assert!(is_isolated(&paths, "pro2").unwrap() && !is_isolated(&paths, "old").unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

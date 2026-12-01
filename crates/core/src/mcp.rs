@@ -81,7 +81,7 @@ pub fn identity_from_env() -> io::Result<Identity> {
 pub fn ensure_not_isolated(account: &str, isolated: &[String]) -> io::Result<()> {
     if isolated.iter().any(|name| name == account) {
         return Err(io::Error::other(format!(
-            "account {account} is isolated (kindric-accounts isolate): messages between sessions are disabled"
+            "account {account} is in a closed group (kindric-accounts groups): messages between sessions are disabled"
         )));
     }
     Ok(())
