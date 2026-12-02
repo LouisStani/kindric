@@ -161,6 +161,13 @@ fn claude_groups(paths: &Paths, account: &str, out: &mut Effective) {
     }
 }
 
+/// Codex links the skills of `~/.codex/skills` before those of the groups: one of the same name
+/// leaves the group's out. The reason, when so.
+fn codex_own_skill(paths: &Paths, agent: Agent, skill: &str) -> Option<String> {
+    let own = paths.codex_root()?.join("skills").join(skill);
+    (agent == Agent::Codex && own.exists()).then(|| format!("~/.codex/skills has a skill named {skill}, which comes first"))
+}
+
 /// Codex and OpenCode get the skills of the groups as links, the first of a name winning, and
 /// their servers named `<group>-<server>`, without those they cannot run.
 fn agent_groups(paths: &Paths, account: &str, out: &mut Effective) {
@@ -171,7 +178,10 @@ fn agent_groups(paths: &Paths, account: &str, out: &mut Effective) {
     for group in groups.groups_of(account) {
         let dir = groups::group_dir(paths, &group.name);
         for skill in folder_names(&dir.join("skills")) {
-            out.push_first(Kind::Skill, &skill, Origin::Group(group.name.clone()));
+            match codex_own_skill(paths, out.agent, &skill) {
+                Some(reason) => out.push(Kind::Skill, skill, Origin::Group(group.name.clone()), State::Blocked(reason)),
+                None => out.push_first(Kind::Skill, &skill, Origin::Group(group.name.clone())),
+            }
         }
         let servers = match servers_in(&dir) {
             Ok(servers) => servers,
@@ -194,8 +204,15 @@ fn neighbors(paths: &Paths, account: &str, out: &mut Effective) {
     match mcp::neighbor_servers(paths, account) {
         Ok(Some((found, warnings))) => {
             out.warnings.extend(warnings);
+            // A group's servers live in its plugin, under its name: only another neighbour's server
+            // of the same name comes first.
             for neighbor in found {
-                out.push_first(Kind::Mcp, &neighbor.server, Origin::Neighbor(neighbor.account));
+                let first = out
+                    .items
+                    .iter()
+                    .find(|item| item.kind == Kind::Mcp && item.name == neighbor.server && item.state == State::Given && matches!(item.origin, Origin::Neighbor(_)))
+                    .map(|item| item.origin.clone());
+                out.push(Kind::Mcp, neighbor.server, Origin::Neighbor(neighbor.account), first.map_or(State::Given, State::Shadowed));
             }
         },
         Ok(None) => out.warnings.push(format!("MCP servers of the other accounts not shared: the .claude.json of {account} cannot be read")),
@@ -386,7 +403,11 @@ pub fn groups(paths: &Paths) -> io::Result<Vec<GroupView>> {
         let mut items = Vec::new();
         let mut warnings = Vec::new();
         for skill in folder_names(&dir.join("skills")) {
-            items.push(GroupItem { kind: Kind::Skill, name: skill, reach: reach(State::Given, State::Given) });
+            let mut item_reach = reach(State::Given, State::Given);
+            if let (Some(_), Some(reason)) = (&item_reach.codex, codex_own_skill(paths, Agent::Codex, &skill)) {
+                item_reach.codex = Some(State::Blocked(reason));
+            }
+            items.push(GroupItem { kind: Kind::Skill, name: skill, reach: item_reach });
         }
         match servers_in(&dir) {
             Ok(servers) => {
@@ -408,6 +429,16 @@ pub fn groups(paths: &Paths) -> io::Result<Vec<GroupView>> {
     Ok(views)
 }
 
+/// How bad a state is, for the worst of several folders.
+fn rank(state: &State) -> u8 {
+    match state {
+        State::Given => 0,
+        State::Shadowed(_) => 1,
+        State::NeedsTrust => 2,
+        State::Blocked(_) => 3,
+    }
+}
+
 fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
@@ -427,6 +458,7 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
         return Vec::new();
     };
     let zones = memory.zone_names().unwrap_or_default();
+    let registered_accounts = registry::list_accounts(paths).unwrap_or_default();
     let agents: Vec<Agent> = agent_accounts(paths, &[Agent::ClaudeCode, Agent::Codex, Agent::OpenCode])
         .unwrap_or_default()
         .iter()
@@ -447,7 +479,12 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
         });
         let source = project_dir(paths, &zone);
         let mut items: Vec<ProjectItem> = Vec::new();
-        let claude_reach = || Reach { claude: Some(State::Given), codex: None, opencode: None };
+        let claude_admitted = accounts.is_empty()
+            || accounts.iter().any(|name| {
+                name == registry::DEFAULT_ACCOUNT || (registered_accounts.contains(name) && agent::read(&paths.account_dir(name)).unwrap_or_default() == Agent::ClaudeCode)
+            });
+        let claude_state = if claude_admitted { State::Given } else { State::Blocked("the zone is not for any Claude Code account".into()) };
+        let claude_reach = || Reach { claude: Some(claude_state.clone()), codex: None, opencode: None };
         for skill in folder_names(&source.join("skills")) {
             items.push(ProjectItem { kind: Kind::Skill, name: skill, covers: None, reach: claude_reach() });
         }
@@ -457,16 +494,24 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
         }
         for name in folder_names(&source.join(groups::MODS)) {
             let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));
-            items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(State::Given), codex: blocked(), opencode: blocked() } });
+            items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(claude_state.clone()), codex: blocked(), opencode: blocked() } });
         }
-        if let Some(folder) = folders.first() {
+        // The links go in the folder of the zone that holds the session: each folder counts, the
+        // worst state wins, with the folder named when the zone has several.
+        for folder in &folders {
             let holder = Holder { zone: zone.clone(), folder: folder.clone(), accounts: accounts.clone() };
             for agent in [Agent::Codex, Agent::OpenCode].into_iter().filter(|agent| has(*agent)) {
                 let (given, problems) = agent_items(paths, &holder, agent);
                 warnings.extend(problems);
                 for item in given {
-                    if let Some(found) = items.iter_mut().find(|known| known.kind == item.kind && known.name == item.name) {
-                        if agent == Agent::Codex { found.reach.codex = Some(item.state) } else { found.reach.opencode = Some(item.state) }
+                    let Some(found) = items.iter_mut().find(|known| known.kind == item.kind && known.name == item.name) else { continue };
+                    let slot = if agent == Agent::Codex { &mut found.reach.codex } else { &mut found.reach.opencode };
+                    let state = match item.state {
+                        State::Blocked(reason) if folders.len() > 1 => State::Blocked(format!("in {}: {reason}", tilde(folder, home))),
+                        other => other,
+                    };
+                    if slot.as_ref().is_none_or(|known| rank(&state) > rank(known)) {
+                        *slot = Some(state);
                     }
                 }
             }
@@ -732,6 +777,60 @@ mod tests {
         let views = groups(&paths).unwrap();
         let solo = views.iter().find(|view| view.name == "solo").unwrap();
         assert_eq!(solo.items[0].reach, Reach { claude: None, codex: None, opencode: None }, "the implicit default gets nothing from its groups");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_neighbour_s_server_is_given_beside_a_group_s_of_the_same_name() {
+        let (root, paths) = setup("neighbour-group", &[("me", Agent::ClaudeCode), ("friend", Agent::ClaudeCode)]);
+        write(&groups::group_dir(&paths, groups::ALL).join(MCP_FILE), r#"{"docs": {"command": "d"}}"#);
+        write(&paths.account_dir("friend").join(".claude.json"), r#"{"mcpServers": {"docs": {"command": "d2"}}}"#);
+        let got = effective(&paths, "me", &root.join("home"));
+        assert_eq!(find(&got, Kind::Mcp, "docs", &Origin::Neighbor("friend".into())), &State::Given);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_codex_skill_of_its_own_leaves_out_the_group_s_of_the_same_name() {
+        let (root, paths) = setup("codex-own-skill", &[("cx", Agent::Codex)]);
+        folder(&groups::group_dir(&paths, groups::ALL).join("skills/review"));
+        folder(&groups::group_dir(&paths, groups::ALL).join("skills/other"));
+        folder(&root.join("home/.codex/skills/review"));
+        let got = effective(&paths, "cx", &root.join("home"));
+        let all = Origin::Group(groups::ALL.into());
+        assert!(matches!(find(&got, Kind::Skill, "review", &all), State::Blocked(reason) if reason.contains(".codex/skills")));
+        assert_eq!(find(&got, Kind::Skill, "other", &all), &State::Given);
+        let views = groups(&paths).unwrap();
+        let review = views[0].items.iter().find(|item| item.name == "review").unwrap();
+        assert!(matches!(&review.reach.codex, Some(State::Blocked(_))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_folder_of_a_zone_counts_and_the_worst_wins() {
+        let (root, paths) = setup("two-folders", &[("me", Agent::ClaudeCode), ("cx", Agent::Codex)]);
+        zone(&root, "multi", "directory: ~/A, ~/B");
+        write(&project_dir(&paths, "multi").join(MCP_FILE), r#"{"studio": {"command": "s"}}"#);
+        write(&root.join("home/B/.codex/config.toml"), "[mcp_servers.mine]\n");
+        fs::create_dir_all(root.join("home/A")).unwrap();
+        let views = projects(&paths);
+        let multi = views.iter().find(|view| view.zone == "multi").unwrap();
+        assert!(matches!(&multi.items[0].reach.codex, Some(State::Blocked(reason)) if reason.starts_with("in ~/B:")), "{:?}", multi.items[0].reach);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_zone_reserved_to_no_claude_account_gives_claude_nothing() {
+        let (root, paths) = setup("reserved-codex", &[("me", Agent::ClaudeCode), ("cx", Agent::Codex)]);
+        zone(&root, "job", "directory: ~/Job\naccounts: cx");
+        folder(&project_dir(&paths, "job").join("skills/work"));
+        let views = projects(&paths);
+        let job = views.iter().find(|view| view.zone == "job").unwrap();
+        assert!(matches!(&job.items[0].reach.claude, Some(State::Blocked(_))));
+        assert_eq!(job.items[0].reach.codex, Some(State::Given));
+        zone(&root, "job", "directory: ~/Job\naccounts: cx, me");
+        let views = projects(&paths);
+        assert_eq!(views.iter().find(|view| view.zone == "job").unwrap().items[0].reach.claude, Some(State::Given));
         fs::remove_dir_all(root).unwrap();
     }
 

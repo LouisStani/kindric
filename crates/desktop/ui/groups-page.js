@@ -49,7 +49,7 @@ export class GroupsPage {
     this.projectsView = dialog.querySelector(".groups-projects");
     this.groupsView = dialog.querySelector(".groups-groups");
     this.groupColumns = dialog.querySelector(".groups-group-columns");
-    this.columns = dialog.querySelector(".groups-columns");
+    this.columns = this.projectsView.querySelector(".groups-columns");
     this.legend = dialog.querySelector(".groups-legend");
     this.viewName = "groups";
     for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
@@ -61,7 +61,8 @@ export class GroupsPage {
     });
     this.accounts = [];
     this.account = null;
-    this.request = 0;
+    // One count per view: an answer is shown only if no newer request of its view went out.
+    this.requests = { groups: 0, projects: 0, session: 0 };
     this.form.addEventListener("submit", (event) => {
       event.preventDefault();
       this.show();
@@ -79,20 +80,23 @@ export class GroupsPage {
     this.hint.textContent = HINTS[name];
     if (name === "projects") this.showProjects();
     else if (name === "groups") this.showGroups();
-    else this.directory.focus();
+    else {
+      this.directory.focus();
+      if (this.directory.value.trim()) this.show();
+    }
   }
 
   async showGroups() {
-    const request = ++this.request;
+    const request = ++this.requests.groups;
     this.groupColumns.replaceChildren(element("p", "muted", "reading the groups…"));
     let groups;
     try {
       groups = await invoke("groups_overview");
     } catch (error) {
-      if (request === this.request) this.groupColumns.replaceChildren(element("p", "error", `${error}`));
+      if (request === this.requests.groups) this.groupColumns.replaceChildren(element("p", "error", `${error}`));
       return;
     }
-    if (request !== this.request) return;
+    if (request !== this.requests.groups) return;
     this.groupColumns.replaceChildren(...groups.map((group) => this.groupColumn(group)));
   }
 
@@ -144,16 +148,16 @@ export class GroupsPage {
   }
 
   async showProjects() {
-    const request = ++this.request;
+    const request = ++this.requests.projects;
     this.columns.replaceChildren(element("p", "muted", "reading the projects…"));
     let projects;
     try {
       projects = await invoke("projects_overview");
     } catch (error) {
-      if (request === this.request) this.columns.replaceChildren(element("p", "error", `${error}`));
+      if (request === this.requests.projects) this.columns.replaceChildren(element("p", "error", `${error}`));
       return;
     }
-    if (request !== this.request) return;
+    if (request !== this.requests.projects) return;
     if (projects.length === 0) {
       this.columns.replaceChildren(element("p", "muted", "No project yet: a project is a zone of the memory, made from the atlas or by a session."));
       return;
@@ -251,7 +255,7 @@ export class GroupsPage {
     if (!this.account || !directory) return;
     // The folder is chosen: its suggestions would hide the table.
     this.folder.show([]);
-    const request = ++this.request;
+    const request = ++this.requests.session;
     this.warnings.textContent = "";
     this.table.replaceChildren(element("p", "muted", "reading…"));
     this.others.replaceChildren();
@@ -259,10 +263,10 @@ export class GroupsPage {
     try {
       mine = await invoke("session_effective", { account: this.account, directory });
     } catch (error) {
-      if (request === this.request) this.table.replaceChildren(element("p", "error", `${error}`));
+      if (request === this.requests.session) this.table.replaceChildren(element("p", "error", `${error}`));
       return;
     }
-    if (request !== this.request) return;
+    if (request !== this.requests.session) return;
     this.render(mine, directory);
     this.renderOthers(mine, directory, request);
   }
@@ -303,7 +307,7 @@ export class GroupsPage {
       } catch {
         continue;
       }
-      if (request !== this.request) return;
+      if (request !== this.requests.session) return;
       const { notGiven, missing } = differences(mine, theirs);
       const box = element("div", "groups-other");
       const title = element("div", "groups-other-title");
@@ -314,7 +318,7 @@ export class GroupsPage {
       for (const item of notGiven) box.append(element("span", `groups-${stateText(item.state).tone}`, `${item.name}: ${stateText(item.state).text}`));
       boxes.push(box);
     }
-    if (request !== this.request) return;
+    if (request !== this.requests.session) return;
     if (boxes.length) boxes.unshift(element("h2", "groups-others-title", "same folder, other agents"));
     boxes.push(element("p", "groups-note", "Only what kindric adds is listed: plugins you installed in an account come on top."));
     this.others.replaceChildren(...boxes);
