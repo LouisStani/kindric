@@ -17,6 +17,7 @@ pub mod history;
 pub mod images;
 pub mod launcher;
 pub mod mailbox;
+pub mod marketplace;
 pub mod mcp;
 pub mod memory_health;
 pub mod note_uses;

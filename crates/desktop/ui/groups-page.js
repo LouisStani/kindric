@@ -76,7 +76,7 @@ export class GroupsPage {
     this.projectsView = dialog.querySelector(".groups-projects");
     this.groupsView = dialog.querySelector(".groups-groups");
     this.marketView = dialog.querySelector(".groups-market");
-    this.market = new MarketplaceView(this.marketView);
+    this.market = new MarketplaceView(this.marketView, { context: () => ({ accounts: this.accounts, sessions: this.allSessions }) });
     this.groupColumns = dialog.querySelector(".groups-group-columns");
     this.columns = this.projectsView.querySelector(".groups-columns");
     this.legend = dialog.querySelector(".groups-legend");
@@ -512,6 +512,7 @@ export class GroupsPage {
     this.renderSessions(sessions);
     this.allSessions = sessions;
     if (this.viewName === "groups" && this.groupViews.length) this.renderGroups();
+    if (this.viewName === "marketplace") this.market.show();
     if (this.viewName !== "session") return;
     this.folder.reset();
     this.directory.focus();

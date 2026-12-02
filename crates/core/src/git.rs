@@ -51,14 +51,14 @@ pub(crate) fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 /// A program started by a windowed application opens a console window of its own on Windows
 /// unless told not to; git runs at each change of state of a session.
 #[cfg(windows)]
-fn hide_console(command: &mut Command) {
+pub(crate) fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
+pub(crate) fn hide_console(_command: &mut Command) {}
 
 /// Git run for setting up a test repository, away from the user's configuration.
 #[cfg(test)]
