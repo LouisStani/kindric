@@ -36,6 +36,7 @@ import {
   problemGroups,
   gasSvg,
   puffSvg,
+  hslToRgb,
   dustPuffSvg,
   puffPoint,
   nextProblem,
@@ -241,9 +242,7 @@ export class AtlasWindow {
     this.again = new Set();
     this.setAside = 0;
     this.memoryRoot = "";
-    // The problem the reader shows, opened from the list (its key; null: none), and whether the
-    // focus goes to its buttons.
-    this.current = null;
+    // Whether the focus goes to the buttons of the problem the reader shows.
     this.focusActions = false;
     this.counted = "";
     this.searchRequest = 0;
@@ -262,12 +261,6 @@ export class AtlasWindow {
       cancelAnimationFrame(this.loop);
       this.loop = 0;
       this.resizer?.disconnect();
-    });
-    this.problems.addEventListener("keydown", (event) => {
-      if (this.onProblemsKey(event)) {
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") event.preventDefault();
-        event.stopPropagation();
-      }
     });
     dialog.addEventListener("keydown", (event) => {
       if (this.onKey(event)) {
@@ -405,38 +398,13 @@ export class AtlasWindow {
     this.placeProblems();
   }
 
-  // The list beside the map: the broken notes, then those to check, each with a dot of its color.
-  // The button on top sorts them a note at a time (decision 574); a click on a line, or Enter,
-  // opens the card of its note; the arrows go up and down.
+  // Under the cartouche, one button opens the sorting of the problems, a note at a time
+  // (decisions 574, 589); none when nothing is wrong.
   showProblems() {
     const groups = problemGroups(this.findings);
-    const sections = groups.map((group) => {
-      const section = document.createElement("section");
-      section.className = `atlas-problems-${group.level}`;
-      section.setAttribute("aria-label", `${LEVEL_NAMES[group.level]} · ${group.items.length}`);
-      const list = document.createElement("ol");
-      for (const finding of group.items) {
-        const button = document.createElement("button");
-        button.type = "button";
-        const where = document.createElement("span");
-        where.className = "atlas-problem-where";
-        where.textContent = `${finding.path.replace(/^projets\//, "")}${finding.line ? ` · l.${finding.line}` : ""}`;
-        const what = document.createElement("span");
-        what.className = "atlas-problem-what";
-        what.textContent = problemLabel(finding);
-        button.append(where, what);
-        // Each part on one line: the whole of it on hover.
-        button.title = `${where.textContent}\n${what.textContent}`;
-        button.dataset.key = finding.key;
-        button.addEventListener("click", () => this.triage.start(finding.path));
-        const item = document.createElement("li");
-        item.append(button);
-        list.append(item);
-      }
-      section.append(list);
-      return section;
-    });
-    if (sections.length > 0) {
+    if (groups.length === 0) {
+      this.problems.replaceChildren();
+    } else {
       const sort = document.createElement("button");
       sort.type = "button";
       sort.className = "atlas-problems-sort";
@@ -444,54 +412,27 @@ export class AtlasWindow {
       count.textContent = `${this.findings.length}`;
       sort.append("sort them, a note at a time", count);
       sort.addEventListener("click", () => this.triage.start(groups[0].items[0].path));
-      sections.unshift(sort);
+      this.problems.replaceChildren(sort);
     }
-    this.problems.replaceChildren(...sections);
     this.placeProblems();
-    this.problems.hidden = sections.length === 0 || this.triage.shown;
+    this.problems.hidden = groups.length === 0 || this.triage.shown;
     this.fitCanvas();
-    this.markCurrent();
   }
 
-  // The list starts under the cartouche, however many lines its count takes.
+  // The button sits under the cartouche, however many lines its count takes.
   placeProblems() {
     const cartouche = this.dialog.querySelector(".atlas-cartouche").getBoundingClientRect();
     const top = cartouche.bottom - this.dialog.getBoundingClientRect().top;
     this.problems.style.top = `${Math.round(top + 14)}px`;
   }
 
-  // The problem the reader shows stays marked in the list, whatever has the focus.
-  markCurrent() {
-    for (const button of this.problems.querySelectorAll("button")) {
-      const current = button.dataset.key === this.current;
-      button.classList.toggle("atlas-problem-current", current);
-      if (current) button.scrollIntoView({ block: "nearest" });
-    }
-  }
-
-  // Up and down the list with the arrows; the map's own keys stay out of it.
-  onProblemsKey(event) {
-    const buttons = [...this.problems.querySelectorAll("button")];
-    const at = buttons.indexOf(document.activeElement);
-    if (at < 0) return false;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const next = buttons[Math.min(buttons.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
-      next.focus();
-      next.scrollIntoView({ block: "nearest" });
-      return true;
-    }
-    return event.key === "Enter" || event.key === " ";
-  }
-
   // Flies to the note of a finding and opens it at its line: a planet, a status of a sun, or a
   // project's INDEX.md, read from its sun.
-  // The focus goes to the reader's first button; the problem stays marked in the list.
+  // The focus goes to the reader's first button.
   goToProblem(finding) {
     if (!this.scene) return;
     this.focusActions = true;
     this.openProblem(finding);
-    this.current = finding.key;
-    this.markCurrent();
   }
 
   openProblem(finding) {
@@ -527,7 +468,6 @@ export class AtlasWindow {
   aimAt(path) {
     const place = this.placeOf(path);
     if (!place) return;
-    this.current = null;
     this.focus = { project: place.project, system: place.system, planet: place.planet };
     this.selected = -1;
     this.flight = { from: { target: { ...this.camera.target }, dist: this.camera.dist }, goal: this.goal(), start: performance.now() };
@@ -619,8 +559,6 @@ export class AtlasWindow {
   }
 
   setFocus(project, system, planet, finding = null) {
-    this.current = null;
-    this.markCurrent();
     this.focus = { project, system: system ?? (project && !project.galaxy ? project.systems[0] : null), planet };
     this.selected = -1;
     this.flight = { from: { target: { ...this.camera.target }, dist: this.camera.dist }, goal: this.goal(), start: performance.now() };
@@ -1201,9 +1139,22 @@ export class AtlasWindow {
     return this.sprite(`gas-${bucket}-${seed}-${saturation}-${heart}`, () => gasSvg(bucket, seed, saturation, heart));
   }
 
-  puff(hue, variant) {
-    const bucket = Math.round(hue / 10) * 10;
-    return this.sprite(`puff-${bucket}-${variant}`, () => puffSvg(bucket, 5 + variant * 13), 256);
+  // A white puff tinted with a colour of a nebula; drawn once per colour.
+  puff(color, variant) {
+    const key = `puff-${color.join("-")}-${variant}`;
+    if (this.gases.get(key)) return this.gases.get(key);
+    const white = this.sprite(`puff-${variant}`, () => puffSvg(5 + variant * 13), 256);
+    if (!white) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 256;
+    const context = canvas.getContext("2d");
+    context.drawImage(white, 0, 0);
+    context.globalCompositeOperation = "source-in";
+    const [r, g, b] = hslToRgb(...color);
+    context.fillStyle = `rgb(${r * 255},${g * 255},${b * 255})`;
+    context.fillRect(0, 0, 256, 256);
+    this.gases.set(key, canvas);
+    return canvas;
   }
 
   dustPuff(variant) {
@@ -1286,7 +1237,7 @@ export class AtlasWindow {
         const near = Math.min(1, Math.max(0, (p.z - puff.size) / (puff.size * 1.5)));
         const big = Math.min(1, Math.max(0, 1.6 - r / screen));
         const alpha = (puff.dark ? 0.45 : 0.13) * near * big * (focused ? 0.75 : 1);
-        const sprite = puff.dark ? this.dustPuff(puff.variant) : this.puff(project.hue, puff.variant);
+        const sprite = puff.dark ? this.dustPuff(puff.variant) : this.puff(project.nebula[puff.tone], puff.variant);
         if (alpha <= 0.01 || !sprite) continue;
         context.globalCompositeOperation = puff.dark ? "source-over" : "lighter";
         context.globalAlpha = alpha;
@@ -1362,6 +1313,13 @@ export class AtlasWindow {
       }
       const { planet } = body;
       if (planet.ring && body.pr >= 2) this.drawRing(body, "back", fog);
+      if (body.pr >= 0.9) {
+        // A planet is solid: the gas behind it does not show through, even once it is dimmed.
+        context.globalAlpha = this.fog(body.z) * (lit ? 1 : 0.12);
+        context.fillStyle = "#030206";
+        shapePath(context, body.sx, body.sy, body.pr, this.look(planet));
+        context.fill();
+      }
       if (body.pr < 0.9) {
         context.globalCompositeOperation = "lighter";
         context.globalAlpha = Math.min(1, Math.max(0.4, body.pr * 1.5)) * fog;

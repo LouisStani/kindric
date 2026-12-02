@@ -2059,46 +2059,33 @@ input:focus, select:focus {
   color: var(--muted);
 }
 
-/* What is wrong in the memory (decision 537): beside the map, under the cartouche. */
+/* What is wrong in the memory (decisions 537, 589): one button under the cartouche opens the
+   sorting, a note at a time. */
 .atlas-problems {
   position: absolute;
   top: 74px;
   left: 24px;
-  max-height: 56vh;
   width: var(--atlas-column);
-  overflow: auto;
-  padding: 8px 4px 8px 0;
-  border: 1px solid var(--atlas-edge);
-  border-radius: var(--radius-pane);
-  background: var(--atlas-glass);
-  font-size: 11px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--atlas-edge) transparent;
 }
 .atlas-problems[hidden] { display: none; }
-.atlas-problems ol { margin: 0 0 8px; padding: 0; list-style: none; }
-/* A line: where, then what, quiet; the problem the reader shows gets a thin bar of its color. */
-.atlas-problems button {
-  display: grid;
+.atlas-problems .atlas-problems-sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   width: 100%;
-  gap: 1px;
-  padding: 4px 10px 4px 12px;
-  border: none;
-  border-left: 2px solid transparent;
-  border-radius: 0;
-  background: none;
-  text-align: left;
+  padding: 8px 14px;
+  border: 1px solid var(--active);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--active) 22%, var(--atlas-glass-strong));
+  color: var(--text-strong);
   font: inherit;
-  line-height: 1.4;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
-.atlas-problems button:hover, .atlas-problems button:focus-visible { background: color-mix(in srgb, var(--text) 6%, transparent); outline: none; }
-.atlas-problems-broken button.atlas-problem-current { border-left-color: var(--error); }
-.atlas-problems-doubt button.atlas-problem-current { border-left-color: var(--waiting); }
-.atlas-problems button.atlas-problem-current { background: color-mix(in srgb, var(--waiting) 9%, transparent); }
-.atlas-problem-where, .atlas-problem-what { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.atlas-problem-where { color: var(--text); }
-.atlas-problem-what { color: var(--faint-text); font-size: 10.5px; }
+.atlas-problems .atlas-problems-sort span { color: var(--waiting); font-weight: 700; }
+.atlas-problems .atlas-problems-sort:hover, .atlas-problems .atlas-problems-sort:focus-visible { background: var(--active); outline: none; }
+.atlas-problems .atlas-problems-sort:hover span, .atlas-problems .atlas-problems-sort:focus-visible span { color: var(--on-active); }
 .atlas-note .atlas-problem { margin: 0 0 4px; font-size: 11px; }
 .atlas-note .atlas-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; font-size: 11px; color: var(--muted); }
 .atlas-note .atlas-actions button { font-size: 11px; cursor: pointer; }
@@ -2107,28 +2094,6 @@ input:focus, select:focus {
 .atlas-note .atlas-actions button:focus { outline: 2px solid var(--text-strong); outline-offset: 2px; }
 .atlas-note .atlas-problem-broken { color: var(--error); }
 .atlas-note .atlas-problem-doubt { color: var(--waiting); }
-/* On top of the list, the button that sorts them a note at a time (decision 574). */
-.atlas-problems .atlas-problems-sort {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: calc(100% - 16px);
-  margin: 2px 8px 10px 12px;
-  padding: 7px 12px;
-  border: 1px solid var(--active);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--active) 22%, transparent);
-  color: var(--text-strong);
-  font-size: 12px;
-  font-weight: 600;
-}
-.atlas-problems .atlas-problems-sort span { color: var(--waiting); font-weight: 700; }
-.atlas-problems .atlas-problems-sort:hover, .atlas-problems .atlas-problems-sort:focus-visible { background: var(--active); outline: none; }
-.atlas-problems .atlas-problems-sort:hover span, .atlas-problems .atlas-problems-sort:focus-visible span { color: var(--on-active); }
-/* A dot of its color before each problem: red broken, amber to check. */
-.atlas-problems li .atlas-problem-where::before { content: "● "; font-size: 8px; vertical-align: 2px; }
-.atlas-problems-broken .atlas-problem-where::before { color: var(--error); }
-.atlas-problems-doubt .atlas-problem-where::before { color: var(--waiting); }
 
 /* Sorting, a note at a time: a card in the middle, the sky dimmed behind it. */
 .atlas-triage {
