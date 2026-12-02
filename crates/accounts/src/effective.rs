@@ -1,6 +1,6 @@
 //! What kindric adds to a session of an account started in a folder, item by item, with where
 //! each comes from and whether the session gets it: the skills, MCP servers and mods of its
-//! groups, the MCP servers its group neighbours share, the skills of its memory zone, and what its
+//! groups, the skills of its memory zone, and what its
 //! projects give. What the agent reads by itself (plugins the user installed, `~/.codex/skills`…)
 //! is not described. It reads the same choices as the launch, through the same functions: the
 //! page that shows it cannot tell another story than the session lives.
@@ -15,7 +15,6 @@ use serde_json::{Map, Value};
 use crate::agent::{self, Agent};
 use crate::codex_project::{self, Spot, agent_accounts, refused, spot};
 use crate::groups;
-use crate::mcp;
 use crate::memory::{Holder, Memory, Reader};
 use crate::opencode_project;
 use crate::paths::Paths;
@@ -39,8 +38,6 @@ pub enum Kind {
 #[serde(rename_all = "kebab-case")]
 pub enum Origin {
     Group(String),
-    /// An MCP server another account of a shared group gives (Claude Code only).
-    Neighbor(String),
     Project(String),
     /// The memory zone, through its `skills.md` (Claude Code only).
     Memory(String),
@@ -87,7 +84,6 @@ pub fn effective(paths: &Paths, account: &str, directory: &Path) -> Effective {
             // The implicit `default` gets neither groups nor shared servers, as its launch.
             if registered {
                 claude_groups(paths, account, &mut out);
-                neighbors(paths, account, &mut out);
             }
             if let (Some(memory), Some(home)) = (&memory, paths.home()) {
                 memory_skills(memory, home, directory, Reader { account, closed }, &mut out);
@@ -197,26 +193,6 @@ fn agent_groups(paths: &Paths, account: &str, out: &mut Effective) {
             };
             out.push(Kind::Mcp, name.clone(), Origin::Group(group.name.clone()), state);
         }
-    }
-}
-
-fn neighbors(paths: &Paths, account: &str, out: &mut Effective) {
-    match mcp::neighbor_servers(paths, account) {
-        Ok(Some((found, warnings))) => {
-            out.warnings.extend(warnings);
-            // A group's servers live in its plugin, under its name: only another neighbour's server
-            // of the same name comes first.
-            for neighbor in found {
-                let first = out
-                    .items
-                    .iter()
-                    .find(|item| item.kind == Kind::Mcp && item.name == neighbor.server && item.state == State::Given && matches!(item.origin, Origin::Neighbor(_)))
-                    .map(|item| item.origin.clone());
-                out.push(Kind::Mcp, neighbor.server, Origin::Neighbor(neighbor.account), first.map_or(State::Given, State::Shadowed));
-            }
-        },
-        Ok(None) => out.warnings.push(format!("MCP servers of the other accounts not shared: the .claude.json of {account} cannot be read")),
-        Err(error) => out.warnings.push(format!("MCP servers of the other accounts not read: {error}")),
     }
 }
 
@@ -605,13 +581,12 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_session_gets_its_groups_neighbours_zone_and_projects_with_their_origin() {
+    fn a_claude_session_gets_its_groups_zone_and_projects_with_their_origin() {
         let (root, paths) = setup("claude", &[("me", Agent::ClaudeCode), ("friend", Agent::ClaudeCode)]);
         let all = groups::group_dir(&paths, groups::ALL);
         folder(&all.join("skills/review"));
         write(&all.join(MCP_FILE), r#"{"mcpServers": {"docs": {"type": "http", "url": "https://a"}}}"#);
         fs::create_dir_all(all.join("plugins/theme")).unwrap();
-        write(&paths.account_dir("friend").join(".claude.json"), r#"{"mcpServers": {"db": {"command": "db"}}}"#);
         write(&root.join("home/.kindric/memory/projets/game/skills.md"), "rust\nmissing\n");
         folder(&root.join("home/.kindric/memory/skills/rust"));
         folder(&project_dir(&paths, "roblox").join("skills/luau"));
@@ -627,7 +602,6 @@ mod tests {
         assert_eq!(find(&got, Kind::Skill, "review", &all_group), &State::Given);
         assert_eq!(find(&got, Kind::Mcp, "docs", &all_group), &State::Given);
         assert_eq!(find(&got, Kind::Mod, "theme", &all_group), &State::Given);
-        assert_eq!(find(&got, Kind::Mcp, "db", &Origin::Neighbor("friend".into())), &State::Given);
         assert_eq!(find(&got, Kind::Skill, "rust", &Origin::Memory("game".into())), &State::Given);
         assert!(matches!(find(&got, Kind::Skill, "missing", &Origin::Memory("game".into())), State::Blocked(_)));
         assert_eq!(find(&got, Kind::Skill, "shared", &project("game")), &State::Given);
@@ -709,10 +683,9 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_account_gets_only_the_zone_that_names_it_and_no_neighbour_outside_its_group() {
+    fn a_closed_account_gets_only_the_zone_that_names_it() {
         let (root, paths) = setup("closed", &[("pro", Agent::ClaudeCode), ("me", Agent::ClaudeCode)]);
         groups::update(&paths, |groups| groups.remove(groups::ALL, "pro")?.create("work", true)?.add("work", "pro")).unwrap();
-        write(&paths.account_dir("me").join(".claude.json"), r#"{"mcpServers": {"db": {"command": "db"}}}"#);
         zone(&root, "job", "directory: ~/Pro\naccounts: pro");
         folder(&project_dir(&paths, "job").join("skills/work"));
         folder(&project_dir(&paths, "roblox").join("skills/luau"));
@@ -721,7 +694,6 @@ mod tests {
         let got = effective(&paths, "pro", &root.join("home/Pro"));
         assert_eq!(got.zone.as_deref(), Some("job"));
         assert_eq!(find(&got, Kind::Skill, "work", &project("job")), &State::Given);
-        assert!(got.items.iter().all(|item| !matches!(item.origin, Origin::Neighbor(_))));
         let elsewhere = effective(&paths, "pro", &root.join("home/Roblox"));
         assert!(elsewhere.items.iter().all(|item| !matches!(item.origin, Origin::Project(_))), "{:?}", elsewhere.items);
         fs::remove_dir_all(root).unwrap();
@@ -780,16 +752,6 @@ mod tests {
         let views = groups(&paths).unwrap();
         let solo = views.iter().find(|view| view.name == "solo").unwrap();
         assert_eq!(solo.items[0].reach, Reach { claude: None, codex: None, opencode: None }, "the implicit default gets nothing from its groups");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_neighbour_s_server_is_given_beside_a_group_s_of_the_same_name() {
-        let (root, paths) = setup("neighbour-group", &[("me", Agent::ClaudeCode), ("friend", Agent::ClaudeCode)]);
-        write(&groups::group_dir(&paths, groups::ALL).join(MCP_FILE), r#"{"docs": {"command": "d"}}"#);
-        write(&paths.account_dir("friend").join(".claude.json"), r#"{"mcpServers": {"docs": {"command": "d2"}}}"#);
-        let got = effective(&paths, "me", &root.join("home"));
-        assert_eq!(find(&got, Kind::Mcp, "docs", &Origin::Neighbor("friend".into())), &State::Given);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -15,7 +15,7 @@ Claude Code keeps one login per configuration directory. Switching accounts mean
 kindric-accounts gives each account its own directory and links the shared parts back to `~/.claude`. You configure Claude once and every account uses that configuration.
 
 - Keep two accounts open at the same time, in two terminals.
-- Share one `CLAUDE.md` and one set of skills, agents, commands, plugins and themes across all accounts, plus the MCP servers you add to any of them.
+- Share one `CLAUDE.md` and one set of skills, agents, commands, plugins and themes across all accounts.
 - Create a shared directory later and existing accounts pick it up on their next launch.
 - An account can also take its model from an Anthropic API key, OpenRouter, a local Ollama or any gateway that speaks Anthropic's API. See [Accounts without a Claude login](#accounts-without-a-claude-login).
 - An account can run OpenAI's Codex instead of Claude Code. See [Codex accounts](#codex-accounts).
@@ -291,22 +291,17 @@ Limits:
 - kindric lists, opens and starts the sessions of an OpenCode account through its service, which kindric itself asks: kindric-accounts makes no request to it.
 - `--provider` and `token` do not apply to an OpenCode account: OpenCode keeps its own providers, and the account shares no MCP servers with the other accounts besides kindric's. In a closed group, it does not get kindric's server.
 
-## Shared MCP servers
+## kindric's messages server
 
-Add an MCP server once, in any account, with the user scope:
+Accounts share no MCP servers with each other (since 4.0.0). An MCP server you add with `claude mcp add -s user` in an account stays in that account.
 
-```sh
-claude mcp add -s user --transport http sentry https://mcp.sentry.dev/mcp
-```
+The sessions of an account still get kindric's messages server, without adding it anywhere. At each launch, kindric-accounts writes `~/.local/share/kindric-accounts/.shared-mcp/<name>.json` with the server `kindric`, run as `kindric mcp`, and passes it with `--mcp-config`. It never writes to Claude Code's files.
 
-Every account that shares a group with it gets it on its next launch: every account, while they are all in `all`. Remove it from the account where you added it and it disappears everywhere on the next launch.
+- Only when the `kindric` in `PATH` can run the server. Without kindric, nothing is passed.
+- An account that declares a server named `kindric` itself, at any scope, keeps its own.
+- A member of a closed group gets an empty file: it takes no part in messages.
 
-At each launch, kindric-accounts reads the `mcpServers` of the other accounts, merges them into its own file and passes it with `--mcp-config`. It never writes to Claude Code's files.
-
-- A server name the launched account already defines, at any scope, is not passed: the account keeps its own server and its own authentication.
-- If two other accounts define the same name, the first account in `kindric-accounts list` wins.
-- If an account's `.claude.json` cannot be read, that account is skipped with a warning. If the launched account's own file cannot be read, Claude starts without shared servers.
-- Headers and environment variables of a server, API keys included, become available to every account. Put an account in a closed group to keep it out of this.
+Before 4.0.0, the user-scope servers of every account went to the accounts that shared a group with it, and kindric's server reached them that way. A `kindric` you added in an account before 4.0.0 still works, in that account only.
 
 ## Usage of the limits
 

@@ -262,41 +262,26 @@ ca_open() {
 }
 
 test_shared_mcp() {
-	local out shared="$HOME/.local/share/kindric-accounts/.shared-mcp"
-	printf '{"mcpServers":{"alpha":{"type":"stdio","command":"a"},"both":{"type":"stdio","command":"other"}}}\n' \
-		>"$(data_dir pro2)/.claude.json"
-	printf '{"numStartups":1,"mcpServers":{"both":{"type":"stdio","command":"own"}},"projects":{"/p":{"mcpServers":{"proj":{"type":"stdio","command":"own"}}}}}\n' \
-		>"$(data_dir pro1)/.claude.json"
-	ca add pro4 >/dev/null
-	printf '{"mcpServers":{"alpha":{"type":"stdio","command":"z"},"proj":{"type":"stdio","command":"z"}}}\n' \
-		>"$(data_dir pro4)/.claude.json"
+	local out shared="$HOME/.local/share/kindric-accounts/.shared-mcp" with_kindric="$SANDBOX/with-kindric"
+	mkdir -p "$with_kindric"
+	printf '#!/bin/sh\nexit 0\n' >"$with_kindric/kindric"
+	chmod +x "$with_kindric/kindric"
+	printf '{"mcpServers":{"alpha":{"type":"stdio","command":"a"}}}\n' >"$(data_dir pro2)/.claude.json"
+	printf '{"numStartups":1}\n' >"$(data_dir pro1)/.claude.json"
 	out=$(ca run pro1 hello)
-	check "run passe les MCP des autres comptes avec --mcp-config=" grep -qxF \
-		"ARGS=--settings $HOME/.local/share/kindric-accounts/.shared-settings/pro1.json --mcp-config=$shared/pro1.json --plugin-dir $HOME/.config/kindric-accounts/groups/all hello" <<<"$out"
-	check "MCP d'un autre compte partagé, le premier compte gagne" \
-		json_true '.mcpServers.alpha.command == "a"' "$shared/pro1.json"
-	check "MCP déjà présent dans le compte lancé non transmis" \
-		json_true '.mcpServers | has("both") | not' "$shared/pro1.json"
-	check "MCP lié à un projet du compte lancé non transmis" \
-		json_true '.mcpServers | has("proj") | not' "$shared/pro1.json"
+	check "sans kindric : aucun MCP des autres comptes, pas de --mcp-config" bash -c '! grep -q -- --mcp-config <<<"$0"' "$out"
+	out=$(PATH="$with_kindric:$PATH" "$SCRIPT" run pro1 hello)
+	check "avec kindric : son serveur passé avec --mcp-config=" grep -qF -- "--mcp-config=$shared/pro1.json" <<<"$out"
+	check "le serveur kindric lancé par kindric mcp" bash -c \
+		'jq -e --arg k "$1" ".mcpServers.kindric == {\"type\": \"stdio\", \"command\": \$k, \"args\": [\"mcp\"]}" "$0" >/dev/null' \
+		"$shared/pro1.json" "$with_kindric/kindric"
+	check "aucun MCP d'un autre compte" json_true '.mcpServers | has("alpha") | not' "$shared/pro1.json"
 	check "fichier commun en 700" test "$(perm_of "$shared")" = 700
-	printf '{"mcpServers": {' >"$(data_dir pro2)/.claude.json"
-	out=$(ca run pro1 2>&1)
-	check "compte au JSON cassé ignoré avec avertissement" grep -q 'pro2 skipped' <<<"$out"
-	check "compte au JSON cassé : les autres restent partagés" \
-		json_true '.mcpServers.alpha.command == "z"' "$shared/pro1.json"
-	printf '{"mcpServers": {' >"$(data_dir pro1)/.claude.json"
-	out=$(ca run pro1)
-	check "JSON du compte lancé cassé : claude lancé sans --mcp-config" bash -c \
-		'grep -q "^CONFIG=" <<<"$0" && ! grep -q -- --mcp-config <<<"$0"' "$out"
-	printf '{}\n' >"$(data_dir pro1)/.claude.json"
-	out=$(PATH="$SANDBOX/claude-only:$SANDBOX/sys" "$SCRIPT" run pro1)
-	check "sans jq : MCP partagés quand même (plus besoin de jq)" \
-		grep -qF -- "--mcp-config=$shared/pro1.json" <<<"$out"
-	ca remove pro4 </dev/null >/dev/null
+	printf '{"projects":{"/p":{"mcpServers":{"kindric":{"type":"stdio","command":"own"}}}}}\n' >"$(data_dir pro1)/.claude.json"
+	out=$(PATH="$with_kindric:$PATH" "$SCRIPT" run pro1)
+	check "un kindric déclaré par le compte : gardé, pas de --mcp-config" bash -c '! grep -q -- --mcp-config <<<"$0"' "$out"
+	check "ancien fichier vidé" json_true '.mcpServers == {}' "$shared/pro1.json"
 	rm -f -- "$(data_dir pro1)/.claude.json" "$(data_dir pro2)/.claude.json"
-	out=$(ca run pro1)
-	check "aucun MCP chez les autres : pas de --mcp-config" bash -c '! grep -q -- --mcp-config <<<"$0"' "$out"
 }
 
 test_isolation() {
@@ -304,8 +289,6 @@ test_isolation() {
 	ca add work >/dev/null
 	printf '{"mcpServers":{"secret":{"type":"stdio","command":"w"}}}\n' >"$(data_dir work)/.claude.json"
 	printf '{"mcpServers":{"perso":{"type":"stdio","command":"p"}}}\n' >"$(data_dir pro2)/.claude.json"
-	ca run pro1 >/dev/null
-	check "avant isolement : MCP de work partagé" json_true '.mcpServers | has("secret")' "$shared/pro1.json"
 	check "group add sur compte inexistant échoue" bash -c '! "$0" group add all nope 2>/dev/null' "$SCRIPT"
 	# The groups of the Codex and OpenCode tests are gone with their accounts: back to the files of 2.x.
 	rm -f -- "$HOME/.config/kindric-accounts/groups.json"
@@ -321,9 +304,6 @@ test_isolation() {
 	check "membre d'un groupe fermé refusé ailleurs" bash -c '! "$0" group add all work 2>/dev/null' "$SCRIPT"
 	check "membres des groupes fermés" test "$(isolated_list)" = work
 	check "groups.json en 600" test "$(perm_of "$HOME/.config/kindric-accounts/groups.json")" = 600
-	ca run pro1 >/dev/null
-	check "MCP d'un compte isolé jamais donné" json_true '.mcpServers | has("secret") | not' "$shared/pro1.json"
-	check "MCP des autres comptes toujours partagés" json_true '.mcpServers | has("perso")' "$shared/pro1.json"
 	out=$(ca run work)
 	check "compte isolé lancé avec un fichier MCP" grep -qF -- "--mcp-config=$shared/work.json" <<<"$out"
 	check "compte isolé ne reçoit aucun MCP" json_true '.mcpServers == {}' "$shared/work.json"
@@ -356,9 +336,6 @@ test_isolation() {
 	check "compte isolé : ses règles et la ligne d'état dans le même fichier" \
 		json_true '(.permissions.deny | length > 0) and (.statusLine.command | endswith("statusline"))' "$isolated_settings"
 	rm -f -- "$(data_dir pro2)/.claude.json"
-	out=$(ca run pro1)
-	check "plus rien à partager : ancien fichier vidé, pas réutilisé" bash -c \
-		'jq -e ".mcpServers == {}" "$1" >/dev/null && ! grep -q -- --mcp-config <<<"$0"' "$out" "$shared/pro1.json"
 	check "status --json : champ isolated" bash -c \
 		'"$0" status --json | jq -e "map(select(.isolated) | .name) == [\"work\"]" >/dev/null' "$SCRIPT"
 	check "status texte : isolated" bash -c '"$0" status | grep -qE "^work .*  isolated$"' "$SCRIPT"

@@ -432,7 +432,7 @@ fn cmd_run(paths: &Paths, name: &str, claude_args: &[OsString]) -> Result<Exit> 
     {
         return Err(Error(format!("{name} has no {} key yet: kindric-accounts token {name}", provider.provider.name())));
     }
-    let shared_mcp = mcp::prepare(paths, name)?;
+    let shared_mcp = mcp::prepare(paths, name, mcp::messages_program(name).as_deref())?;
     print_warnings(&shared_mcp.warnings);
     let conversation_dir = conversation_dir(claude_args);
     let prepared = launch::prepare(paths, name, shared_mcp.file.as_deref(), claude_args, conversation_dir.as_deref(), None)?;

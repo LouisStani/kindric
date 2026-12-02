@@ -179,7 +179,7 @@ pub fn launch(request: &Request, theme: Option<&str>) -> Result<Launched, String
         return launch_opencode(&paths, request);
     }
     launch::require_claude().map_err(library_error)?;
-    let shared = mcp::prepare(&paths, &request.account).map_err(library_error)?;
+    let shared = mcp::prepare(&paths, &request.account, mcp::messages_program(&request.account).as_deref()).map_err(library_error)?;
     let args = background_args(&request.name);
     let prepared = launch::prepare(&paths, &request.account, shared.file.as_deref(), &args, Some(&request.directory), theme)
         .map_err(library_error)?;
