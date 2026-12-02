@@ -1,0 +1,436 @@
+//! What Codex receives from the projects of `projects.rs`: the MCP servers of a zone, through a
+//! link `<folder of the zone>/.codex/config.toml` to a file kindric writes in its own data. Codex
+//! reads that file, adding up those from the root of the repository down to the session's folder,
+//! only in a project the account trusts. The link stays out of git through `.git/info/exclude`.
+//! Every Codex account working in the folder reads it: it is laid only when every one of them is
+//! admitted by the zone, as the memory admits readers.
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use crate::agent::{self, Agent};
+use crate::files;
+use crate::memory::{Holder, Memory, Reader};
+use crate::paths::Paths;
+use crate::projects;
+use crate::registry;
+
+/// In kindric's data: one `<zone>.toml` per zone given to Codex.
+const BUILT_DIR: &str = "codex-projects";
+const CODEX_DIR: &str = ".codex";
+const CONFIG_FILE: &str = "config.toml";
+
+/// Lays or takes back the links of the zones holding `directory`. Returns whether a link is in
+/// place for one of them, and the warnings.
+pub fn links(paths: &Paths, directory: &Path) -> (bool, Vec<String>) {
+    let (Some(home), Some(data_dir)) = (paths.home(), paths.kindric_data_dir()) else {
+        return (false, Vec::new());
+    };
+    let memory = match Memory::default_root_for(paths) {
+        Ok(root) => Memory::at(root),
+        Err(error) => return (false, vec![format!("MCP servers of the projects not given to Codex: {error}")]),
+    };
+    if !memory.exists() {
+        return (false, Vec::new());
+    }
+    let (holders, mut warnings) = match memory.holders(directory, home) {
+        Ok(found) => found,
+        Err(error) => return (false, vec![format!("MCP servers of the projects not given to Codex: {error}")]),
+    };
+    let codex_accounts = match codex_accounts(paths) {
+        Ok(accounts) => accounts,
+        Err(error) => return (false, vec![format!("MCP servers of the projects not given to Codex: {error}")]),
+    };
+    let built = data_dir.join(BUILT_DIR);
+    let mut laid = false;
+    for holder in &holders {
+        let servers = servers_for_codex(paths, holder, &codex_accounts, &mut warnings);
+        match place(holder, servers.as_ref(), &built) {
+            Ok(Placed::Laid(problems)) => {
+                laid = true;
+                warnings.extend(problems);
+            },
+            Ok(Placed::Absent) => {},
+            Ok(Placed::NotOurs(path)) => warnings.push(format!(
+                "MCP servers of the project {} not given to Codex: {} exists and was not written by kindric",
+                holder.zone,
+                path.display()
+            )),
+            Err(error) => warnings.push(format!("MCP servers of the project {} not given to Codex: {error}", holder.zone)),
+        }
+    }
+    (laid, warnings)
+}
+
+/// The Codex accounts, each with whether it is in a closed group.
+fn codex_accounts(paths: &Paths) -> crate::error::Result<Vec<(String, bool)>> {
+    let closed = registry::list_isolated(paths)?;
+    Ok(registry::list_accounts(paths)?
+        .into_iter()
+        .filter(|name| agent::read(&paths.account_dir(name)).is_ok_and(|agent| agent == Agent::Codex))
+        .map(|name| {
+            let is_closed = closed.contains(&name);
+            (name, is_closed)
+        })
+        .collect())
+}
+
+/// The servers of the zone in Codex's format, or `None` when Codex must not get them: no server,
+/// no Codex account, or a Codex account the zone does not admit.
+fn servers_for_codex(paths: &Paths, holder: &Holder, codex_accounts: &[(String, bool)], warnings: &mut Vec<String>) -> Option<String> {
+    if codex_accounts.is_empty() {
+        return None;
+    }
+    let (servers, problems) = projects::zone_servers(paths, &holder.zone);
+    warnings.extend(problems);
+    if servers.is_empty() {
+        return None;
+    }
+    let refused: Vec<&str> = codex_accounts
+        .iter()
+        .filter(|(account, closed)| !Reader { account, closed: *closed }.admits(&holder.accounts))
+        .map(|(account, _)| account.as_str())
+        .collect();
+    if !refused.is_empty() {
+        warnings.push(format!(
+            "MCP servers of the project {} not given to Codex: the Codex account {} would read them, and the zone is not for it",
+            holder.zone,
+            refused.join(", ")
+        ));
+        return None;
+    }
+    let (text, problems) = toml_of(&servers);
+    warnings.extend(problems.into_iter().map(|problem| format!("project {}: {problem}", holder.zone)));
+    (!text.is_empty()).then_some(text)
+}
+
+enum Placed {
+    Laid(Vec<String>),
+    Absent,
+    NotOurs(PathBuf),
+}
+
+/// Writes `servers` for the zone and links them from its folder, or takes back kindric's link when
+/// there are none. A file or link kindric did not lay is never touched.
+fn place(holder: &Holder, servers: Option<&String>, built: &Path) -> io::Result<Placed> {
+    let link = holder.folder.join(CODEX_DIR).join(CONFIG_FILE);
+    let ours = match fs::symlink_metadata(&link) {
+        Ok(_) if is_our_link(&link, built) => true,
+        Ok(_) => return Ok(Placed::NotOurs(link)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let Some(text) = servers else {
+        if ours {
+            fs::remove_file(&link)?;
+            // Only when empty: whatever else is in it stays.
+            let _ = fs::remove_dir(holder.folder.join(CODEX_DIR));
+        }
+        return Ok(Placed::Absent);
+    };
+    files::create_private_dir(built)?;
+    let target = built.join(format!("{}.toml", holder.zone));
+    files::write_atomic(&target, text)?;
+    if !ours {
+        fs::create_dir_all(holder.folder.join(CODEX_DIR))?;
+        symlink_file(&target, &link)?;
+    }
+    let mut problems = Vec::new();
+    if let Err(error) = exclude(&holder.folder) {
+        problems.push(format!("{} left visible to git: {error}", link.display()));
+    }
+    Ok(Placed::Laid(problems))
+}
+
+fn is_our_link(link: &Path, built: &Path) -> bool {
+    fs::read_link(link).is_ok_and(|target| target.starts_with(built))
+}
+
+#[cfg(unix)]
+fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Needs developer mode or administrator rights; the error says so through the warning.
+#[cfg(windows)]
+fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link)
+}
+
+/// The root of the git repository holding `dir`, and its `.git` (a folder, or a file in a worktree).
+pub(crate) fn git_root(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    dir.ancestors().map(|folder| (folder.to_path_buf(), folder.join(".git"))).find(|(_, dot_git)| dot_git.exists())
+}
+
+/// The folder git keeps `info/exclude` in: `.git`, or for a worktree the common folder its
+/// `.git` file leads to. Read from the files, no git command.
+fn common_git_dir(root: &Path, dot_git: &Path) -> io::Result<PathBuf> {
+    if dot_git.is_dir() {
+        return Ok(dot_git.to_path_buf());
+    }
+    let text = fs::read_to_string(dot_git)?;
+    let pointed = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{} names no gitdir", dot_git.display())))?;
+    let git_dir = root.join(pointed);
+    match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => Ok(git_dir.join(common.trim())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(git_dir),
+        Err(error) => Err(error),
+    }
+}
+
+/// Adds the link of `folder` to `info/exclude` of its repository, once. Outside a repository,
+/// nothing to do.
+fn exclude(folder: &Path) -> io::Result<()> {
+    let Some((root, dot_git)) = git_root(folder) else {
+        return Ok(());
+    };
+    let relative = folder.strip_prefix(&root).map_err(io::Error::other)?;
+    let mut line = String::new();
+    for component in relative.components() {
+        if let Component::Normal(name) = component {
+            line.push('/');
+            line.push_str(&name.to_string_lossy());
+        }
+    }
+    line.push_str(&format!("/{CODEX_DIR}/{CONFIG_FILE}"));
+    let file = common_git_dir(&root, &dot_git)?.join("info").join("exclude");
+    let existing = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    if existing.lines().any(|known| known.trim() == line) {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let separator = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+    files::write_atomic(&file, &format!("{existing}{separator}{line}\n"))
+}
+
+/// A text or a key of TOML. JSON writes a string with the escapes TOML reads the same way.
+fn quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn key(name: &str) -> String {
+    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        name.to_string()
+    } else {
+        quoted(name)
+    }
+}
+
+/// The `[mcp_servers.<name>]` tables of `servers`, written as Claude Code reads them in `.mcp.json`.
+/// A server Codex cannot run, or with a value of the wrong kind, is left out with a warning; a
+/// field Codex has no use for is left out too.
+fn toml_of(servers: &Map<String, Value>) -> (String, Vec<String>) {
+    let mut text = String::new();
+    let mut warnings = Vec::new();
+    for (name, config) in servers {
+        match server_toml(name, config) {
+            Ok((table, ignored)) => {
+                text.push_str(&table);
+                warnings.extend(ignored.into_iter().map(|field| format!("field {field} of the MCP server {name} left out for Codex")));
+            },
+            Err(reason) => warnings.push(format!("MCP server {name} left out for Codex: {reason}")),
+        }
+    }
+    (text, warnings)
+}
+
+fn server_toml(name: &str, config: &Value) -> Result<(String, Vec<String>), String> {
+    let config = config.as_object().ok_or("its settings are not an object")?;
+    if let Some(kind) = config.get("type").and_then(Value::as_str).filter(|kind| !matches!(*kind, "stdio" | "http")) {
+        return Err(format!("type {kind} is not one Codex runs"));
+    }
+    let header = format!("[mcp_servers.{}]", key(name));
+    let mut lines = vec![header.clone()];
+    let mut tables = String::new();
+    let mut ignored = Vec::new();
+    for (field, value) in config {
+        match field.as_str() {
+            "type" => {},
+            "command" | "url" => lines.push(format!("{field} = {}", quoted(text_of(field, value)?))),
+            "args" => {
+                let items = value.as_array().ok_or("args is not a list")?;
+                let items: Result<Vec<String>, String> = items.iter().map(|item| text_of("args", item).map(quoted)).collect();
+                lines.push(format!("args = [{}]", items?.join(", ")));
+            },
+            "env" | "headers" => {
+                let entries = value.as_object().ok_or(format!("{field} is not an object"))?;
+                let table = if field == "env" { "env" } else { "http_headers" };
+                tables.push_str(&format!("\n[mcp_servers.{}.{table}]\n", key(name)));
+                for (entry, item) in entries {
+                    tables.push_str(&format!("{} = {}\n", key(entry), quoted(text_of(field, item)?)));
+                }
+            },
+            _ => ignored.push(field.clone()),
+        }
+    }
+    if lines.len() == 1 {
+        return Err("it has neither a command nor a url".into());
+    }
+    Ok((format!("{}\n{tables}\n", lines.join("\n")), ignored))
+}
+
+fn text_of<'a>(field: &str, value: &'a Value) -> Result<&'a str, String> {
+    value.as_str().ok_or(format!("{field} holds something other than text"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::test_dir;
+    use crate::projects::project_dir;
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// A configuration, a memory and a home under a fresh folder, with the Codex accounts given,
+    /// and `~/repo` a repository (a `.git` folder) holding the zone `api` at `~/repo/api`.
+    fn setup(label: &str, codex: &[&str]) -> (PathBuf, Paths) {
+        let root = test_dir::fresh(&format!("codex-project-{label}"));
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        files::create_private_dir(&paths.config_dir).unwrap();
+        for account in codex {
+            fs::create_dir_all(paths.account_dir(account)).unwrap();
+            agent::write(&paths.account_dir(account), Agent::Codex).unwrap();
+            files::append_line(&paths.registry_file(), account).unwrap();
+        }
+        fs::create_dir_all(root.join("home/repo/.git/info")).unwrap();
+        fs::create_dir_all(root.join("home/repo/api/src")).unwrap();
+        zone(&root, "api", "directory: ~/repo/api");
+        (root, paths)
+    }
+
+    fn zone(root: &Path, name: &str, header: &str) {
+        write(&root.join("home/.kindric/memory/projets").join(name).join("claude.md"), &format!("---\n{header}\n---\n"));
+    }
+
+    fn servers(paths: &Paths, zone: &str, json: &str) {
+        write(&project_dir(paths, zone).join(".mcp.json"), json);
+    }
+
+    fn link(root: &Path) -> PathBuf {
+        root.join("home/repo/api/.codex/config.toml")
+    }
+
+    const ECHO: &str = r#"{"mcpServers": {"echo": {"command": "${CLAUDE_PLUGIN_ROOT}/echo", "args": ["-v"]}}}"#;
+
+    #[test]
+    fn a_stdio_server_becomes_a_table_with_its_env() {
+        let servers: Map<String, Value> =
+            serde_json::from_str(r#"{"db.local": {"command": "run \"it\"", "args": ["a", "b"], "env": {"KEY": "v"}, "cwd": "/x"}}"#).unwrap();
+        let (text, warnings) = toml_of(&servers);
+        assert_eq!(text, "[mcp_servers.\"db.local\"]\nargs = [\"a\", \"b\"]\ncommand = \"run \\\"it\\\"\"\n\n[mcp_servers.\"db.local\".env]\nKEY = \"v\"\n\n");
+        assert_eq!(warnings, ["field cwd of the MCP server db.local left out for Codex"]);
+    }
+
+    #[test]
+    fn an_http_server_keeps_its_headers_and_an_sse_one_is_left_out() {
+        let servers: Map<String, Value> = serde_json::from_str(
+            r#"{"docs": {"type": "http", "url": "https://a", "headers": {"Authorization": "Bearer t"}}, "old": {"type": "sse", "url": "https://b"}}"#,
+        )
+        .unwrap();
+        let (text, warnings) = toml_of(&servers);
+        assert_eq!(text, "[mcp_servers.docs]\nurl = \"https://a\"\n\n[mcp_servers.docs.http_headers]\nAuthorization = \"Bearer t\"\n\n");
+        assert_eq!(warnings, ["MCP server old left out for Codex: type sse is not one Codex runs"]);
+    }
+
+    #[test]
+    fn the_link_is_laid_in_the_folder_of_the_zone_and_excluded_once() {
+        let (root, paths) = setup("laid", &["cx"]);
+        servers(&paths, "api", ECHO);
+        let (laid, warnings) = links(&paths, &root.join("home/repo/api/src"));
+        assert!(laid);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let text = fs::read_to_string(link(&root)).unwrap();
+        let project = project_dir(&paths, "api").to_string_lossy().into_owned();
+        assert!(text.contains(&format!("command = {}", quoted(&format!("{project}/echo")))), "{text}");
+        assert!(fs::symlink_metadata(link(&root)).unwrap().file_type().is_symlink());
+        links(&paths, &root.join("home/repo/api"));
+        assert_eq!(fs::read_to_string(root.join("home/repo/.git/info/exclude")).unwrap(), "/api/.codex/config.toml\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_excludes_in_the_common_folder() {
+        let (root, paths) = setup("worktree", &["cx"]);
+        servers(&paths, "tree", ECHO);
+        let main_git = root.join("home/repo/.git");
+        fs::create_dir_all(main_git.join("worktrees/wt")).unwrap();
+        fs::write(main_git.join("worktrees/wt/commondir"), "../..\n").unwrap();
+        fs::create_dir_all(root.join("home/wt")).unwrap();
+        fs::write(root.join("home/wt/.git"), format!("gitdir: {}\n", main_git.join("worktrees/wt").display())).unwrap();
+        zone(&root, "tree", "directory: ~/wt");
+        let (laid, warnings) = links(&paths, &root.join("home/wt"));
+        assert!(laid, "{warnings:?}");
+        assert_eq!(fs::read_to_string(main_git.join("info/exclude")).unwrap(), "/.codex/config.toml\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_kindric_did_not_write_is_left_as_it_is() {
+        let (root, paths) = setup("not-ours", &["cx"]);
+        servers(&paths, "api", ECHO);
+        write(&link(&root), "[mcp_servers.mine]\n");
+        let (laid, warnings) = links(&paths, &root.join("home/repo/api"));
+        assert!(!laid);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("was not written by kindric"), "{warnings:?}");
+        assert_eq!(fs::read_to_string(link(&root)).unwrap(), "[mcp_servers.mine]\n");
+        servers(&paths, "api", "{}");
+        links(&paths, &root.join("home/repo/api"));
+        assert!(link(&root).is_file(), "never taken back either");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_zone_without_servers_takes_its_link_back() {
+        let (root, paths) = setup("taken-back", &["cx"]);
+        servers(&paths, "api", ECHO);
+        links(&paths, &root.join("home/repo/api"));
+        servers(&paths, "api", "{}");
+        assert_eq!(links(&paths, &root.join("home/repo/api")), (false, Vec::new()));
+        assert!(fs::symlink_metadata(link(&root)).is_err());
+        assert!(!root.join("home/repo/api/.codex").exists(), "the empty folder kindric made goes too");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_codex_account_the_zone_does_not_admit_stops_the_link() {
+        let (root, paths) = setup("closed", &["cx", "work"]);
+        crate::groups::update(&paths, |groups| groups.remove(crate::groups::ALL, "work")?.create("job", true)?.add("job", "work")).unwrap();
+        servers(&paths, "api", ECHO);
+        let (laid, warnings) = links(&paths, &root.join("home/repo/api"));
+        assert!(!laid);
+        assert!(warnings[0].contains("the Codex account work would read them"), "{warnings:?}");
+        assert!(fs::symlink_metadata(link(&root)).is_err());
+        zone(&root, "api", "directory: ~/repo/api\naccounts: work, cx");
+        assert!(links(&paths, &root.join("home/repo/api")).0, "a zone naming both");
+        zone(&root, "api", "directory: ~/repo/api\naccounts: work");
+        assert!(!links(&paths, &root.join("home/repo/api")).0, "cx would read a zone reserved to work");
+        assert!(fs::symlink_metadata(link(&root)).is_err(), "the link laid before is taken back");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nothing_without_a_codex_account() {
+        let (root, paths) = setup("no-codex", &[]);
+        servers(&paths, "api", ECHO);
+        assert_eq!(links(&paths, &root.join("home/repo/api")), (false, Vec::new()));
+        assert!(!root.join("home/repo/api/.codex").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

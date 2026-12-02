@@ -6,6 +6,7 @@ use std::process::Command;
 
 use crate::agent::Agent;
 use crate::codex;
+use crate::codex_project;
 use crate::opencode;
 use crate::error::{Result, fail};
 use crate::groups;
@@ -238,6 +239,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
     };
     warnings.extend(codex::prepare_kindric(paths, &codex, &dir, name, registry::is_isolated(paths, name)?));
     warnings.extend(agent_instructions(paths, name, Agent::Codex, user_args));
+    warnings.extend(codex_project_servers(paths, name, &codex, &dir, user_args));
     let mut command = codex::command(&codex, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -260,13 +262,34 @@ pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Re
 /// `user_args` open. Only when every argument is an option: a subcommand (`login`, `resume`) opens
 /// no new session, and a prompt is not told apart from one.
 fn agent_instructions(paths: &Paths, name: &str, agent: Agent, user_args: &[OsString]) -> Vec<String> {
+    match session_dir(user_args) {
+        Some(Ok(directory)) => injection::write_for_agent(paths, name, agent, &directory),
+        Some(Err(error)) => vec![format!("instructions not written: current directory: {error}")],
+        None => Vec::new(),
+    }
+}
+
+/// The MCP servers of the projects of the current directory, linked where Codex reads them, for a
+/// session that `user_args` open, as in `agent_instructions`.
+fn codex_project_servers(paths: &Paths, name: &str, codex: &Path, dir: &Path, user_args: &[OsString]) -> Vec<String> {
+    let directory = match session_dir(user_args) {
+        Some(Ok(directory)) => directory,
+        Some(Err(error)) => return vec![format!("MCP servers of the projects not given to Codex: current directory: {error}")],
+        None => return Vec::new(),
+    };
+    let (laid, mut warnings) = codex_project::links(paths, &directory);
+    if laid {
+        warnings.extend(codex::project_trust_warning(codex, dir, name, &directory));
+    }
+    warnings
+}
+
+/// The current directory, when every argument is an option: `codex` opens a session there.
+fn session_dir(user_args: &[OsString]) -> Option<std::io::Result<PathBuf>> {
     if user_args.iter().any(|arg| !arg.to_string_lossy().starts_with('-')) {
-        return Vec::new();
+        return None;
     }
-    match std::env::current_dir() {
-        Ok(directory) => injection::write_for_agent(paths, name, agent, &directory),
-        Err(error) => vec![format!("instructions not written: current directory: {error}")],
-    }
+    Some(std::env::current_dir())
 }
 
 /// The name of the program `command` starts, for its error messages.
