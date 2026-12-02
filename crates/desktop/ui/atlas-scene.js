@@ -130,7 +130,7 @@ export function planetPosition(planet, clock) {
 
 // ----- The scene: projects, systems, planets, out of what atlas.rs read -----
 
-function planetOf(note, kind, repeated, system, project, random) {
+function planetOf(note, kind, system, project, random) {
   const look = hashOf(note.path);
   const pick = seeded(look);
   const type = TYPES[look % TYPES.length];
@@ -139,7 +139,6 @@ function planetOf(note, kind, repeated, system, project, random) {
   return {
     note,
     kind,
-    repeated: kind === "lessons" && repeated > 0,
     lost: note.lost,
     system,
     project,
@@ -182,8 +181,8 @@ function systemOf(project, label, hue, sunRadius, entries, random, extra = {}) {
     ...extra,
   };
   let orbit = system.sunRadius * 3 + 6;
-  for (const { note, kind, repeated } of entries) {
-    const planet = planetOf(note, kind, repeated, system, project, random);
+  for (const { note, kind } of entries) {
+    const planet = planetOf(note, kind, system, project, random);
     orbit += 2.2 + planet.size * PLANET_SCALE * 0.95 + (planet.ring ? planet.size * 1.4 : 0) + random() * 0.8;
     planet.orbit = orbit;
     planet.omega = (TAU / (7 * (orbit / 30) ** 1.5)) * (random() < 0.5 ? -1 : 1);
@@ -196,7 +195,7 @@ function systemOf(project, label, hue, sunRadius, entries, random, extra = {}) {
 export function buildScene(atlas) {
   const projects = [];
   const center = { name: "memory", isCore: true, hue: 42, center: { x: 0, y: 0, z: 0 }, systems: [], galaxy: false, sun: null, total: 0 };
-  const coreEntries = atlas.center.parts.flatMap((part) => part.notes.map((note) => ({ note, kind: part.kind, repeated: part.repeated })));
+  const coreEntries = atlas.center.parts.flatMap((part) => part.notes.map((note) => ({ note, kind: part.kind })));
   const core = systemOf(center, "memory", 42, 14, coreEntries, seeded(42), { main: true });
   core.status = [];
   center.systems.push(core);
@@ -222,7 +221,7 @@ export function buildScene(atlas) {
       node: 0,
       center: { x: 0, y: 0, z: 0 },
     };
-    const entries = (part) => part.notes.map((note) => ({ note, kind: part.kind, repeated: part.repeated }));
+    const entries = (part) => part.notes.map((note) => ({ note, kind: part.kind }));
     if (!source.galaxy) {
       const system = systemOf(project, source.name, hue, 9, source.parts.flatMap(entries), random, { main: true, status, stale: source.sun?.stale ?? false });
       project.systems.push(system);
@@ -232,10 +231,10 @@ export function buildScene(atlas) {
       project.node = random() * TAU;
       project.form = FORMS[galaxies % FORMS.length];
       galaxies += 1;
-      const parts = [{ label: "status", kind: "status", notes: [], repeated: 0 }, ...source.parts];
+      const parts = [{ label: "status", kind: "status", notes: [] }, ...source.parts];
       parts.forEach((part, k) => {
         const place = placeInForm(project.form, k, parts.length, random);
-        const extra = k === 0 ? { main: true, status, stale: source.sun?.stale ?? false } : { kind: part.kind, repeated: part.repeated };
+        const extra = k === 0 ? { main: true, status, stale: source.sun?.stale ?? false } : { kind: part.kind };
         const system = systemOf(project, part.label, hueOf(hue, part.kind), k === 0 ? 11 : 7, entries(part), random, extra);
         system.home = { ...place, thick: (random() - 0.5) * 200 * Math.max(0.35, 1 - place.radius / 550) };
         project.systems.push(system);
@@ -292,7 +291,7 @@ function spread(projects) {
   for (const project of around) project.center = at(project);
 }
 
-// ----- The sky behind: stars, a band of the Milky Way, a few clouds; it moves with the view only -----
+// ----- The sky behind: stars and a band of the Milky Way; it moves with the view only -----
 
 export function buildSky(random) {
   const randomDirection = () => {
@@ -330,23 +329,44 @@ export function buildSky(random) {
   }
   return {
     batches,
-    glow: Array.from({ length: 130 }, () => ({ dir: nearBand(0.03), size: 0.07 + random() * 0.1, alpha: 0.08 + random() * 0.08, hue: 25 + random() * 30 })),
+    glow: Array.from({ length: 130 }, () => ({ dir: nearBand(0.03), size: 0.07 + random() * 0.1, alpha: 0.05 + random() * 0.05, hue: 205 + random() * 30 })),
     dust: Array.from({ length: 110 }, () => ({ dir: nearBand(0.02), size: 0.02 + random() * 0.05, alpha: 0.35 + random() * 0.35 })),
     bright: Array.from({ length: 14 }, () => ({ dir: randomDirection(), hue: [210, 40, 0, 190, 280][Math.floor(random() * 5)], size: 14 + random() * 30 })),
-    cloudPlaces: [200, 330, 270].map((hue, index) => ({ hue, seed: 3 + index * 17, dir: nearBand(0.35), size: 0.18 + random() * 0.14 })),
-    clouds: [],
   };
 }
 
-export function cloudSvg(hue, seed) {
-  const [r, g, b] = hslToRgb(hue, 90, 58);
-  const [r2, g2, b2] = hslToRgb(hue + 40, 85, 45);
+// A fall-off with no edge: each stop of a gaussian, so that no ring and no plate shows.
+function gaussianStops(width, opacity = 1) {
+  return Array.from({ length: 13 }, (_, k) => {
+    const at = k / 12;
+    const alpha = k === 12 ? 0 : opacity * Math.exp(-((at / width) ** 2));
+    return `<stop offset="${at.toFixed(3)}" stop-color="#fff" stop-opacity="${alpha.toFixed(3)}"/>`;
+  }).join("");
+}
+
+// Gas rather than a flat tint: torn noise in the hue, brighter filaments through it, thinning out
+// with no edge, a brighter heart (none: 0).
+export function gasSvg(hue, seed, saturation = 95, heart = 0.6) {
+  const [r, g, b] = hslToRgb(hue, saturation, 55);
+  const [r1, g1, b1] = hslToRgb(hue + 20, saturation * 0.95, 78);
+  const [r2, g2, b2] = hslToRgb(hue + 25, 80, 85).map((channel) => Math.round(channel * 255));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><defs>
-<filter id="n" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.006" numOctaves="6" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  2.2 0 0 0 -0.85"/></filter>
-<filter id="m" x="0" y="0" width="100%" height="100%"><feTurbulence type="turbulence" baseFrequency="0.012" numOctaves="5" seed="${seed + 9}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r2}  0 0 0 0 ${g2}  0 0 0 0 ${b2}  0 2.4 0 0 -0.9"/></filter>
-<radialGradient id="fade"><stop offset="0.2" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient>
-<mask id="k"><rect width="512" height="512" fill="url(#fade)"/></mask></defs>
-<g mask="url(#k)"><rect width="512" height="512" filter="url(#n)"/><rect width="512" height="512" filter="url(#m)" opacity="0.7"/></g></svg>`;
+<filter id="n" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.009" numOctaves="5" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  2.6 0 0 0 -1.05"/></filter>
+<filter id="f" x="0" y="0" width="100%" height="100%"><feTurbulence type="turbulence" baseFrequency="0.014" numOctaves="4" seed="${seed + 7}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r1}  0 0 0 0 ${g1}  0 0 0 0 ${b1}  0 3.2 0 0 -1.25"/></filter>
+<radialGradient id="fall">${gaussianStops(0.42)}</radialGradient>
+<radialGradient id="heart">${gaussianStops(0.14, heart).replaceAll("#fff", `rgb(${r2},${g2},${b2})`)}</radialGradient>
+<mask id="k"><rect width="512" height="512" fill="url(#fall)"/></mask></defs>
+<g mask="url(#k)"><rect width="512" height="512" filter="url(#n)"/><rect width="512" height="512" filter="url(#f)"/><rect width="512" height="512" fill="url(#heart)"/></g></svg>`;
+}
+
+// Dark lanes of dust across a galaxy: they cut its gas and the sky behind it, so that it stands
+// apart from its neighbours.
+export function dustSvg(seed) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><defs>
+<filter id="d" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.011 0.02" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 0.01  0 0 0 0 0.008  0 0 0 0 0.02  3 0 0 0 -1.5"/></filter>
+<radialGradient id="fall">${gaussianStops(0.4)}</radialGradient>
+<mask id="k"><rect width="512" height="512" fill="url(#fall)"/></mask></defs>
+<g mask="url(#k)"><rect width="512" height="512" filter="url(#d)"/></g></svg>`;
 }
 
 export function textureSvg(type, hue) {
@@ -454,7 +474,13 @@ const PROBLEM_LABELS = {
   "cited-path-gone": (finding) => `cites a path no longer there: ${finding.reason}`,
   "old-status": (finding) => finding.reason,
   "big-note": (finding) => `${finding.reason}: long for an agent to read`,
+  "lesson-again": (finding) => `a lesson given again: ${finding.reason}`,
 };
+
+// The lessons files holding a lesson given again that is still listed: drawn red, with a pulse.
+export function againPaths(findings) {
+  return new Set(findings.filter((finding) => finding.kind === "lesson-again").map((finding) => finding.path));
+}
 
 // What is wrong, in words: the kind and its reason.
 export function problemLabel(finding) {
@@ -490,6 +516,16 @@ export function sunPaths(system) {
 // The findings for the list: the broken ones, then the doubtful ones, each kept in the order given.
 export function problemGroups(findings) {
   return ["broken", "doubt"].map((level) => ({ level, items: findings.filter((finding) => finding.level === level) })).filter((group) => group.items.length > 0);
+}
+
+// Once the problem `acted` was dealt with: the one that took its place in the list (the last one
+// when it was at the end), or null when the list is empty. Found by its place, not by the focus.
+export function nextProblem(before, after, acted) {
+  const order = (findings) => problemGroups(findings).flatMap((group) => group.items);
+  const at = order(before).findIndex((finding) => finding.key === acted);
+  const left = order(after).filter((finding) => finding.key !== acted);
+  if (left.length === 0) return null;
+  return left[Math.min(Math.max(at, 0), left.length - 1)];
 }
 
 // A note's text as the reader shows it, its header cut, and where line `line` of the file (from 1)
@@ -538,4 +574,145 @@ export function delegatePrompt(finding, root) {
   return `The memory note ${root}/${finding.path} is ${finding.reason.split(":")[0]}: every agent that opens it reads all of it. `
     + "Split it by subject into smaller notes in the same folder, keep every fact, give each new note its line in the zone's INDEX.md, and tell me what moved where. "
     + "Do not change notes written by the user.";
+}
+
+// ----- Sorting the problems, a note at a time (decision 574) -----
+
+// A short name for each kind of problem, for the filters.
+export const KIND_SHORT = {
+  "dead-link": "dead link",
+  "indexed-missing": "missing file",
+  "not-indexed": "not in INDEX.md",
+  "supersedes-missing": "missing supersedes",
+  "job-folder-gone": "session folder gone",
+  "cited-path-gone": "path gone",
+  "old-status": "old status",
+  "big-note": "long note",
+  "lesson-again": "lesson again",
+};
+
+// Several problems of a kind in a note, said once.
+const MANY = {
+  "dead-link": (count) => `${count} dead links`,
+  "indexed-missing": (count) => `INDEX.md names ${count} missing files`,
+  "supersedes-missing": (count) => `${count} supersedes name no file`,
+  "job-folder-gone": (count) => `points into ${count} deleted session folders`,
+  "cited-path-gone": (count) => `cites ${count} paths no longer there`,
+  "lesson-again": (count) => `${count} lessons given again`,
+};
+
+function ordered(findings) {
+  return problemGroups(findings).flatMap((group) => group.items);
+}
+
+// One card per note, its problems on it: the notes with a broken one first, then in the list's order.
+export function triageCards(findings) {
+  const cards = new Map();
+  for (const finding of ordered(findings)) {
+    if (!cards.has(finding.path)) cards.set(finding.path, { path: finding.path, level: finding.level, findings: [] });
+    cards.get(finding.path).findings.push(finding);
+  }
+  return [...cards.values()];
+}
+
+// The cards holding a problem of `kind`; all of them when `kind` is null.
+export function cardsOfKind(cards, kind) {
+  return kind === null ? cards : cards.filter((card) => card.findings.some((finding) => finding.kind === kind));
+}
+
+// Each kind of problem with how many there are, in the list's order: the filters.
+export function kindCounts(findings) {
+  const counts = new Map();
+  for (const finding of ordered(findings)) counts.set(finding.kind, (counts.get(finding.kind) ?? 0) + 1);
+  return [...counts].map(([kind, count]) => ({ kind, count, level: findings.find((finding) => finding.kind === kind).level }));
+}
+
+// Once something was done on the card of `acted`: that card again while it still holds a problem,
+// else the one that took its place (the last one when it was at the end), or null when none is left.
+export function nextCard(before, after, acted, kind = null) {
+  const left = cardsOfKind(triageCards(after), kind);
+  if (left.length === 0) return null;
+  const same = left.find((card) => card.path === acted);
+  if (same) return same;
+  const at = cardsOfKind(triageCards(before), kind).findIndex((card) => card.path === acted);
+  return left[Math.min(Math.max(at, 0), left.length - 1)];
+}
+
+// What is wrong with the note, a line per kind: several of a kind said once.
+export function cardProblems(card) {
+  const byKind = new Map();
+  for (const finding of card.findings) {
+    if (!byKind.has(finding.kind)) byKind.set(finding.kind, []);
+    byKind.get(finding.kind).push(finding);
+  }
+  return [...byKind].map(([kind, findings]) => ({
+    kind,
+    level: findings[0].level,
+    text: findings.length > 1 && MANY[kind] ? MANY[kind](findings.length) : problemLabel(findings[0]),
+  }));
+}
+
+const ACTION_ORDER = ["archive", "relink", "unlink", "delegate", "dismiss"];
+const REPAIRS = ["archive", "relink", "delegate"];
+
+// What can be done about the whole card, in the order shown; relinking and unlinking go to its
+// first dead link, `link`.
+export function cardActions(card) {
+  const found = new Set(card.findings.flatMap((finding) => actionsFor(finding)));
+  const link = card.findings.find((finding) => finding.kind === "dead-link" && finding.line) ?? null;
+  return { actions: ACTION_ORDER.filter((action) => found.has(action)), link };
+}
+
+// The advice: the first action that repairs, else setting the card aside.
+export function mainAction(actions) {
+  return REPAIRS.find((action) => actions.includes(action)) ?? "dismiss";
+}
+
+// A line of the note cut to `width` characters around what is wrong in it (`marks`, kept whole):
+// its parts, marked or not, and whether it was cut before or after. None of the marks in the line:
+// its start, `whole` telling the line itself is the problem.
+export function excerptOf(line, marks, width = 80) {
+  const spans = [];
+  for (const mark of new Set(marks.filter(Boolean))) {
+    const start = line.indexOf(mark);
+    if (start >= 0) spans.push({ start, end: start + mark.length });
+  }
+  spans.sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last && span.start <= last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
+  }
+  if (merged.length === 0) {
+    return { parts: [{ text: line.slice(0, width), marked: false }], cutStart: false, cutEnd: line.length > width, whole: true };
+  }
+  const low = merged[0].start;
+  let high = merged[merged.length - 1].end;
+  if (high - low > width) high = merged[0].end;
+  let start = Math.max(0, low - Math.floor(Math.max(0, width - (high - low)) / 2));
+  const end = Math.min(line.length, Math.max(high, start + width));
+  start = Math.min(start, Math.max(0, end - width), low);
+  const parts = [];
+  let at = start;
+  for (const span of merged) {
+    const from = Math.max(span.start, start);
+    const to = Math.min(span.end, end);
+    if (from >= to) continue;
+    if (from > at) parts.push({ text: line.slice(at, from), marked: false });
+    parts.push({ text: line.slice(from, to), marked: true });
+    at = to;
+  }
+  if (at < end) parts.push({ text: line.slice(at, end), marked: false });
+  return { parts, cutStart: start > 0, cutEnd: end < line.length, whole: false };
+}
+
+// The lines of a note at `numbers` (from 1) as they are in the file; with none, its first `count`
+// lines of text once the header and the blank lines are left out: what a card shows.
+export function noteLines(text, numbers, count = 4) {
+  const lines = text.split(/\r?\n/);
+  if (numbers.length > 0) return numbers.filter((number) => number >= 1 && number <= lines.length).map((number) => ({ number, text: lines[number - 1] }));
+  const header = text.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/);
+  const first = header ? header[0].split("\n").length - 1 : 0;
+  return lines.map((line, index) => ({ number: index + 1, text: line })).slice(first).filter((line) => line.text.trim() !== "").slice(0, count);
 }

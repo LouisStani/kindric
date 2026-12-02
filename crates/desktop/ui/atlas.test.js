@@ -3,24 +3,24 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, problemLabel, readerText, actionsFor, zoneOf, linkTarget, delegatePrompt } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, zoneOf, linkTarget, delegatePrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
 }
 
 function part(kind, label, count, prefix, extra = {}) {
-  return { kind, label, notes: Array.from({ length: count }, (_, index) => note(`${prefix}/${kind}-${index}.md`, extra)), repeated: 0 };
+  return { kind, label, notes: Array.from({ length: count }, (_, index) => note(`${prefix}/${kind}-${index}.md`, extra)) };
 }
 
 // A project of `decisions` decisions in runs of 24, as atlas.rs cuts them.
-function project(name, decisions, { galaxy = decisions > 24, lessonsAgain = 0, lost = 0 } = {}) {
+function project(name, decisions, { galaxy = decisions > 24, lost = 0 } = {}) {
   const prefix = `projets/${name}`;
-  const parts = [part("knowledge", "knowledge", 5, prefix), { ...part("lessons", "lessons", 1, prefix), repeated: lessonsAgain }];
+  const parts = [part("knowledge", "knowledge", 5, prefix), part("lessons", "lessons", 1, prefix)];
   if (lost > 0) parts.push(part("others", "others", lost, prefix, { lost: true }));
   for (let start = 0; start < decisions; start += 24) {
     const count = Math.min(24, decisions - start);
-    parts.push({ kind: "decisions", label: `${start + 1}–${start + count}`, notes: Array.from({ length: count }, (_, index) => note(`${prefix}/decisions/${start + index}.md`)), repeated: 0 });
+    parts.push({ kind: "decisions", label: `${start + 1}–${start + count}`, notes: Array.from({ length: count }, (_, index) => note(`${prefix}/decisions/${start + index}.md`)) });
   }
   return { name, sun: { notes: [note(`${prefix}/status/now.md`)], updated: "2026-11-01", last_decision: "2026-11-02", stale: true }, parts, galaxy };
 }
@@ -30,7 +30,7 @@ function memory() {
     center: { name: "", sun: null, parts: [part("global", "global", 4, "global"), part("skills", "skills", 7, "skills")], galaxy: false },
     systems: [
       project("big", 290),
-      project("kindric", 284, { lessonsAgain: 2 }),
+      project("kindric", 284),
       project("middle", 150, { lost: 3 }),
       project("small", 8, { galaxy: false }),
       project("tiny", 1, { galaxy: false }),
@@ -86,7 +86,7 @@ test("a file keeps its kind of planet when the projects around it change", () =>
   for (const [path, type] of types(second)) assert.equal(type, before.get(path), path);
 });
 
-test("a file INDEX.md does not name is a rock without rings; only a lesson given again is red", () => {
+test("a file INDEX.md does not name is a rock without rings", () => {
   const planets = buildScene(memory()).systems.flatMap((system) => system.planets);
   const lost = planets.filter((planet) => planet.note.lost);
   assert.equal(lost.length, 3);
@@ -94,8 +94,16 @@ test("a file INDEX.md does not name is a rock without rings; only a lesson given
     assert.equal(planet.type, "rock");
     assert.equal(planet.ring, false);
   }
-  const red = planets.filter((planet) => planet.repeated).map((planet) => planet.note.path);
-  assert.deepEqual(red, ["projets/kindric/lessons-0.md"]);
+});
+
+test("only a lessons file with a lesson given again still listed is red", () => {
+  const again = { path: "projets/kindric/lessons/lecons.md", level: "doubt", kind: "lesson-again", reason: "2026-11-01 menu, 2026-11-05 menu", line: 6 };
+  const other = { path: "projets/kindric/knowledge/big.md", level: "doubt", kind: "big-note", reason: "25 KB", line: null };
+  assert.deepEqual([...againPaths([again, other, { ...again, line: 9 }])], ["projets/kindric/lessons/lecons.md"]);
+  // Set aside, it is no longer listed: nothing is red.
+  assert.equal(againPaths([other]).size, 0);
+  assert.equal(problemLabel(again), "a lesson given again: 2026-11-01 menu, 2026-11-05 menu");
+  assert.deepEqual(actionsFor(again), ["dismiss"]);
 });
 
 test("every form puts the status at the centre of its galaxy and the other systems away from it", () => {
@@ -147,6 +155,22 @@ test("the list shows the broken findings before the doubtful ones, each in its o
   assert.equal(problemLabel({ ...finding("a.md", "doubt"), kind: "a-kind-to-come", reason: "said as it is" }), "said as it is");
 });
 
+test("once a problem is dealt with, the one that took its place in the list opens", () => {
+  const keyed = (path, level) => ({ ...finding(path, level), key: path });
+  const before = [keyed("d1.md", "doubt"), keyed("b1.md", "broken"), keyed("d2.md", "doubt"), keyed("b2.md", "broken")];
+  const without = (gone) => before.filter((each) => each.key !== gone);
+  // The list reads b1, b2, d1, d2: the place counts, not the order of the findings given.
+  assert.equal(nextProblem(before, without("b2.md"), "b2.md").key, "d1.md");
+  assert.equal(nextProblem(before, without("b1.md"), "b1.md").key, "b2.md");
+  // The last one dealt with: the one before it; nothing left: nothing to open.
+  assert.equal(nextProblem(before, without("d2.md"), "d2.md").key, "d1.md");
+  assert.equal(nextProblem([keyed("a.md", "doubt")], [], "a.md"), null);
+  // Still listed after the action (a dead link kept on another line): it is skipped.
+  assert.equal(nextProblem(before, before, "b2.md").key, "d1.md");
+  // Fixed from a planet, the problem may sit anywhere: the first one left opens when it is unknown.
+  assert.equal(nextProblem(before, without("zz.md"), "zz.md").key, "b1.md");
+});
+
 test("the reader finds a line of the file once the header and the blank lines after it are cut", () => {
   const text = "---\ndescription: a\nupdated: 2026-11-01\n---\n\n- one\n- two [[gone]]\n\n";
   assert.deepEqual(readerText(text, 7), { lines: ["- one", "- two [[gone]]"], at: 1 });
@@ -175,4 +199,109 @@ test("the zone, the link and the message come from the finding", () => {
   const prompt = delegatePrompt({ path: "projets/api/knowledge/fiche.md", reason: "126 KB: long for an agent to read" }, "/home/u/.kindric/memory");
   assert.match(prompt, /^The memory note \/home\/u\/\.kindric\/memory\/projets\/api\/knowledge\/fiche\.md is 126 KB: every agent/);
   assert.match(prompt, /Do not change notes written by the user\.$/);
+});
+
+// ----- Sorting, a note at a time (decision 574) -----
+
+test("a note's problems make one card, the notes with a broken one first", () => {
+  const cards = triageCards([
+    finding("projets/a/status/s.md", "doubt", "old-status", "not written to for 20 days"),
+    finding("projets/a/INDEX.md", "broken", "indexed-missing", "AGENTS.md", 9),
+    finding("projets/a/status/s.md", "doubt", "cited-path-gone", "~/gone", 4),
+    finding("projets/a/knowledge/k.md", "doubt", "big-note", "30 KB"),
+  ]);
+  assert.deepEqual(cards.map((card) => [card.path, card.level, card.findings.length]), [
+    ["projets/a/INDEX.md", "broken", 1],
+    ["projets/a/status/s.md", "doubt", 2],
+    ["projets/a/knowledge/k.md", "doubt", 1],
+  ]);
+  assert.deepEqual(cardsOfKind(cards, "cited-path-gone").map((card) => card.path), ["projets/a/status/s.md"]);
+  assert.equal(cardsOfKind(cards, null).length, 3);
+});
+
+test("the filters count each kind, in the list's order", () => {
+  const counts = kindCounts([
+    finding("a.md", "doubt", "old-status", "old"),
+    finding("b.md", "doubt", "cited-path-gone", "~/x", 2),
+    finding("c.md", "broken"),
+    finding("d.md", "doubt", "old-status", "old"),
+  ]);
+  assert.deepEqual(counts, [{ kind: "dead-link", count: 1, level: "broken" }, { kind: "old-status", count: 2, level: "doubt" }, { kind: "cited-path-gone", count: 1, level: "doubt" }]);
+});
+
+test("after an action the card stays while it holds a problem, else the next one takes its place", () => {
+  const before = [
+    finding("a.md", "doubt", "dead-link", "[[x]]", 3),
+    finding("a.md", "doubt", "dead-link", "[[y]]", 5),
+    finding("b.md", "doubt", "old-status", "old"),
+    finding("c.md", "doubt", "old-status", "old"),
+  ];
+  // One of two links fixed: the same card, its other link left.
+  assert.equal(nextCard(before, before.slice(1), "a.md").path, "a.md");
+  // Its broken link fixed, a card moves behind the broken ones: still that card, not its old place.
+  const mixed = [finding("m.md", "broken", "dead-link", "[[x]]", 3), finding("m.md", "doubt", "old-status", "old"), finding("n.md", "broken")];
+  assert.equal(nextCard(mixed, mixed.slice(1), "m.md").path, "m.md");
+  // The card emptied: the one in its place; the last one: the one before; nothing left: null.
+  assert.equal(nextCard(before, before.slice(2), "a.md").path, "b.md");
+  assert.equal(nextCard(before, before.slice(0, 3), "c.md").path, "b.md");
+  assert.equal(nextCard([before[2]], [], "b.md"), null);
+  // Within a filter, its cards only.
+  assert.equal(nextCard(before, before.slice(0, 2).concat(before[3]), "b.md", "old-status").path, "c.md");
+  assert.equal(nextCard(before, before.slice(0, 2), "c.md", "old-status"), null);
+});
+
+test("a card says each kind once and offers what repairs it first", () => {
+  const status = {
+    path: "projets/a/status/s.md",
+    findings: [
+      finding("projets/a/status/s.md", "doubt", "old-status", "not written to for 20 days, 296 decisions since"),
+      finding("projets/a/status/s.md", "doubt", "cited-path-gone", "~/one", 3),
+      finding("projets/a/status/s.md", "doubt", "cited-path-gone", "~/two", 4),
+    ],
+  };
+  assert.deepEqual(cardProblems(status).map((line) => line.text), ["not written to for 20 days, 296 decisions since", "cites 2 paths no longer there"]);
+  assert.deepEqual(cardActions(status), { actions: ["archive", "dismiss"], link: null });
+  assert.equal(mainAction(cardActions(status).actions), "archive");
+
+  const links = { path: "projets/a/knowledge/k.md", findings: [finding("projets/a/knowledge/k.md", "broken", "dead-link", "[[x]]", 7), finding("projets/a/knowledge/k.md", "broken", "dead-link", "[[y]]", 9)] };
+  const { actions, link } = cardActions(links);
+  assert.deepEqual(actions, ["relink", "unlink", "dismiss"]);
+  assert.equal(link.reason, "[[x]]");
+  assert.equal(mainAction(actions), "relink");
+  assert.deepEqual(cardProblems(links).map((line) => line.text), ["2 dead links"]);
+
+  assert.equal(mainAction(cardActions({ path: "g.md", findings: [finding("projets/a/lessons/lecons.md", "doubt", "lesson-again", "2026-11-05 a lesson", 10)] }).actions), "dismiss");
+  assert.equal(mainAction(cardActions({ path: "k.md", findings: [finding("projets/a/knowledge/k.md", "doubt", "big-note", "30 KB")] }).actions), "delegate");
+});
+
+test("a line is cut around what is wrong in it, which stays whole", () => {
+  const text = (excerpt) => excerpt.parts.map((part) => (part.marked ? `[${part.text}]` : part.text)).join("");
+  // Short: not cut.
+  const short = excerptOf("- see ~/gone here", ["~/gone"]);
+  assert.equal(text(short), "- see [~/gone] here");
+  assert.deepEqual([short.cutStart, short.cutEnd, short.whole], [false, false, false]);
+  // Long, the mark in the middle: cut on both sides, the mark whole and in the window.
+  const line = `${"a".repeat(100)} ~/Dev/Proj/kindric/.claude/worktrees/memory ${"b".repeat(100)}`;
+  const middle = excerptOf(line, ["~/Dev/Proj/kindric/.claude/worktrees/memory"], 60);
+  assert.equal(text(middle).length, 62);
+  assert.match(text(middle), /^a+ \[~\/Dev\/Proj\/kindric\/\.claude\/worktrees\/memory\] b+$/);
+  assert.deepEqual([middle.cutStart, middle.cutEnd], [true, true]);
+  // At the start: nothing cut before it.
+  const start = excerptOf(`~/gone ${"c".repeat(100)}`, ["~/gone"], 40);
+  assert.deepEqual([start.cutStart, start.cutEnd], [false, true]);
+  assert.equal(text(start), `[~/gone] ${"c".repeat(33)}`);
+  // Two marks on a line: both marked.
+  assert.equal(text(excerptOf("AGENTS.md and CLAUDE.md", ["AGENTS.md", "CLAUDE.md"])), "[AGENTS.md] and [CLAUDE.md]");
+  // No mark in the line: its start, the line itself being the problem.
+  const lesson = excerptOf("x".repeat(120), ["not there"], 80);
+  assert.deepEqual([lesson.parts[0].text.length, lesson.cutEnd, lesson.whole], [80, true, true]);
+});
+
+test("a card shows the lines in question, or the first lines of text with their numbers", () => {
+  const text = "---\ndescription: a\n---\n\n- one\n\n- two ~/gone\n- three\n- four\n- five\n";
+  assert.deepEqual(noteLines(text, [7]), [{ number: 7, text: "- two ~/gone" }]);
+  assert.deepEqual(noteLines(text, []).map((line) => line.number), [5, 7, 8, 9]);
+  assert.deepEqual(noteLines(text, [], 2).map((line) => line.text), ["- one", "- two ~/gone"]);
+  assert.deepEqual(noteLines("no header\nx", []).map((line) => line.number), [1, 2]);
+  assert.deepEqual(noteLines(text, [99]), []);
 });

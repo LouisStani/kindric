@@ -1933,6 +1933,11 @@ input:focus, select:focus {
   background: #010103;
   outline: none;
   overflow: hidden;
+  /* Ink on glass over the sky: the panels let it through, a fine edge holds them. */
+  --atlas-glass: color-mix(in srgb, var(--background) 66%, transparent);
+  --atlas-glass-strong: color-mix(in srgb, var(--background) 93%, transparent);
+  --atlas-edge: color-mix(in srgb, var(--faint) 45%, transparent);
+  --atlas-column: min(300px, 23vw);
 }
 
 .atlas-map {
@@ -1981,16 +1986,25 @@ input:focus, select:focus {
 .atlas-cartouche, .atlas-legend {
   position: absolute;
   margin: 0;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--background) 78%, transparent);
-  pointer-events: none;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--faint-text);
 }
-.atlas-cartouche { top: 16px; left: 18px; }
-.atlas-cartouche strong { display: block; font-size: 17px; color: var(--waiting); margin-bottom: 2px; }
-.atlas-legend { right: 18px; bottom: 16px; display: grid; gap: 3px; }
+/* The title and the count head the column of the list, with nothing behind them but the sky. */
+.atlas-cartouche { top: 20px; left: 24px; width: var(--atlas-column); pointer-events: none; text-shadow: 0 0 8px #000; }
+.atlas-cartouche strong { display: block; font-size: 16px; font-weight: 600; color: var(--waiting); margin-bottom: 4px; }
+.atlas-legend {
+  right: 24px;
+  bottom: 20px;
+  padding: 6px 12px;
+  border: 1px solid var(--atlas-edge);
+  border-radius: var(--radius-pane);
+  background: var(--atlas-glass);
+}
+.atlas-legend summary { cursor: pointer; color: var(--muted); list-style: none; }
+.atlas-legend summary::-webkit-details-marker { display: none; }
+.atlas-legend summary::before { content: "? "; color: var(--waiting); }
+.atlas-legend[open] summary { margin-bottom: 6px; }
+.atlas-legend span { display: block; line-height: 1.7; }
 .atlas-legend span::before { content: "● "; }
 .atlas-legend .sun::before { color: #ffd166; }
 .atlas-legend .broken::before { content: "○ "; color: rgb(255,74,61); }
@@ -2002,9 +2016,10 @@ input:focus, select:focus {
 
 .atlas-caption {
   position: absolute;
-  left: 18px;
-  max-width: calc(100% - 600px);
-  bottom: 18px;
+  left: calc(24px + var(--atlas-column) + 24px);
+  max-width: calc(100% - var(--atlas-column) - 300px);
+  bottom: 24px;
+  text-shadow: 0 0 8px #000;
   margin: 0;
   text-align: left;
   font-size: 12px;
@@ -2014,19 +2029,23 @@ input:focus, select:focus {
 
 .atlas-note {
   position: absolute;
-  top: 6vh;
-  right: 4vw;
-  width: min(620px, 46vw);
-  max-height: 80vh;
+  top: 20px;
+  right: 24px;
+  width: min(520px, 36vw);
+  max-height: calc(100vh - 100px);
   overflow: auto;
-  padding: 16px 18px;
-  background: var(--raised);
-  border: var(--stroke) solid var(--line-strong);
+  padding: 16px 20px;
+  background: var(--atlas-glass-strong);
+  border: 1px solid var(--atlas-edge);
   border-radius: var(--radius-pane);
+  scrollbar-width: thin;
+  scrollbar-color: var(--atlas-edge) transparent;
 }
 .atlas-note[hidden] { display: none; }
-.atlas-note h2 { margin: 0 0 4px; font-size: 14px; color: var(--waiting); }
-.atlas-note header p { margin: 0 0 12px; font-size: 11px; }
+.atlas-note header { padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--atlas-edge); }
+.atlas-note h2 { margin: 0 0 6px; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--text-strong); }
+.atlas-note header p { margin: 0 0 10px; font-size: 11px; }
+.atlas-note header p.muted { color: var(--faint-text); }
 .atlas-note .atlas-repair { margin: 0 0 12px; font-size: 11px; cursor: pointer; }
 .atlas-uses { margin: 0 0 12px; padding: 0; list-style: none; font-size: 11px; color: var(--muted); }
 .atlas-uses li::before { content: "● "; color: #7dffa8; }
@@ -2036,59 +2055,229 @@ input:focus, select:focus {
   word-break: break-word;
   font: inherit;
   font-size: 12px;
-  line-height: 1.55;
-  color: var(--text);
+  line-height: 1.6;
+  color: var(--muted);
 }
 
 /* What is wrong in the memory (decision 537): beside the map, under the cartouche. */
 .atlas-problems {
   position: absolute;
-  top: 84px;
-  left: 18px;
-  bottom: 48px;
-  width: min(380px, 30vw);
+  top: 74px;
+  left: 24px;
+  max-height: 56vh;
+  width: var(--atlas-column);
   overflow: auto;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--background) 82%, transparent);
+  padding: 8px 4px 8px 0;
+  border: 1px solid var(--atlas-edge);
+  border-radius: var(--radius-pane);
+  background: var(--atlas-glass);
   font-size: 11px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--atlas-edge) transparent;
 }
 .atlas-problems[hidden] { display: none; }
-.atlas-problems h3 { margin: 4px 0 6px; font-size: 12px; font-weight: normal; }
+.atlas-problems h3 { margin: 4px 0 4px 14px; font-size: 11px; font-weight: normal; letter-spacing: 0.04em; }
 .atlas-problems-broken h3 { color: var(--error); }
 .atlas-problems-doubt h3 { color: var(--waiting); }
-.atlas-problems ol { margin: 0 0 12px; padding: 0; list-style: none; }
+.atlas-problems ol { margin: 0 0 8px; padding: 0; list-style: none; }
+/* A line: where, then what, quiet; the problem the reader shows gets a thin bar of its color. */
 .atlas-problems button {
   display: grid;
   width: 100%;
   gap: 1px;
-  padding: 4px 6px;
-  border: var(--stroke) solid transparent;
-  border-radius: var(--radius);
+  padding: 4px 10px 4px 12px;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0;
   background: none;
   text-align: left;
   font: inherit;
+  line-height: 1.4;
   cursor: pointer;
 }
-.atlas-problems button:hover, .atlas-problems button:focus-visible { border-color: var(--line-strong); background: var(--raised); outline: none; }
-.atlas-problem-where { color: var(--text); overflow-wrap: anywhere; }
-.atlas-problem-what { color: var(--muted); overflow-wrap: anywhere; }
+.atlas-problems button:hover, .atlas-problems button:focus-visible { background: color-mix(in srgb, var(--text) 6%, transparent); outline: none; }
+.atlas-problems-broken button.atlas-problem-current { border-left-color: var(--error); }
+.atlas-problems-doubt button.atlas-problem-current { border-left-color: var(--waiting); }
+.atlas-problems button.atlas-problem-current { background: color-mix(in srgb, var(--waiting) 9%, transparent); }
+.atlas-problem-where, .atlas-problem-what { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.atlas-problem-where { color: var(--text); }
+.atlas-problem-what { color: var(--faint-text); font-size: 10.5px; }
 .atlas-note .atlas-problem { margin: 0 0 4px; font-size: 11px; }
 .atlas-note .atlas-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; font-size: 11px; color: var(--muted); }
 .atlas-note .atlas-actions button { font-size: 11px; cursor: pointer; }
 .atlas-note .atlas-actions button:disabled { cursor: default; opacity: 0.5; }
+/* The focus is put there by the atlas, after a key or a click alike: it is always shown. */
+.atlas-note .atlas-actions button:focus { outline: 2px solid var(--text-strong); outline-offset: 2px; }
 .atlas-note .atlas-problem-broken { color: var(--error); }
 .atlas-note .atlas-problem-doubt { color: var(--waiting); }
+/* The headings of the list open the sorting (decision 574). */
+.atlas-problems h3 button.atlas-problems-sort {
+  display: inline;
+  width: auto;
+  padding: 0;
+  border: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+.atlas-problems h3 button.atlas-problems-sort:hover, .atlas-problems h3 button.atlas-problems-sort:focus-visible { background: none; text-decoration: underline; }
+
+/* Sorting, a note at a time: a card in the middle, the sky dimmed behind it. */
+.atlas-triage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 30px 24px 90px;
+  overflow: auto;
+  background: radial-gradient(ellipse 60% 70% at 50% 52%, rgba(1, 1, 3, 0.35), rgba(1, 1, 3, 0.82));
+  font-size: 13px;
+  line-height: 1.5;
+}
+.atlas-triage[hidden] { display: none; }
+.atlas-triage-top, .atlas-triage-stack { width: min(860px, 100%); }
+.atlas-triage-where { display: flex; align-items: baseline; gap: 14px; margin: 0; color: var(--faint-text); letter-spacing: 0.02em; }
+.atlas-triage-where strong { color: var(--text-strong); }
+.atlas-triage-sky { margin-left: auto; font-size: 11.5px; }
+.atlas-triage-progress { height: 2px; margin: 10px 0 16px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--faint) 30%, transparent); }
+.atlas-triage-progress i { display: block; height: 100%; background: var(--waiting); }
+.atlas-triage-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.atlas-triage-kind {
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--atlas-glass);
+  border: 1px solid var(--atlas-edge);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.atlas-triage-kind span { margin-left: 6px; color: var(--faint-text); }
+.atlas-triage-kind.on { color: var(--background); background: var(--muted); border-color: var(--muted); font-weight: 700; }
+.atlas-triage-kind.on span { color: color-mix(in srgb, var(--background) 70%, transparent); }
+.atlas-triage-kind.broken { border-color: color-mix(in srgb, var(--error) 60%, transparent); }
+.atlas-triage-kind.broken::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--error); vertical-align: 1px; }
+
+/* The next cards show under it: the queue is felt, not listed. */
+.atlas-triage-stack { position: relative; margin: auto 0; padding-bottom: 24px; }
+.atlas-triage-ghost {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  width: 94%;
+  height: 60px;
+  transform: translateX(-50%);
+  background: var(--atlas-glass-strong);
+  border: 1px solid var(--atlas-edge);
+  border-radius: 14px;
+  opacity: 0.55;
+}
+.atlas-triage-ghost.far { bottom: 1px; width: 88%; opacity: 0.28; }
+.atlas-triage-card {
+  position: relative;
+  padding: 26px 30px 24px;
+  background: color-mix(in srgb, var(--background) 95%, transparent);
+  border: 1px solid var(--atlas-edge);
+  border-radius: 14px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+.atlas-triage-eyebrow { display: flex; gap: 10px; margin: 0; color: var(--faint-text); font-size: 11.5px; letter-spacing: 0.03em; }
+.atlas-triage-date { margin-left: auto; }
+.atlas-triage-card h2 { margin: 4px 0 0; font-size: 24px; font-weight: 700; color: var(--text-strong); letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.atlas-triage-description { margin: 2px 0 0; color: var(--faint-text); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.atlas-triage-problems { display: grid; gap: 4px; margin: 14px 0 0; padding: 0; list-style: none; }
+.atlas-triage-problems li { display: flex; align-items: baseline; gap: 10px; font-size: 14px; color: var(--text); }
+.atlas-triage-problems li::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--waiting); transform: translateY(-1px); }
+.atlas-triage-problems li.atlas-triage-problem-broken::before { background: var(--error); }
+
+/* Only the lines in question, cut around what is wrong, which is marked in the line. */
+.atlas-triage-lines {
+  margin-top: 16px;
+  padding: 10px 0;
+  background: var(--terminal);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--faint-text);
+}
+.atlas-triage-lines:not(:has(.atlas-triage-row)) { padding: 10px 16px; }
+.atlas-triage-row { display: grid; grid-template-columns: 52px 1fr; padding: 3px 16px 3px 0; white-space: nowrap; overflow: hidden; }
+.atlas-triage-row.here { background: color-mix(in srgb, var(--waiting) 6%, transparent); }
+.atlas-triage-number { padding-right: 16px; text-align: right; color: var(--faint); }
+.atlas-triage-text { overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.atlas-triage-text.whole { color: var(--waiting); }
+.atlas-triage-cut { color: var(--faint); }
+.atlas-triage-text mark {
+  padding: 0 3px;
+  border-radius: 3px;
+  color: var(--waiting);
+  background: color-mix(in srgb, var(--waiting) 14%, transparent);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+}
+.atlas-triage-gap { padding-left: 52px; font-size: 11px; line-height: 1.2; color: var(--faint); }
+
+.atlas-triage-advice { margin: 18px 0 0; color: var(--muted); font-size: 12.5px; }
+.atlas-triage-advice strong { color: var(--text-strong); }
+.atlas-triage-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.atlas-triage-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--atlas-edge);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.atlas-triage-actions button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.atlas-triage-actions button.main { padding: 9px 16px; color: var(--on-active); background: var(--active); border-color: var(--active); font-weight: 700; }
+.atlas-triage-actions button.skip { margin-left: auto; color: var(--faint-text); border-color: transparent; }
+.atlas-triage-actions button:focus-visible { outline: 2px solid var(--text-strong); outline-offset: 2px; }
+.atlas-triage kbd {
+  min-width: 20px;
+  padding: 1px 5px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--faint-text);
+  border: 1px solid var(--atlas-edge);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+}
+.atlas-triage button.main kbd { color: var(--on-active); border-color: rgba(255, 255, 255, 0.45); }
+
+/* While sorting, what was just done shows under the card, above the veil. */
+#atlas.atlas-sorting .atlas-caption {
+  z-index: 2;
+  left: 50%;
+  max-width: 70%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  background: var(--atlas-glass);
+  border: 1px solid var(--atlas-edge);
+  border-radius: 999px;
+  text-shadow: none;
+}
+#atlas.atlas-sorting .atlas-caption:empty { display: none; }
+
 .atlas-line { display: block; min-height: 1.55em; }
-.atlas-line-wrong { background: color-mix(in srgb, var(--waiting) 20%, transparent); outline: 1px solid var(--waiting); }
+.atlas-line-wrong { margin-left: -12px; padding-left: 10px; border-left: 2px solid var(--waiting); background: color-mix(in srgb, var(--waiting) 10%, transparent); color: var(--text-strong); }
 
 .atlas-search {
   position: absolute;
-  top: 3vh;
+  top: 20px;
   left: 50%;
   transform: translateX(-50%);
   width: min(420px, 60vw);
-  background: var(--raised);
+  background: var(--atlas-glass-strong);
+  border: 1px solid var(--atlas-edge);
 }
 .atlas-search[hidden] { display: none; }
 
