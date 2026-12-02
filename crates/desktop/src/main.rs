@@ -596,6 +596,20 @@ fn groups_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::GroupView>
     accounts::groups().map_err(|error| error.to_string())
 }
 
+/// Changes the groups from the page of the groups (move, also add, remove, create, close, delete).
+#[tauri::command(async)]
+fn groups_change(shared: State<'_, Shared>, change: accounts::Change) -> Result<accounts::GroupsChanged, String> {
+    let _span = shared.trace.span("groups_change");
+    accounts::change_groups(&change).map_err(|error| error.to_string())
+}
+
+/// Undoes a change of the page of the groups, refused when the groups changed since.
+#[tauri::command(async)]
+fn groups_undo(shared: State<'_, Shared>, expected: accounts::Groups, previous: accounts::Groups) -> Result<accounts::GroupsChanged, String> {
+    let _span = shared.trace.span("groups_undo");
+    accounts::restore_groups(&expected, &previous).map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2108,6 +2122,8 @@ fn main() -> ExitCode {
             session_effective,
             projects_overview,
             groups_overview,
+            groups_change,
+            groups_undo,
             memory_zone,
             tabs,
             split_pane,

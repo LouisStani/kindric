@@ -123,17 +123,17 @@ pub(crate) enum Spot {
     NotOurs,
 }
 
-pub(crate) fn spot(link: &Path, built: &Path) -> Spot {
+pub(crate) fn spot(link: &Path, built_file: &Path) -> Spot {
     match fs::symlink_metadata(link) {
-        Ok(_) if is_our_link(link, built) => Spot::Ours,
+        Ok(_) if is_ours(link, built_file) => Spot::Ours,
         Ok(_) => Spot::NotOurs,
         Err(_) => Spot::Free,
     }
 }
 
-/// Where kindric links the servers of a zone for Codex, and the folder of the files it links.
-pub(crate) fn codex_spot(paths: &Paths, folder: &Path) -> Option<(PathBuf, PathBuf)> {
-    Some((folder.join(CODEX_DIR).join(CONFIG_FILE), paths.kindric_data_dir()?.join(BUILT_DIR)))
+/// Where kindric links the servers of `zone` for Codex, and the file it writes them in.
+pub(crate) fn codex_spot(paths: &Paths, folder: &Path, zone: &str) -> Option<(PathBuf, PathBuf)> {
+    Some((folder.join(CODEX_DIR).join(CONFIG_FILE), paths.kindric_data_dir()?.join(BUILT_DIR).join(format!("{zone}.toml"))))
 }
 
 pub(crate) enum Placed {
@@ -146,16 +146,29 @@ pub(crate) enum Placed {
 /// of git; without content, takes back kindric's link and the folder when it is left empty. A file
 /// or link kindric did not lay is never touched.
 pub(crate) fn place_link(folder: &Path, dir_name: &str, file_name: &str, built_file: &Path, content: Option<&str>) -> io::Result<Placed> {
+    place(folder, dir_name, file_name, built_file, content, lay)
+}
+
+/// `place_link`, laying with `lay_file`: a link, or a copy where links of files are refused.
+fn place(
+    folder: &Path,
+    dir_name: &str,
+    file_name: &str,
+    built_file: &Path,
+    content: Option<&str>,
+    lay_file: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Placed> {
     let built = built_file.parent().unwrap_or(built_file);
     let link = folder.join(dir_name).join(file_name);
-    let ours = match fs::symlink_metadata(&link) {
-        Ok(_) if is_our_link(&link, built) => true,
+    // Read before `built_file` is written again: a copy is kindric's while it equals it.
+    let copy = match fs::symlink_metadata(&link) {
+        Ok(_) if is_ours(&link, built_file) => Some(!is_link(&link)),
         Ok(_) => return Ok(Placed::NotOurs(link)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
     let Some(text) = content else {
-        if ours {
+        if copy.is_some() {
             fs::remove_file(&link)?;
             // Only when empty: whatever else is in it stays.
             let _ = fs::remove_dir(folder.join(dir_name));
@@ -164,9 +177,13 @@ pub(crate) fn place_link(folder: &Path, dir_name: &str, file_name: &str, built_f
     };
     files::create_private_dir(built)?;
     files::write_atomic(built_file, text)?;
-    if !ours {
-        fs::create_dir_all(folder.join(dir_name))?;
-        symlink_file(built_file, &link)?;
+    match copy {
+        None => {
+            fs::create_dir_all(folder.join(dir_name))?;
+            lay_file(built_file, &link)?;
+        },
+        Some(true) => files::write_atomic(&link, text)?,
+        Some(false) => {},
     }
     let mut problems = Vec::new();
     if let Err(error) = exclude(folder, &format!("{dir_name}/{file_name}")) {
@@ -175,19 +192,34 @@ pub(crate) fn place_link(folder: &Path, dir_name: &str, file_name: &str, built_f
     Ok(Placed::Laid(problems))
 }
 
-fn is_our_link(link: &Path, built: &Path) -> bool {
-    fs::read_link(link).is_ok_and(|target| target.starts_with(built))
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+/// A link of kindric into the folder of `built_file`, or a copy of it that nobody changed.
+fn is_ours(link: &Path, built_file: &Path) -> bool {
+    if is_link(link) {
+        let built = built_file.parent().unwrap_or(built_file);
+        return fs::read_link(link).is_ok_and(|target| target.starts_with(built));
+    }
+    fs::read(link).is_ok_and(|bytes| fs::read(built_file).is_ok_and(|built| built == bytes))
 }
 
 #[cfg(unix)]
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
+fn lay(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Needs developer mode or administrator rights; the error says so through the warning.
+/// A link needs developer mode or administrator rights; without them, a copy, as `shared.rs` does
+/// for the accounts. kindric refreshes it at each launch while it is unchanged.
 #[cfg(windows)]
-fn symlink_file(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_file(target, link)
+fn lay(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_file(target, link).or_else(|_| copy_file(target, link))
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn copy_file(target: &Path, link: &Path) -> io::Result<()> {
+    fs::copy(target, link).map(|_| ())
 }
 
 /// The root of the git repository holding `dir`, and its `.git` (a folder, or a file in a worktree).
@@ -453,6 +485,29 @@ mod tests {
         zone(&root, "api", "directory: ~/repo/api\naccounts: work");
         assert!(!links(&paths, &root.join("home/repo/api")).0, "cx would read a zone reserved to work");
         assert!(fs::symlink_metadata(link(&root)).is_err(), "the link laid before is taken back");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn where_a_link_is_refused_a_copy_is_laid_refreshed_and_taken_back_while_unchanged() {
+        let root = test_dir::fresh("codex-copy");
+        let (folder, built_file) = (root.join("zone"), root.join("built/zone.toml"));
+        let link = folder.join(".codex/config.toml");
+        let place_copy = |content| place(&folder, ".codex", "config.toml", &built_file, content, copy_file).unwrap();
+        assert!(matches!(place_copy(Some("a = 1\n")), Placed::Laid(_)));
+        assert!(!fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(spot(&link, &built_file), Spot::Ours);
+        place_copy(Some("a = 2\n"));
+        assert_eq!(fs::read_to_string(&link).unwrap(), "a = 2\n", "an unchanged copy is refreshed");
+        assert!(matches!(place_copy(None), Placed::Absent));
+        assert!(!folder.join(".codex").exists(), "an unchanged copy is taken back with its empty folder");
+
+        place_copy(Some("a = 3\n"));
+        fs::write(&link, "a = 3\nmine = true\n").unwrap();
+        assert_eq!(spot(&link, &built_file), Spot::NotOurs);
+        assert!(matches!(place_copy(Some("a = 4\n")), Placed::NotOurs(_)));
+        assert!(matches!(place_copy(None), Placed::NotOurs(_)));
+        assert_eq!(fs::read_to_string(&link).unwrap(), "a = 3\nmine = true\n", "a copy the user changed is never touched");
         fs::remove_dir_all(root).unwrap();
     }
 

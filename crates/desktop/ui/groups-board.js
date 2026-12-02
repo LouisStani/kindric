@@ -97,3 +97,85 @@ export function linkWarning(project) {
   }
   return null;
 }
+
+// "a", "a and b", "a, b and c".
+export function listed(names) {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+// What a new group made of `names` would do to them, said before it is made.
+export function consequence(closed, names) {
+  const who = listed(names);
+  if (closed) return `closed: ${who} would leave every other group, all included, and share only within this one.`;
+  return `open: ${who} would keep the groups they are in, and also get what you add here.`;
+}
+
+// The groups of each account, closed ones marked, as one text per account.
+function membership(groups) {
+  const of = new Map();
+  for (const group of groups.groups) {
+    for (const member of group.members) of.set(member, [...(of.get(member) ?? []), `${group.name}${group.closed ? " (closed)" : ""}`]);
+  }
+  return new Map([...of].map(([account, names]) => [account, names.sort().join(", ")]));
+}
+
+// The accounts whose groups are not the same in `after` as in `before`: their sessions get the
+// change only once started again.
+export function changedAccounts(before, after) {
+  const was = membership(before);
+  const is = membership(after);
+  const accounts = new Set([...was.keys(), ...is.keys()]);
+  return [...accounts].filter((account) => was.get(account) !== is.get(account)).sort();
+}
+
+// Of `accounts`, those with open sessions, and how many, in the order of `accounts`.
+export function waitingSessions(accounts, sessions) {
+  return accounts
+    .map((account) => ({ account, count: sessions.filter((session) => session.account === account).length }))
+    .filter((entry) => entry.count > 0);
+}
+
+// A change of the page (the `Change` of groups.rs) in words.
+export function describe(change) {
+  switch (change.action) {
+    case "move": return `${change.account} moved from ${change.from} to ${change.to}`;
+    case "also-add": return `${change.account} also added to ${change.to}`;
+    case "remove": return `${change.account} taken out of ${change.from}`;
+    case "create": return `group ${change.name} created, ${change.closed ? "closed" : "open"}, with ${listed(change.members) || "no account"}`;
+    case "set-closed": return `group ${change.name} ${change.closed ? "closed" : "opened"}`;
+    case "delete": return `group ${change.name} deleted`;
+    default: return "groups changed";
+  }
+}
+
+// The changes the page can still undo, the last on top: what each change left (`after`) and what
+// was there before it (`before`).
+export class UndoStack {
+  constructor(limit = 50) {
+    this.limit = limit;
+    this.entries = [];
+  }
+
+  push(entry) {
+    this.entries.push(entry);
+    if (this.entries.length > this.limit) this.entries.shift();
+  }
+
+  pop() {
+    return this.entries.pop() ?? null;
+  }
+
+  // Back on top, when undoing it was refused.
+  restore(entry) {
+    this.entries.push(entry);
+  }
+
+  get size() {
+    return this.entries.length;
+  }
+
+  clear() {
+    this.entries = [];
+  }
+}

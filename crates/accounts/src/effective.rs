@@ -100,7 +100,7 @@ pub fn effective(paths: &Paths, account: &str, directory: &Path) -> Effective {
                 if let Ok(lookup) = memory.zone_for(directory, home, Reader { account, closed }) {
                     out.zone = lookup.zone.map(|zone| zone.name);
                 }
-                agent_projects(paths, memory, home, directory, agent, &mut out);
+                agent_projects(paths, memory, home, directory, Reader { account, closed }, agent, &mut out);
             }
         },
     }
@@ -271,14 +271,15 @@ fn push_project(out: &mut Effective, kind: Kind, name: &str, zone: &str) {
     out.push(kind, name, Origin::Project(zone.to_string()), first.map_or(State::Given, State::Shadowed));
 }
 
-/// The projects as links in their folders, read by every Codex and OpenCode account there.
-fn agent_projects(paths: &Paths, memory: &Memory, home: &Path, directory: &Path, agent: Agent, out: &mut Effective) {
+/// The projects as links in their folders, read by every Codex and OpenCode account there. A zone
+/// that does not admit `reader` is left out, as for Claude: its names are not for this account.
+fn agent_projects(paths: &Paths, memory: &Memory, home: &Path, directory: &Path, reader: Reader, agent: Agent, out: &mut Effective) {
     let (holders, warnings) = match memory.holders(directory, home) {
         Ok(found) => found,
         Err(error) => return out.warnings.push(format!("projects not read: {error}")),
     };
     out.warnings.extend(warnings);
-    for holder in &holders {
+    for holder in holders.iter().filter(|holder| reader.admits(&holder.accounts)) {
         let (items, problems) = agent_items(paths, holder, agent);
         out.items.extend(items);
         out.warnings.extend(problems);
@@ -310,10 +311,10 @@ fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<
         } else {
             opencode_project::server_of(config).map(|_| ())
         };
-        let state = match (converted, spot_of(paths, &holder.folder)) {
+        let state = match (converted, spot_of(paths, &holder.folder, &holder.zone)) {
             (Err(reason), _) => State::Blocked(reason),
             (Ok(()), None) => State::Blocked("kindric has no data folder".into()),
-            (Ok(()), Some((link, built))) => match link_state(holder, &readers_of_servers, &link, |link| spot(link, &built) == Spot::Ours) {
+            (Ok(()), Some((link, built_file))) => match link_state(holder, &readers_of_servers, &link, |link| spot(link, &built_file) == Spot::Ours) {
                 State::Given if agent == Agent::Codex => State::NeedsTrust,
                 other => other,
             },
@@ -692,6 +693,8 @@ mod tests {
         let got = effective(&paths, "cx", &directory);
         assert!(matches!(find(&got, Kind::Mcp, "studio", &project("game")), State::Blocked(reason) if reason.contains("work")));
         assert!(matches!(find(&got, Kind::Skill, "luau", &project("game")), State::Blocked(reason) if reason.contains("work")));
+        let theirs = effective(&paths, "work", &directory);
+        assert!(theirs.items.iter().all(|item| !matches!(item.origin, Origin::Project(_))), "a zone not for work shows it nothing: {:?}", theirs.items);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -263,6 +263,10 @@ pub fn ensure_dir(paths: &Paths, name: &str) -> io::Result<PathBuf> {
 /// Creates the group and its folder. Returns the folder.
 pub fn create_group(paths: &Paths, name: &str, closed: bool) -> Result<PathBuf> {
     update(paths, |groups| groups.create(name, closed))?;
+    folder_of_new_group(paths, name)
+}
+
+fn folder_of_new_group(paths: &Paths, name: &str) -> Result<PathBuf> {
     match ensure_dir(paths, name) {
         Ok(dir) => Ok(dir),
         Err(error) => fail(format!("group {name} created, but not its folder {}: {error}", group_dir(paths, name).display())),
@@ -273,18 +277,124 @@ pub fn create_group(paths: &Paths, name: &str, closed: bool) -> Result<PathBuf> 
 /// Returns the folder when it was kept.
 pub fn delete_group(paths: &Paths, name: &str) -> Result<Option<PathBuf>> {
     update(paths, |groups| groups.delete(name))?;
+    Ok(remove_dir_if_ours(paths, name))
+}
+
+/// Takes back the folder of a deleted group when it holds nothing but its manifest. Returns the
+/// folder when something of the user's keeps it: the group is no longer a plugin, its files stay.
+fn remove_dir_if_ours(paths: &Paths, name: &str) -> Option<PathBuf> {
     let dir = group_dir(paths, name);
     let manifest = manifest_of(&dir);
     let _ = fs::remove_file(&manifest);
     let _ = fs::remove_dir(manifest.parent().unwrap_or(&dir));
     match fs::remove_dir(&dir) {
-        Ok(()) => Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => {
-            // Something of the user's is in it: the group is no longer a plugin, its files stay.
-            Ok(Some(dir))
-        },
+        Ok(()) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(dir),
     }
+}
+
+/// A change of the groups made by the page of kindric-desktop, under the rules of
+/// `kindric-accounts group …`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum Change {
+    /// Out of `from`, into `to`.
+    Move { account: String, from: String, to: String },
+    /// Into `to`, staying in its other groups.
+    AlsoAdd { account: String, to: String },
+    Remove { account: String, from: String },
+    /// A new group holding `members`. Closed, it takes them out of their other groups.
+    Create { name: String, closed: bool, members: Vec<String> },
+    SetClosed { name: String, closed: bool },
+    Delete { name: String },
+}
+
+impl Change {
+    /// The groups after the change, or why it is refused. Nothing is written.
+    pub fn apply(&self, groups: &Groups) -> Result<Groups> {
+        match self {
+            Self::Move { account, from, to } => {
+                if !groups.require(from)?.members.contains(account) {
+                    return fail(format!("{account} is not in group {from}"));
+                }
+                if from == to {
+                    return Ok(groups.clone());
+                }
+                // Out first: a member of a closed group may then join an open one.
+                groups.remove(from, account)?.add(to, account)
+            },
+            Self::AlsoAdd { account, to } => groups.add(to, account),
+            Self::Remove { account, from } => groups.remove(from, account),
+            Self::Create { name, closed, members } => {
+                let mut next = groups.create(name, *closed)?;
+                for member in members {
+                    if *closed {
+                        let others: Vec<String> = next.groups_of(member).iter().map(|group| group.name.clone()).collect();
+                        for other in others {
+                            next = next.remove(&other, member)?;
+                        }
+                    }
+                    next = next.add(name, member)?;
+                }
+                Ok(next)
+            },
+            Self::SetClosed { name, closed } => groups.set_closed(name, *closed),
+            Self::Delete { name } => groups.delete(name),
+        }
+    }
+
+    fn accounts(&self) -> Vec<&str> {
+        match self {
+            Self::Move { account, .. } | Self::AlsoAdd { account, .. } | Self::Remove { account, .. } => vec![account.as_str()],
+            Self::Create { members, .. } => members.iter().map(String::as_str).collect(),
+            Self::SetClosed { .. } | Self::Delete { .. } => Vec::new(),
+        }
+    }
+}
+
+/// The groups before and after a change, and what to tell about their folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Changed {
+    pub before: Groups,
+    pub after: Groups,
+    pub notes: Vec<String>,
+}
+
+/// Applies `change` and writes the groups once, then makes the folder of a new group and takes
+/// back that of a deleted one.
+pub fn change(paths: &Paths, change: &Change) -> Result<Changed> {
+    for account in change.accounts() {
+        require_member(paths, account)?;
+    }
+    let (before, after) = update(paths, |groups| change.apply(groups))?;
+    tidy_folders(paths, before, after)
+}
+
+/// Undoes a change: writes `previous` back while the groups are still `expected`, what the change
+/// left. Refused when they changed since, so that nothing done in between is lost.
+pub fn restore(paths: &Paths, expected: &Groups, previous: &Groups) -> Result<Changed> {
+    let (before, after) = update(paths, |current| {
+        if current == expected {
+            Ok(previous.clone())
+        } else {
+            fail("the groups changed since (by kindric-accounts or another window): undo refused, change them again from the page")
+        }
+    })?;
+    tidy_folders(paths, before, after)
+}
+
+fn tidy_folders(paths: &Paths, before: Groups, after: Groups) -> Result<Changed> {
+    let mut notes = Vec::new();
+    for group in after.groups.iter().filter(|group| before.find(&group.name).is_none()) {
+        folder_of_new_group(paths, &group.name)?;
+    }
+    for group in before.groups.iter().filter(|group| after.find(&group.name).is_none()) {
+        if let Some(dir) = remove_dir_if_ours(paths, &group.name) {
+            notes.push(format!("the files of {} stay in {}: delete them yourself if you no longer need them", group.name, dir.display()));
+        }
+    }
+    Ok(Changed { before, after, notes })
 }
 
 /// `--plugin-dir` for the folder of each group of `account`, and for the mods of the group when
@@ -625,6 +735,67 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("skills/x/SKILL.md")).unwrap(), "mine");
         assert!(!manifest_of(&dir).exists(), "no longer a plugin");
         assert!(load(&paths).unwrap().find("full").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn change_of(json: &str) -> Change {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_member_of_a_closed_group_moves_to_an_open_one_but_is_not_also_added() {
+        let groups = Groups { groups: vec![group(ALL, false, &["me"]), group("pro", true, &["pro"])] };
+        let moved = change_of(r#"{"action": "move", "account": "pro", "from": "pro", "to": "all"}"#).apply(&groups).unwrap();
+        assert_eq!(moved.groups, vec![group(ALL, false, &["me", "pro"]), group("pro", true, &[])]);
+        let also = change_of(r#"{"action": "also-add", "account": "pro", "to": "all"}"#).apply(&groups);
+        assert!(also.unwrap_err().to_string().contains("closed group pro"));
+        let absent = change_of(r#"{"action": "move", "account": "me", "from": "pro", "to": "all"}"#).apply(&groups);
+        assert!(absent.unwrap_err().to_string().contains("me is not in group pro"));
+    }
+
+    #[test]
+    fn a_group_made_from_a_selection_keeps_them_in_all_when_open_and_takes_them_out_when_closed() {
+        let groups = Groups { groups: vec![group(ALL, false, &["a", "b", "c"])] };
+        let open = change_of(r#"{"action": "create", "name": "duo", "closed": false, "members": ["a", "b"]}"#).apply(&groups).unwrap();
+        assert_eq!(open.groups, vec![group(ALL, false, &["a", "b", "c"]), group("duo", false, &["a", "b"])]);
+        let closed = change_of(r#"{"action": "create", "name": "duo", "closed": true, "members": ["a", "b"]}"#).apply(&groups).unwrap();
+        assert_eq!(closed.groups, vec![group(ALL, false, &["c"]), group("duo", true, &["a", "b"])]);
+        let taken = change_of(r#"{"action": "create", "name": "all", "closed": false, "members": []}"#).apply(&groups);
+        assert!(taken.is_err());
+    }
+
+    #[test]
+    fn a_change_writes_once_makes_the_folder_and_undo_restores_unless_the_groups_changed_since() {
+        let (root, paths) = setup("groups-change", &["a", "b"], &[]);
+        let made = change(&paths, &change_of(r#"{"action": "create", "name": "duo", "closed": true, "members": ["a"]}"#)).unwrap();
+        assert!(manifest_of(&group_dir(&paths, "duo")).exists());
+        assert_eq!(load(&paths).unwrap(), made.after);
+        let unknown = change(&paths, &change_of(r#"{"action": "also-add", "account": "ghost", "to": "all"}"#));
+        assert!(unknown.is_err(), "an account that does not exist is refused");
+
+        let undone = restore(&paths, &made.after, &made.before).unwrap();
+        assert_eq!(load(&paths).unwrap(), made.before);
+        assert_eq!(undone.after, made.before);
+        assert!(!group_dir(&paths, "duo").exists(), "the folder of the undone group goes with it");
+
+        let moved = change(&paths, &change_of(r#"{"action": "move", "account": "a", "from": "all", "to": "all"}"#)).unwrap();
+        update(&paths, |groups| groups.remove(ALL, "b")).unwrap();
+        let refused = restore(&paths, &moved.after, &moved.before);
+        assert!(refused.unwrap_err().to_string().contains("changed since"));
+        assert!(!load(&paths).unwrap().groups[0].members.contains(&"b".to_string()), "what was done in between stays");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_deletion_brings_the_folder_back_and_a_kept_folder_is_told() {
+        let (root, paths) = setup("groups-undo-delete", &[], &[]);
+        let dir = create_group(&paths, "full", false).unwrap();
+        fs::create_dir_all(dir.join("skills/x")).unwrap();
+        let deleted = change(&paths, &change_of(r#"{"action": "delete", "name": "full"}"#)).unwrap();
+        assert_eq!(deleted.notes.len(), 1);
+        assert!(deleted.notes[0].contains("stay in"), "{:?}", deleted.notes);
+        restore(&paths, &deleted.after, &deleted.before).unwrap();
+        assert!(manifest_of(&dir).exists(), "a plugin again");
         fs::remove_dir_all(root).unwrap();
     }
 

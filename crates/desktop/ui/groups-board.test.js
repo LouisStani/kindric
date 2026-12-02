@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { agentLetter, differences, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, stateText, summary } from "./groups-board.js";
+import { UndoStack, agentLetter, changedAccounts, consequence, describe, differences, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, stateText, summary, waitingSessions } from "./groups-board.js";
 
 // The shape `effective` sends, as kindric-accounts' test of it fixes it.
 const item = (kind, name, origin, state = "given") => ({ kind, name, origin, state });
@@ -96,4 +96,46 @@ test("a project tells the project it is in, whom it is for, and why it is not li
   assert.deepEqual(projectBadges({ ...project, parent: "Roblox", accounts: [] }), [{ kind: "parent", text: "+ Roblox" }]);
   assert.equal(linkWarning(project), "Not linked for Codex and OpenCode: the zone is not for louiscod, which would read it.");
   assert.equal(linkWarning({ ...project, items: [] }), null);
+});
+
+const groupsOf = (...groups) => ({ groups: groups.map(([name, closed, members]) => ({ name, closed, members })) });
+
+test("a new group says what it does to the accounts picked, open or closed", () => {
+  assert.equal(consequence(false, ["lystriq", "louiscod"]), "open: lystriq and louiscod would keep the groups they are in, and also get what you add here.");
+  assert.equal(consequence(true, ["a", "b", "c"]), "closed: a, b and c would leave every other group, all included, and share only within this one.");
+  assert.equal(consequence(true, ["pro"]), "closed: pro would leave every other group, all included, and share only within this one.");
+});
+
+test("the accounts changed are those whose groups differ, closing a group counting for its members", () => {
+  const before = groupsOf(["all", false, ["me", "pro", "joe"]], ["work", false, ["pro"]]);
+  assert.deepEqual(changedAccounts(before, groupsOf(["all", false, ["me", "joe"]], ["work", false, ["pro"]])), ["pro"]);
+  assert.deepEqual(changedAccounts(before, groupsOf(["all", false, ["me", "pro", "joe"]], ["work", true, ["pro"]])), ["pro"]);
+  assert.deepEqual(changedAccounts(before, groupsOf(["all", false, ["me", "pro", "joe"]], ["work", false, ["pro"]], ["new", false, []])), []);
+  assert.deepEqual(changedAccounts(before, groupsOf(["all", false, ["me", "pro", "joe"]], ["work", false, ["pro"]], ["duo", true, ["joe", "me"]])), ["joe", "me"]);
+});
+
+test("only the accounts changed that have open sessions are named, with how many", () => {
+  const sessions = [{ account: "louis" }, { account: "louis" }, { account: "pro" }];
+  assert.deepEqual(waitingSessions(["joe", "louis", "pro"], sessions), [{ account: "louis", count: 2 }, { account: "pro", count: 1 }]);
+  assert.deepEqual(waitingSessions(["joe"], sessions), []);
+});
+
+test("each change reads as a sentence", () => {
+  assert.equal(describe({ action: "move", account: "pro", from: "pro", to: "all" }), "pro moved from pro to all");
+  assert.equal(describe({ action: "also-add", account: "joe", to: "all" }), "joe also added to all");
+  assert.equal(describe({ action: "create", name: "perso", closed: false, members: ["lystriq", "louiscod"] }), "group perso created, open, with lystriq and louiscod");
+  assert.equal(describe({ action: "set-closed", name: "work", closed: true }), "group work closed");
+});
+
+test("undo takes the last change first, gives a refused one back, and forgets beyond its limit", () => {
+  const stack = new UndoStack(2);
+  stack.push("a");
+  stack.push("b");
+  stack.push("c");
+  assert.equal(stack.size, 2);
+  assert.equal(stack.pop(), "c");
+  stack.restore("c");
+  assert.equal(stack.pop(), "c");
+  assert.equal(stack.pop(), "b");
+  assert.equal(stack.pop(), null);
 });
