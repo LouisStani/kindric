@@ -212,10 +212,15 @@
     <div class="usage-head">
       <h1>groups and projects</h1>
       <div class="groups-views" role="tablist" aria-label="view">
-        <button type="button" role="tab" class="groups-view" data-view="session" aria-selected="true">a session</button>
+        <button type="button" role="tab" class="groups-view" data-view="groups" aria-selected="true">groups</button>
         <button type="button" role="tab" class="groups-view" data-view="projects" aria-selected="false">projects</button>
+        <button type="button" role="tab" class="groups-view" data-view="session" aria-selected="false">a session</button>
       </div>
     </div>
+    <section class="groups-groups" aria-label="groups" hidden>
+      <p class="groups-projects-intro muted">A group shares what it holds with every account in it. An open group adds up with the other groups of its accounts; a closed one keeps its accounts apart.</p>
+      <div class="groups-columns groups-group-columns"></div>
+    </section>
     <section class="groups-projects" aria-label="projects" hidden>
       <p class="groups-projects-intro muted">A project is a zone of your memory. What it gives goes to every session started in its folder or below, whatever the account; a project inside another gets both.</p>
       <div class="groups-columns"></div>

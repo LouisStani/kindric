@@ -1501,6 +1501,38 @@ input:focus, select:focus {
   color: var(--muted);
 }
 
+.groups-badge-open {
+  color: var(--done);
+}
+
+.groups-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.groups-member {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 4px;
+  background: var(--raised);
+  border: var(--stroke) solid var(--line);
+  border-radius: var(--radius);
+}
+
+.groups-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.groups-groups[hidden] {
+  display: none;
+}
+
 .groups-badge-reserved {
   color: var(--waiting);
 }

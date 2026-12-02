@@ -8,9 +8,12 @@ import { KINDS, agentLetter, differences, linkWarning, originText, otherAgents, 
 
 const { invoke } = window.__TAURI__.core;
 
+const VIEWS = ["groups", "projects", "session"];
+
 const HINTS = {
-  session: "enter show · tab complete the folder · f5 projects · esc close",
+  groups: "f5 projects · esc close",
   projects: "f5 a session · esc close",
+  session: "enter show · tab complete the folder · f5 groups · esc close",
 };
 
 function element(tag, className, text) {
@@ -44,15 +47,17 @@ export class GroupsPage {
     this.tabs = [...dialog.querySelectorAll(".groups-view")];
     this.sessionView = dialog.querySelector(".groups-session");
     this.projectsView = dialog.querySelector(".groups-projects");
+    this.groupsView = dialog.querySelector(".groups-groups");
+    this.groupColumns = dialog.querySelector(".groups-group-columns");
     this.columns = dialog.querySelector(".groups-columns");
     this.legend = dialog.querySelector(".groups-legend");
-    this.viewName = "session";
+    this.viewName = "groups";
     for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
-    // F5 opens the page; pressed in it, it shows the other view.
+    // F5 opens the page; pressed in it, it shows the next view.
     dialog.addEventListener("keydown", (event) => {
       if (event.key !== "F5") return;
       event.preventDefault();
-      this.switchTo(this.viewName === "session" ? "projects" : "session");
+      this.switchTo(VIEWS[(VIEWS.indexOf(this.viewName) + 1) % VIEWS.length]);
     });
     this.accounts = [];
     this.account = null;
@@ -64,15 +69,78 @@ export class GroupsPage {
     this.sessions.addEventListener("change", () => this.fromSession());
   }
 
-  // Shows the view `name`, "session" or "projects".
+  // Shows the view `name`: "groups", "projects" or "session".
   switchTo(name) {
     this.viewName = name;
     for (const tab of this.tabs) tab.setAttribute("aria-selected", String(tab.dataset.view === name));
     this.sessionView.hidden = name !== "session";
     this.projectsView.hidden = name !== "projects";
+    this.groupsView.hidden = name !== "groups";
     this.hint.textContent = HINTS[name];
     if (name === "projects") this.showProjects();
+    else if (name === "groups") this.showGroups();
     else this.directory.focus();
+  }
+
+  async showGroups() {
+    const request = ++this.request;
+    this.groupColumns.replaceChildren(element("p", "muted", "reading the groups…"));
+    let groups;
+    try {
+      groups = await invoke("groups_overview");
+    } catch (error) {
+      if (request === this.request) this.groupColumns.replaceChildren(element("p", "error", `${error}`));
+      return;
+    }
+    if (request !== this.request) return;
+    this.groupColumns.replaceChildren(...groups.map((group) => this.groupColumn(group)));
+  }
+
+  groupColumn(group) {
+    const column = element("section", "groups-project");
+    column.setAttribute("aria-label", `group ${group.name}`);
+    const head = element("div", "groups-project-head");
+    const title = element("div", "groups-project-title");
+    title.append(element("h2", "", group.name), element("span", group.closed ? "groups-badge groups-badge-reserved" : "groups-badge groups-badge-open", group.closed ? "closed" : "open"));
+    const members = element("div", "groups-members");
+    for (const member of group.members) {
+      const chip = element("span", "groups-member");
+      chip.append(letterOf(member.agent), document.createTextNode(member.name));
+      members.append(chip);
+    }
+    if (group.members.length === 0) members.append(element("span", "muted", "no account"));
+    head.append(title, members);
+    column.append(head);
+    if (group.items.length === 0) column.append(element("p", "muted groups-project-note", "Shares nothing yet but its accounts' MCP servers."));
+    this.appendKinds(column, group.items);
+    for (const text of group.warnings) column.append(element("p", "groups-project-warning", text));
+    return column;
+  }
+
+  // The skills, servers and mods of `items`, each with the letters of the agents that get it.
+  appendKinds(column, items) {
+    for (const kind of KINDS) {
+      const found = items.filter((item) => item.kind === kind);
+      if (found.length === 0) continue;
+      const block = element("div", "groups-project-kind");
+      const heading = element("h3", "", kind === "mcp" ? "mcp" : `${kind}s`);
+      heading.append(element("span", "muted", String(found.length)));
+      block.append(heading);
+      for (const item of found) {
+        const line = element("div", "groups-project-item");
+        line.append(element("span", "groups-project-name", item.name));
+        if (item.covers) line.append(element("span", "muted groups-covers", `covers ${item.covers}'s`));
+        const letters = element("span", "groups-reach");
+        for (const entry of reachLetters(item.reach)) {
+          const letter = element("span", `groups-reach-${entry.tone}`, entry.letter);
+          letter.title = `${entry.agent}: ${entry.text}`;
+          letters.append(letter);
+        }
+        line.append(letters);
+        block.append(line);
+      }
+      column.append(block);
+    }
   }
 
   async showProjects() {
@@ -111,28 +179,7 @@ export class GroupsPage {
     if (empty) {
       column.append(element("p", "muted groups-project-note", "Gives nothing yet: its sessions get their groups and the memory of the zone."));
     }
-    for (const kind of KINDS) {
-      const items = project.items.filter((item) => item.kind === kind);
-      if (items.length === 0) continue;
-      const block = element("div", "groups-project-kind");
-      const heading = element("h3", "", kind === "mcp" ? "mcp" : `${kind}s`);
-      heading.append(element("span", "muted", String(items.length)));
-      block.append(heading);
-      for (const item of items) {
-        const line = element("div", "groups-project-item");
-        line.append(element("span", "groups-project-name", item.name));
-        if (item.covers) line.append(element("span", "muted groups-covers", `covers ${item.covers}'s`));
-        const letters = element("span", "groups-reach");
-        for (const entry of reachLetters(item.reach)) {
-          const letter = element("span", `groups-reach-${entry.tone}`, entry.letter);
-          letter.title = `${entry.agent}: ${entry.text}`;
-          letters.append(letter);
-        }
-        line.append(letters);
-        block.append(line);
-      }
-      column.append(block);
-    }
+    this.appendKinds(column, project.items);
     const warning = linkWarning(project);
     if (warning) column.append(element("p", "groups-project-warning", warning));
     for (const text of project.warnings) column.append(element("p", "groups-project-warning", text));

@@ -646,7 +646,14 @@ pub fn is_opencode(paths: &Paths, name: &str) -> bool {
     agent::read(&paths.account_dir(name)).is_ok_and(|agent| agent == Agent::OpenCode)
 }
 
-pub use kindric_accounts::effective::{Effective, ProjectView};
+pub use kindric_accounts::effective::{Effective, GroupView, ProjectView};
+
+/// Every group with its members and what it gives each of their agents: the view « groups » of
+/// the page of the groups.
+pub fn groups() -> io::Result<Vec<GroupView>> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::effective::groups(&paths)
+}
 
 /// Every project of the memory, with what it gives each agent: the view « projects » of the page
 /// of the groups.

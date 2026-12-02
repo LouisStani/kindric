@@ -335,6 +335,78 @@ pub struct ProjectView {
     pub warnings: Vec<String>,
 }
 
+/// A member of a group and the program it runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Member {
+    pub name: String,
+    pub agent: Agent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GroupItem {
+    pub kind: Kind,
+    pub name: String,
+    pub reach: Reach,
+}
+
+/// A group for the page: open or closed, its members, and what it gives each agent among them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GroupView {
+    pub name: String,
+    pub closed: bool,
+    pub members: Vec<Member>,
+    pub items: Vec<GroupItem>,
+    pub warnings: Vec<String>,
+}
+
+/// Every group, in its order, with what it gives the agents its members run. Claude Code gets the
+/// group folder as a plugin; Codex and OpenCode get its skills and the servers they can run, never
+/// its mods. The implicit `default` gets nothing from its groups yet, as its launch.
+pub fn groups(paths: &Paths) -> io::Result<Vec<GroupView>> {
+    let loaded = groups::load(paths).map_err(|error| io::Error::other(error.to_string()))?;
+    let registered = registry::list_accounts(paths).unwrap_or_default();
+    let mut views = Vec::new();
+    for group in &loaded.groups {
+        let members: Vec<Member> = group
+            .members
+            .iter()
+            .map(|name| {
+                let agent = if registered.contains(name) { agent::read(&paths.account_dir(name)).unwrap_or_default() } else { Agent::ClaudeCode };
+                Member { name: name.clone(), agent }
+            })
+            .collect();
+        let runs = |agent: Agent| members.iter().any(|member| member.agent == agent);
+        let dir = groups::group_dir(paths, &group.name);
+        let reach = |claude: State, others: State| Reach {
+            claude: runs(Agent::ClaudeCode).then_some(claude),
+            codex: runs(Agent::Codex).then(|| others.clone()),
+            opencode: runs(Agent::OpenCode).then(|| others.clone()),
+        };
+        let mut items = Vec::new();
+        let mut warnings = Vec::new();
+        for skill in folder_names(&dir.join("skills")) {
+            items.push(GroupItem { kind: Kind::Skill, name: skill, reach: reach(State::Given, State::Given) });
+        }
+        match servers_in(&dir) {
+            Ok(servers) => {
+                for (name, config) in &servers {
+                    let others = match groups::server(&group.name, name, config, &dir.to_string_lossy()) {
+                        Ok(_) => State::Given,
+                        Err(reason) => State::Blocked(reason),
+                    };
+                    items.push(GroupItem { kind: Kind::Mcp, name: name.clone(), reach: reach(State::Given, others) });
+                }
+            },
+            Err(error) => warnings.push(format!("MCP servers left out: {error}")),
+        }
+        for name in folder_names(&dir.join(groups::MODS)) {
+            items.push(GroupItem { kind: Kind::Mod, name, reach: reach(State::Given, State::Blocked("a group gives no mod to this agent".into())) });
+        }
+        views.push(GroupView { name: group.name.clone(), closed: group.closed, members, items, warnings });
+    }
+    Ok(views)
+}
+
 fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
@@ -632,6 +704,28 @@ mod tests {
         assert_eq!(reach("studio").codex, Some(State::NeedsTrust));
         assert!(matches!(&reach("theme").codex, Some(State::Blocked(_))));
         assert_eq!(reach("theme").claude, Some(State::Given));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn each_group_tells_its_members_and_what_each_of_their_agents_gets() {
+        let (root, paths) = setup("groups-view", &[("me", Agent::ClaudeCode), ("cx", Agent::Codex)]);
+        let all = groups::group_dir(&paths, groups::ALL);
+        folder(&all.join("skills/review"));
+        write(&all.join(MCP_FILE), r#"{"docs": {"type": "http", "url": "u"}, "old": {"type": "sse", "url": "u"}}"#);
+        fs::create_dir_all(all.join("plugins/theme")).unwrap();
+
+        let views = groups(&paths).unwrap();
+
+        let all_view = views.iter().find(|view| view.name == groups::ALL).unwrap();
+        assert!(!all_view.closed);
+        assert!(all_view.members.contains(&Member { name: "cx".into(), agent: Agent::Codex }));
+        let reach = |name: &str| &all_view.items.iter().find(|item| item.name == name).unwrap().reach;
+        assert_eq!(reach("review"), &Reach { claude: Some(State::Given), codex: Some(State::Given), opencode: None });
+        assert_eq!(reach("docs").codex, Some(State::Given));
+        assert!(matches!(&reach("old").codex, Some(State::Blocked(reason)) if reason.contains("SSE")));
+        assert_eq!(reach("old").claude, Some(State::Given));
+        assert!(matches!(&reach("theme").codex, Some(State::Blocked(_))));
         fs::remove_dir_all(root).unwrap();
     }
 
