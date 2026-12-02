@@ -221,9 +221,9 @@ mod tests {
         skill(&paths, "game", "shared");
         write(&project_dir(&paths, "roblox").join(".mcp.json"), r#"{"mcpServers": {"studio": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/studio", "args": ["--root", "${CLAUDE_PLUGIN_ROOT}"]}, "docs": {"type": "http", "url": "https://a"}}}"#);
         write(&project_dir(&paths, "game").join(".mcp.json"), r#"{"docs": {"type": "http", "url": "https://b"}}"#);
-        fs::create_dir_all(project_dir(&paths, "roblox").join("plugins/theme")).unwrap();
-        fs::create_dir_all(project_dir(&paths, "game").join("plugins/theme")).unwrap();
-        fs::create_dir_all(project_dir(&paths, "game").join("plugins/tools")).unwrap();
+        fs::create_dir_all(project_dir(&paths, "roblox").join("plugins").join("theme")).unwrap();
+        fs::create_dir_all(project_dir(&paths, "game").join("plugins").join("theme")).unwrap();
+        fs::create_dir_all(project_dir(&paths, "game").join("plugins").join("tools")).unwrap();
 
         let (args, warnings) = plugin_args(&paths, "me", &root.join("home/Roblox/game/src"));
 
@@ -232,9 +232,9 @@ mod tests {
             "--plugin-dir".into(),
             plugin.clone().into_os_string(),
             "--plugin-dir".into(),
-            project_dir(&paths, "game").join("plugins/theme").into_os_string(),
+            project_dir(&paths, "game").join("plugins").join("theme").into_os_string(),
             "--plugin-dir".into(),
-            project_dir(&paths, "game").join("plugins/tools").into_os_string(),
+            project_dir(&paths, "game").join("plugins").join("tools").into_os_string(),
         ];
         assert_eq!(args, expected);
         assert_eq!(warnings.len(), 3, "{warnings:?}");
