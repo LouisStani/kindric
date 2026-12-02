@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::Paths;
+use crate::agent::{self, Agent, AgentSet};
 use crate::files::{create_private_dir, write_atomic};
 use crate::generate::{self, Outcome};
 use crate::memory::{self, Memory, Reader};
@@ -80,12 +81,57 @@ pub fn for_session(paths: &Paths, account: &str, directory: &Path) -> Injection 
     };
     let (bytes, unreadable) = memory::warning_bytes(paths);
     let threshold = Threshold { bytes, file: paths.memory_warning_file() };
+    let (agents, agents_warning) = agents_for(paths, Agent::ClaudeCode);
     let mut injection = match Memory::default_root_for(paths) {
-        Ok(root) => injection_for(&Memory::at(root), &data_dir, home, directory, Reader { account, closed: isolated }, &threshold),
+        Ok(root) => injection_for(&Memory::at(root), &data_dir, home, directory, Reader { account, closed: isolated }, &threshold, agents),
         Err(error) => not_loaded(error),
     };
     injection.warnings.extend(unreadable);
+    injection.warnings.extend(agents_warning);
     injection
+}
+
+/// The agents that have an account, `launching` always among them. When the accounts cannot be
+/// read, `launching` alone, with a warning.
+fn agents_for(paths: &Paths, launching: Agent) -> (AgentSet, Option<String>) {
+    match agent::with_accounts(paths) {
+        Ok(agents) => (agents.with(launching), None),
+        Err(error) => (AgentSet::default().with(launching), Some(format!("instructions written for {} only: {error}", launching.name()))),
+    }
+}
+
+/// What a session of Codex or OpenCode (`launching`) receives from the memory: the instructions of
+/// its zone, written in the folder of the zone, as for Claude Code and with the same rule for a
+/// closed group. Nothing else: no startup file, no skills. Returns the warnings.
+pub fn write_for_agent(paths: &Paths, account: &str, launching: Agent, directory: &Path) -> Vec<String> {
+    let isolated = registry::is_isolated(paths, account).unwrap_or(true);
+    let Some(home) = paths.home() else {
+        return not_loaded("the shared configuration has no parent").warnings;
+    };
+    let (agents, agents_warning) = agents_for(paths, launching);
+    let mut warnings = match Memory::default_root_for(paths) {
+        Ok(root) => instructions_for(&Memory::at(root), home, directory, Reader { account, closed: isolated }, agents),
+        Err(error) => not_loaded(error).warnings,
+    };
+    warnings.extend(agents_warning);
+    warnings
+}
+
+/// The instructions of the zone of `directory` for `reader`, written for `agents`; the warnings.
+/// A closed group hears nothing of the zones it cannot read.
+fn instructions_for(memory: &Memory, home: &Path, directory: &Path, reader: Reader, agents: AgentSet) -> Vec<String> {
+    if !memory.exists() {
+        return Vec::new();
+    }
+    let lookup = match memory.zone_for(directory, home, reader) {
+        Ok(lookup) => lookup,
+        Err(error) => return not_loaded(error).warnings,
+    };
+    let Some(zone) = &lookup.zone else {
+        return if reader.closed { Vec::new() } else { lookup.warnings };
+    };
+    let written = write_instructions(memory, &zone.name, &zone.folder, agents);
+    if reader.closed { written } else { lookup.warnings.into_iter().chain(written).collect() }
 }
 
 /// An isolated account receives only a zone that names it (`accounts:`), with `global/` but
@@ -94,7 +140,15 @@ pub fn for_session(paths: &Paths, account: &str, directory: &Path) -> Injection 
 /// A directory outside every zone receives `global/`, `setup/` and `OUTSIDE_LINE`; one whose zone is
 /// reserved to other accounts, the same without the line. Nothing here can stop the session from
 /// starting.
-fn injection_for(memory: &Memory, data_dir: &Path, home: &Path, directory: &Path, reader: Reader, threshold: &Threshold) -> Injection {
+fn injection_for(
+    memory: &Memory,
+    data_dir: &Path,
+    home: &Path,
+    directory: &Path,
+    reader: Reader,
+    threshold: &Threshold,
+    agents: AgentSet,
+) -> Injection {
     if !memory.exists() {
         return Injection::default();
     }
@@ -106,12 +160,12 @@ fn injection_for(memory: &Memory, data_dir: &Path, home: &Path, directory: &Path
     if reader.closed {
         // The other zones are not its business, those that cannot be read neither.
         return match &lookup.zone {
-            Some(zone) => prepare_closed(memory, data_dir, &zone.name, &zone.folder, threshold).unwrap_or_else(not_loaded),
+            Some(zone) => prepare_closed(memory, data_dir, &zone.name, &zone.folder, threshold, agents).unwrap_or_else(not_loaded),
             None => Injection::default(),
         };
     }
     let prepared = match &lookup.zone {
-        Some(zone) => prepare(memory, data_dir, &zone.name, &zone.folder, threshold),
+        Some(zone) => prepare(memory, data_dir, &zone.name, &zone.folder, threshold, agents),
         None => prepare_outside(memory, data_dir, threshold, !lookup.reserved),
     };
     let mut injection = prepared.unwrap_or_else(not_loaded);
@@ -131,10 +185,18 @@ impl Injection {
     }
 }
 
-/// Prepares a session of `project`, which must have a zone, with its instructions in `directory`.
-pub fn prepare(memory: &Memory, data_dir: &Path, project: &str, directory: &Path, threshold: &Threshold) -> io::Result<Injection> {
+/// Prepares a session of `project`, which must have a zone, with its instructions for `agents` in
+/// `directory`.
+pub fn prepare(
+    memory: &Memory,
+    data_dir: &Path,
+    project: &str,
+    directory: &Path,
+    threshold: &Threshold,
+    agents: AgentSet,
+) -> io::Result<Injection> {
     let startup = write_startup_file(memory, data_dir, project)?;
-    let mut injection = prepare_with(memory, data_dir, project, directory, startup)?;
+    let mut injection = prepare_with(memory, data_dir, project, directory, startup, agents)?;
     let size = memory.startup_size(project, threshold.bytes)?;
     if size.over_warning {
         injection.warnings.push(size_warning(size.bytes, threshold));
@@ -145,13 +207,20 @@ pub fn prepare(memory: &Memory, data_dir: &Path, project: &str, directory: &Path
 /// A session of a closed group in a zone that names it: like `prepare`, with a startup file of
 /// its own holding `global/` and the index of the zone, nothing of `setup/`. Its `global/` is
 /// here and not from `isolation`: Claude Code reads only the last startup file it is given.
-fn prepare_closed(memory: &Memory, data_dir: &Path, project: &str, directory: &Path, threshold: &Threshold) -> io::Result<Injection> {
+fn prepare_closed(
+    memory: &Memory,
+    data_dir: &Path,
+    project: &str,
+    directory: &Path,
+    threshold: &Threshold,
+    agents: AgentSet,
+) -> io::Result<Injection> {
     let text = paragraphs(&[&memory.global_text()?, &memory.index_text(project)?, ARTIFACTS_LINE]);
     let dir = data_dir.join(STARTUP_DIR).join(CLOSED_DIR);
     create_private_dir(&dir)?;
     let file = dir.join(format!("{project}.md"));
     write_atomic(&file, &text)?;
-    let mut injection = prepare_with(memory, data_dir, project, directory, Some(file))?;
+    let mut injection = prepare_with(memory, data_dir, project, directory, Some(file), agents)?;
     let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
     if bytes > threshold.bytes {
         injection.warnings.push(size_warning(bytes, threshold));
@@ -159,10 +228,17 @@ fn prepare_closed(memory: &Memory, data_dir: &Path, project: &str, directory: &P
     Ok(injection)
 }
 
-/// The instructions written in `directory`, the startup file and the skills of `project`.
-fn prepare_with(memory: &Memory, data_dir: &Path, project: &str, directory: &Path, startup: Option<PathBuf>) -> io::Result<Injection> {
+/// The instructions written in `directory` for `agents`, the startup file and the skills of `project`.
+fn prepare_with(
+    memory: &Memory,
+    data_dir: &Path,
+    project: &str,
+    directory: &Path,
+    startup: Option<PathBuf>,
+    agents: AgentSet,
+) -> io::Result<Injection> {
     let mut injection = Injection::default();
-    injection.warnings.extend(write_instructions(memory, project, directory));
+    injection.warnings.extend(write_instructions(memory, project, directory, agents));
     if let Some(file) = startup {
         injection.args.push("--append-system-prompt-file".into());
         injection.args.push(file.into_os_string());
@@ -202,8 +278,8 @@ fn size_warning(bytes: u64, threshold: &Threshold) -> String {
     )
 }
 
-fn write_instructions(memory: &Memory, project: &str, directory: &Path) -> Vec<String> {
-    match generate::write_instructions(memory, project, directory) {
+fn write_instructions(memory: &Memory, project: &str, directory: &Path, agents: AgentSet) -> Vec<String> {
+    match generate::write_instructions(memory, project, directory, agents) {
         Ok(outcomes) => outcomes.into_iter().filter_map(|(file, outcome)| outcome_warning(file, outcome)).collect(),
         Err(error) => vec![format!("CLAUDE.md and AGENTS.md not generated: {error}")],
     }
@@ -304,7 +380,7 @@ mod tests {
 
     fn for_directory(root: &Path, memory: &Memory, data_dir: &Path, directory: &Path, isolated: bool) -> Injection {
         let reader = Reader { account: if isolated { "work" } else { "me" }, closed: isolated };
-        injection_for(memory, data_dir, &root.join("home"), directory, reader, &threshold(memory::WARNING_BYTES))
+        injection_for(memory, data_dir, &root.join("home"), directory, reader, &threshold(memory::WARNING_BYTES), AgentSet::ALL)
     }
 
     #[test]
@@ -335,6 +411,46 @@ mod tests {
         assert!(injection.warnings.is_empty(), "{:?}", injection.warnings);
         assert!(directory.join("CLAUDE.md").is_file(), "in the folder of the zone");
         assert!(!directory.join("src/CLAUDE.md").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    const CODEX_ONLY: AgentSet = AgentSet { claude: false, codex_or_opencode: true };
+
+    #[test]
+    fn a_codex_session_writes_its_instructions_and_nothing_for_claude_without_an_account() {
+        let (root, memory, directory) = session_setup("codex-zone");
+        fs::create_dir_all(directory.join("src")).unwrap();
+        let reader = Reader { account: "cx", closed: false };
+        let warnings = instructions_for(&memory, &root.join("home"), &directory.join("src"), reader, CODEX_ONLY);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(fs::read_to_string(directory.join("AGENTS.md")).unwrap().ends_with("PROJECT RULES\n"));
+        assert!(!directory.join("CLAUDE.md").exists());
+        assert!(fs::read_dir(root.join("data")).is_err(), "no startup file, no plugin");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_codex_session_of_a_closed_group_writes_only_in_a_zone_that_names_it() {
+        let (root, memory, directory) = session_setup("codex-closed");
+        let reader = Reader { account: "work", closed: true };
+        assert!(instructions_for(&memory, &root.join("home"), &directory, reader, CODEX_ONLY).is_empty());
+        assert!(!directory.join("AGENTS.md").exists());
+        let named = format!("---\ndirectory: {}\naccounts: work\n---\nPROJECT RULES", directory.display());
+        fs::write(root.join("memory/projets/p/claude.md"), named).unwrap();
+        assert!(instructions_for(&memory, &root.join("home"), &directory, reader, CODEX_ONLY).is_empty());
+        assert!(directory.join("AGENTS.md").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_codex_session_outside_every_zone_writes_nothing() {
+        let (root, memory, directory) = session_setup("codex-outside");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let reader = Reader { account: "cx", closed: false };
+        assert!(instructions_for(&memory, &root.join("home"), &elsewhere, reader, CODEX_ONLY).is_empty());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(!directory.join("AGENTS.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -473,7 +589,7 @@ mod tests {
         }
 
         fn prepare(&self) -> Injection {
-            prepare(&self.memory, &self.data, "p", &self.project, &threshold(memory::WARNING_BYTES)).unwrap()
+            prepare(&self.memory, &self.data, "p", &self.project, &threshold(memory::WARNING_BYTES), AgentSet::ALL).unwrap()
         }
 
         fn plugin(&self) -> PathBuf {
@@ -664,9 +780,9 @@ mod tests {
     fn the_warning_follows_the_threshold_set() {
         let s = setup("threshold");
         s.memory_file("global/rules.md", &"x".repeat(2 * 1024));
-        let low = prepare(&s.memory, &s.data, "p", &s.project, &threshold(1024)).unwrap();
+        let low = prepare(&s.memory, &s.data, "p", &s.project, &threshold(1024), AgentSet::ALL).unwrap();
         assert_eq!(low.warnings, ["memory opened at startup: 2 KB, above the 1 KB warning: raise it in kindric's settings or in /c/memory-warning"]);
-        let high = prepare(&s.memory, &s.data, "p", &s.project, &threshold(1024 * 1024)).unwrap();
+        let high = prepare(&s.memory, &s.data, "p", &s.project, &threshold(1024 * 1024), AgentSet::ALL).unwrap();
         assert!(high.warnings.is_empty(), "{:?}", high.warnings);
         s.finish();
     }

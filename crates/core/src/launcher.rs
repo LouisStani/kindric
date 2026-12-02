@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf, is_separator};
 use std::process::{Command, Stdio};
 
+use kindric_accounts::agent::Agent;
 use kindric_accounts::injection;
 use kindric_accounts::memory::Memory;
 use kindric_accounts::paths::expand_home;
@@ -116,7 +117,8 @@ fn launch_codex(paths: &Paths, request: &Request) -> Result<Launched, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", request.account);
     // Before the daemon starts, so that it reads kindric's hooks and messages server.
     let isolated = registry::is_isolated(paths, &request.account).map_err(library_error)?;
-    let warnings = codex::prepare_kindric(paths, &codex, &dir, &request.account, isolated);
+    let mut warnings = codex::prepare_kindric(paths, &codex, &dir, &request.account, isolated);
+    warnings.extend(injection::write_for_agent(paths, &request.account, Agent::Codex, &request.directory));
     codex::ensure_daemon(&codex, &dir).map_err(failed)?;
     let short_id = codex::start_session(&dir, &request.directory, &request.name).map_err(failed)?;
     Ok(Launched { short_id, warnings })
@@ -129,7 +131,8 @@ fn launch_opencode(paths: &Paths, request: &Request) -> Result<Launched, String>
     opencode_account::check_supported().map_err(library_error)?;
     let dir = paths.account_dir(&request.account);
     let failed = |error: std::io::Error| format!("{}: {error}", request.account);
-    let warnings = opencode_account::prepare(paths, &dir).map_err(library_error)?;
+    let mut warnings = opencode_account::prepare(paths, &dir).map_err(library_error)?;
+    warnings.extend(injection::write_for_agent(paths, &request.account, Agent::OpenCode, &request.directory));
     let service = opencode::ensure_service(&dir).map_err(failed)?;
     let short_id = service.create(&request.directory, &request.name).map_err(failed)?;
     Ok(Launched { short_id, warnings })
