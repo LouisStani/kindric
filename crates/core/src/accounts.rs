@@ -655,6 +655,35 @@ pub fn groups() -> io::Result<Vec<GroupView>> {
     kindric_accounts::effective::groups(&paths)
 }
 
+pub use kindric_accounts::groups::{Change, Groups};
+
+/// The groups after a change of the page, with the groups before and after it to undo it.
+#[derive(Clone, Debug, Serialize)]
+pub struct GroupsChanged {
+    pub groups: Vec<GroupView>,
+    pub before: Groups,
+    pub after: Groups,
+    pub notes: Vec<String>,
+}
+
+fn changed_view(paths: &Paths, changed: kindric_accounts::groups::Changed) -> io::Result<GroupsChanged> {
+    Ok(GroupsChanged { groups: kindric_accounts::effective::groups(paths)?, before: changed.before, after: changed.after, notes: changed.notes })
+}
+
+/// Applies `change` to the groups, under the rules of `kindric-accounts group …`.
+pub fn change_groups(change: &Change) -> io::Result<GroupsChanged> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    let changed = kindric_accounts::groups::change(&paths, change).map_err(library_error)?;
+    changed_view(&paths, changed)
+}
+
+/// Undoes a change of the page: `previous` comes back while the groups are still `expected`.
+pub fn restore_groups(expected: &Groups, previous: &Groups) -> io::Result<GroupsChanged> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    let changed = kindric_accounts::groups::restore(&paths, expected, previous).map_err(library_error)?;
+    changed_view(&paths, changed)
+}
+
 /// Every project of the memory, with what it gives each agent: the view « projects » of the page
 /// of the groups.
 pub fn projects() -> io::Result<Vec<ProjectView>> {

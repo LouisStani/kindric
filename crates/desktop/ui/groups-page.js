@@ -1,17 +1,37 @@
 // The page of the groups (F5). Its view « a session »: pick an account and a folder, or an open
 // session, and see what kindric gives that session, item by item with where it comes from, and
 // what the other agents would get there. Rust works it out (`session_effective`), the same way
-// as the launch; groups-board.js turns it into words.
+// as the launch; groups-board.js turns it into words. Its view « groups » also changes them: move
+// an account, add it to another group, make a group of the accounts picked, close or delete a
+// group, and undo, under the rules of `kindric-accounts group …` (`groups_change`).
 
 import { DirectoryField } from "./directories.js";
-import { KINDS, agentLetter, differences, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, stateText, summary } from "./groups-board.js";
+import {
+  KINDS,
+  UndoStack,
+  agentLetter,
+  changedAccounts,
+  consequence,
+  describe,
+  differences,
+  linkWarning,
+  listed,
+  originText,
+  otherAgents,
+  projectBadges,
+  reachLetters,
+  rows,
+  stateText,
+  summary,
+  waitingSessions,
+} from "./groups-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
 const VIEWS = ["groups", "projects", "session"];
 
 const HINTS = {
-  groups: "f5 projects · esc close",
+  groups: "alt + drag also add · z undo · f5 projects · esc close",
   projects: "f5 a session · esc close",
   session: "enter show · tab complete the folder · f5 groups · esc close",
 };
@@ -51,6 +71,30 @@ export class GroupsPage {
     this.groupColumns = dialog.querySelector(".groups-group-columns");
     this.columns = this.projectsView.querySelector(".groups-columns");
     this.legend = dialog.querySelector(".groups-legend");
+    this.barAccounts = dialog.querySelector(".groups-bar-accounts");
+    this.selection = dialog.querySelector(".groups-selection");
+    this.selectionCount = dialog.querySelector(".groups-selection-count");
+    this.banner = dialog.querySelector(".groups-banner");
+    this.bannerText = dialog.querySelector(".groups-banner-text");
+    this.undoButton = dialog.querySelector(".groups-undo");
+    // The accounts picked in the bar, the new group being made, the menu open, the groups shown.
+    this.picked = new Set();
+    this.ghost = null;
+    this.menu = null;
+    this.groupViews = [];
+    this.undo = new UndoStack();
+    this.allSessions = [];
+    dialog.querySelector(".groups-group-them").addEventListener("click", () => this.openGhost());
+    this.undoButton.addEventListener("click", () => this.undoLast());
+    dialog.addEventListener("keydown", (event) => this.onGroupsKey(event));
+    // Undo lasts as long as the page is open.
+    dialog.addEventListener("close", () => {
+      this.undo.clear();
+      this.picked.clear();
+      this.ghost = null;
+      this.menu = null;
+      this.banner.hidden = true;
+    });
     this.viewName = "groups";
     for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
     // F5 opens the page; pressed in it, it shows the next view.
@@ -97,28 +141,278 @@ export class GroupsPage {
       return;
     }
     if (request !== this.requests.groups) return;
-    this.groupColumns.replaceChildren(...groups.map((group) => this.groupColumn(group)));
+    this.groupViews = groups;
+    this.renderGroups();
+  }
+
+  renderGroups() {
+    this.renderBar();
+    const columns = this.groupViews.map((group) => this.groupColumn(group));
+    if (this.ghost) columns.push(this.ghostColumn());
+    this.groupColumns.replaceChildren(...columns);
+  }
+
+  // Every account, to pick the members of a new group (shift + click) or drag onto a group.
+  renderBar() {
+    this.barAccounts.replaceChildren(
+      ...this.accounts.map((account) => {
+        const chip = element("button", "groups-member groups-bar-account");
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(this.picked.has(account.name)));
+        chip.append(letterOf(account.agent), document.createTextNode(account.name));
+        chip.addEventListener("click", (event) => this.pick(account.name, event.shiftKey));
+        this.draggable(chip, account.name, null);
+        return chip;
+      }),
+    );
+    this.selection.hidden = this.picked.size === 0;
+    this.selectionCount.textContent = `${this.picked.size} selected`;
+  }
+
+  // Shift adds or takes out one account; a plain click picks that one alone, or none if it was.
+  pick(name, adding) {
+    if (adding) {
+      if (this.picked.has(name)) this.picked.delete(name);
+      else this.picked.add(name);
+    } else {
+      const alone = this.picked.size === 1 && this.picked.has(name);
+      this.picked = new Set(alone ? [] : [name]);
+    }
+    if (this.ghost && this.picked.size === 0) this.ghost = null;
+    this.renderGroups();
+  }
+
+  draggable(chip, account, from) {
+    chip.draggable = true;
+    chip.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData("text/plain", JSON.stringify({ account, from }));
+      event.dataTransfer.effectAllowed = "copyMove";
+    });
+  }
+
+  // A drop moves the account out of the group it came from; with Alt, or from the bar, it is
+  // added and stays where it was.
+  dropTarget(column, group) {
+    column.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      column.classList.add("groups-drop");
+    });
+    column.addEventListener("dragleave", (event) => {
+      if (!column.contains(event.relatedTarget)) column.classList.remove("groups-drop");
+    });
+    column.addEventListener("drop", (event) => {
+      event.preventDefault();
+      column.classList.remove("groups-drop");
+      let dragged;
+      try {
+        dragged = JSON.parse(event.dataTransfer.getData("text/plain"));
+      } catch {
+        return;
+      }
+      if (!dragged?.account || dragged.from === group) return;
+      if (dragged.from && !event.altKey) this.apply({ action: "move", account: dragged.account, from: dragged.from, to: group });
+      else this.apply({ action: "also-add", account: dragged.account, to: group });
+    });
   }
 
   groupColumn(group) {
     const column = element("section", "groups-project");
     column.setAttribute("aria-label", `group ${group.name}`);
+    this.dropTarget(column, group.name);
     const head = element("div", "groups-project-head");
     const title = element("div", "groups-project-title");
     title.append(element("h2", "", group.name), element("span", group.closed ? "groups-badge groups-badge-reserved" : "groups-badge groups-badge-open", group.closed ? "closed" : "open"));
+    title.append(this.menuButton(`actions of the group ${group.name}`, { group: group.name }));
     const members = element("div", "groups-members");
     for (const member of group.members) {
-      const chip = element("span", "groups-member");
+      const chip = element("span", this.picked.has(member.name) ? "groups-member groups-member-picked" : "groups-member");
       chip.append(letterOf(member.agent), document.createTextNode(member.name));
+      chip.append(this.menuButton(`actions of ${member.name} in ${group.name}`, { group: group.name, account: member.name }));
+      this.draggable(chip, member.name, group.name);
       members.append(chip);
     }
     if (group.members.length === 0) members.append(element("span", "muted", "no account"));
     head.append(title, members);
+    if (this.menu?.group === group.name) head.append(this.menuOf(group));
     column.append(head);
     if (group.items.length === 0) column.append(element("p", "muted groups-project-note", "Shares nothing yet but its accounts' MCP servers."));
     this.appendKinds(column, group.items);
     for (const text of group.warnings) column.append(element("p", "groups-project-warning", text));
     return column;
+  }
+
+  menuButton(label, target) {
+    const button = element("button", "groups-more", "⋯");
+    button.type = "button";
+    button.setAttribute("aria-label", label);
+    const open = this.menu?.group === target.group && this.menu?.account === target.account;
+    button.setAttribute("aria-expanded", String(open));
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      this.menu = open ? null : target;
+      this.renderGroups();
+      // From the keyboard too: the first choice of the menu takes the focus.
+      this.groupColumns.querySelector(".groups-menu-item")?.focus();
+    });
+    return button;
+  }
+
+  // What the menu open in `group` offers: for an account, the same as dragging it; for the group,
+  // close or open it, and delete it when empty.
+  menuOf(group) {
+    const menu = element("div", "groups-menu");
+    menu.setAttribute("role", "menu");
+    const item = (text, change) => {
+      const button = element("button", "groups-menu-item", text);
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.addEventListener("click", () => this.apply(change));
+      menu.append(button);
+    };
+    const account = this.menu.account;
+    menu.append(element("span", "groups-menu-title muted", account ? `${account} in ${group.name}` : `the group ${group.name}`));
+    if (account) {
+      const others = this.groupViews.filter((other) => other.name !== group.name && !other.members.some((member) => member.name === account));
+      for (const other of others) item(`move to ${other.name}`, { action: "move", account, from: group.name, to: other.name });
+      for (const other of others) item(`also add to ${other.name}`, { action: "also-add", account, to: other.name });
+      item(`remove from ${group.name}`, { action: "remove", account, from: group.name });
+    } else {
+      item(group.closed ? "open it: its accounts share with the others again" : "close it: its accounts share with no other group", { action: "set-closed", name: group.name, closed: !group.closed });
+      if (group.members.length === 0 && group.name !== "all") item("delete it", { action: "delete", name: group.name });
+    }
+    return menu;
+  }
+
+  openGhost() {
+    this.ghost = { name: "", closed: false };
+    this.menu = null;
+    this.renderGroups();
+    this.groupColumns.querySelector(".groups-ghost input")?.focus();
+  }
+
+  // The new group being made from the accounts picked: its name, open or closed, what that does.
+  ghostColumn() {
+    const members = [...this.picked];
+    const column = element("form", "groups-project groups-ghost");
+    column.setAttribute("aria-label", "new group");
+    const name = element("input");
+    name.placeholder = "name of the new group";
+    name.spellcheck = false;
+    name.value = this.ghost.name;
+    name.addEventListener("input", () => (this.ghost.name = name.value));
+    const kinds = element("div", "groups-ghost-kinds");
+    const said = element("p", "groups-ghost-consequence", consequence(this.ghost.closed, members));
+    for (const closed of [false, true]) {
+      const button = element("button", "groups-view", closed ? "closed" : "open");
+      button.type = "button";
+      button.setAttribute("aria-selected", String(this.ghost.closed === closed));
+      button.addEventListener("click", () => {
+        this.ghost.closed = closed;
+        for (const other of kinds.children) other.setAttribute("aria-selected", String(other === button));
+        said.textContent = consequence(closed, members);
+      });
+      kinds.append(button);
+    }
+    const chips = element("div", "groups-members");
+    for (const member of members) {
+      const agent = this.accounts.find((account) => account.name === member)?.agent ?? "claude-code";
+      const chip = element("span", "groups-member");
+      chip.append(letterOf(agent), document.createTextNode(member));
+      chips.append(chip);
+    }
+    const actions = element("div", "groups-ghost-actions");
+    const create = element("button", "groups-create", `create ${this.ghost.name.trim() || "the group"}`);
+    create.type = "submit";
+    name.addEventListener("input", () => (create.textContent = `create ${name.value.trim() || "the group"}`));
+    const cancel = element("button", "", "esc");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => this.closeGhost());
+    actions.append(create, cancel);
+    column.append(name, kinds, chips, said, actions);
+    column.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const made = await this.apply({ action: "create", name: name.value.trim(), closed: this.ghost.closed, members });
+      if (!made) return;
+      this.picked.clear();
+      this.ghost = null;
+      this.renderGroups();
+    });
+    return column;
+  }
+
+  closeGhost() {
+    this.ghost = null;
+    this.renderGroups();
+  }
+
+  // Sends `change`; returns whether it was made. A refusal tells why, in the words of
+  // kindric-accounts, and changes nothing.
+  async apply(change) {
+    this.menu = null;
+    let result;
+    try {
+      result = await invoke("groups_change", { change });
+    } catch (error) {
+      this.tell(`${error}`, true);
+      this.renderGroups();
+      return false;
+    }
+    this.undo.push({ change, before: result.before, after: result.after });
+    this.changed(describe(change), result);
+    return true;
+  }
+
+  async undoLast() {
+    const entry = this.undo.pop();
+    if (!entry) return;
+    let result;
+    try {
+      result = await invoke("groups_undo", { expected: entry.after, previous: entry.before });
+    } catch (error) {
+      this.undo.restore(entry);
+      this.tell(`${error}`, true);
+      return;
+    }
+    this.changed(`undone: ${describe(entry.change)}`, result);
+  }
+
+  // Shows the groups after a change, and whose sessions get it only once started again.
+  changed(text, result) {
+    this.groupViews = result.groups;
+    this.renderGroups();
+    const accounts = changedAccounts(result.before, result.after);
+    const waiting = waitingSessions(accounts, this.allSessions);
+    const parts = [text, ...result.notes];
+    if (waiting.length) parts.push(`applies when their sessions start again: ${waiting.map((entry) => `${entry.account} (${entry.count} open)`).join(", ")}`);
+    else if (accounts.length) parts.push(`applies from the next session of ${listed(accounts)}`);
+    this.tell(parts.join(" · "), false);
+  }
+
+  tell(text, refused) {
+    this.banner.hidden = false;
+    this.banner.classList.toggle("groups-banner-refused", refused);
+    this.bannerText.textContent = text;
+    this.undoButton.disabled = this.undo.size === 0;
+  }
+
+  // In the view « groups »: Escape closes the menu, then the new group, then the selection, before
+  // the page; z (or ctrl + z) undoes, outside a field.
+  onGroupsKey(event) {
+    if (this.viewName !== "groups") return;
+    if (event.key === "Escape" && (this.menu || this.ghost || this.picked.size)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.menu) this.menu = null;
+      else if (this.ghost) this.ghost = null;
+      else this.picked.clear();
+      this.renderGroups();
+      return;
+    }
+    const inField = event.target instanceof HTMLInputElement;
+    if (event.key.toLowerCase() === "z" && !inField && !event.altKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      this.undoLast();
+    }
   }
 
   // The skills, servers and mods of `items`, each with the letters of the agents that get it.
@@ -203,6 +497,8 @@ export class GroupsPage {
     if (!this.accounts.some((account) => account.name === this.account)) this.account = this.accounts[0]?.name ?? null;
     this.renderAccounts();
     this.renderSessions(sessions);
+    this.allSessions = sessions;
+    if (this.viewName === "groups" && this.groupViews.length) this.renderGroups();
     if (this.viewName !== "session") return;
     this.folder.reset();
     this.directory.focus();
