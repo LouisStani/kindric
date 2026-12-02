@@ -29,7 +29,7 @@ const RESERVED: [&str; 3] = ["memory", "kindric", crate::projects::PLUGIN_NAME];
 const MANIFEST: &str = "plugin.json";
 
 /// Inside a group folder, one plugin per folder: the mods of the group.
-const MODS: &str = "plugins";
+pub(crate) const MODS: &str = "plugins";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
@@ -348,7 +348,7 @@ fn string_map(value: Option<&serde_json::Value>, root: &str) -> BTreeMap<String,
 }
 
 /// One server of a `.mcp.json`, or why it is left out.
-fn server(group: &str, name: &str, config: &serde_json::Value, root: &str) -> std::result::Result<GroupServer, String> {
+pub(crate) fn server(group: &str, name: &str, config: &serde_json::Value, root: &str) -> std::result::Result<GroupServer, String> {
     let kind = config.get("type").and_then(serde_json::Value::as_str).unwrap_or("stdio");
     let text = |key: &str| config.get(key).and_then(serde_json::Value::as_str).map(|text| text.replace(PLUGIN_ROOT, root));
     let transport = match (kind, text("command"), text("url")) {

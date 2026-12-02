@@ -55,16 +55,25 @@ fn own_servers(state: &Value) -> Servers {
     servers
 }
 
-/// Servers to share with `name`, and warnings about accounts that were skipped.
-/// `None` when nothing can be shared safely (the account's own file is unreadable).
-fn foreign_servers(paths: &Paths, name: &str) -> Result<Option<(Servers, Vec<String>)>> {
+/// A server of another account `name` shares a group with.
+pub(crate) struct Neighbor {
+    pub server: String,
+    pub account: String,
+    pub config: Value,
+}
+
+/// Every server the accounts sharing a group with `name` give it, in the order of the accounts, a
+/// name given twice included; those `name` defines itself are left out. Warnings about accounts
+/// that were skipped. `None` when nothing can be shared safely (the account's own file is
+/// unreadable).
+pub(crate) fn neighbor_servers(paths: &Paths, name: &str) -> Result<Option<(Vec<Neighbor>, Vec<String>)>> {
     let own = match read_state(paths, name) {
         State::Missing => Servers::new(),
         State::Unreadable => return Ok(None),
         State::Read(state) => own_servers(&state),
     };
     let groups = groups::load(paths)?;
-    let mut merged = Servers::new();
+    let mut found = Vec::new();
     let mut warnings = Vec::new();
     for other in registry::list_accounts(paths)? {
         if other == name || !groups.share_group(name, &other) {
@@ -74,13 +83,25 @@ fn foreign_servers(paths: &Paths, name: &str) -> Result<Option<(Servers, Vec<Str
             State::Missing => {},
             State::Unreadable => warnings.push(format!("MCP servers of {other} skipped (unreadable .claude.json)")),
             State::Read(state) => {
-                for (server, config) in user_servers(&state) {
-                    merged.entry(server).or_insert(config);
+                for (server, config) in user_servers(&state).into_iter().filter(|(server, _)| !own.contains_key(server)) {
+                    found.push(Neighbor { server, account: other.clone(), config });
                 }
             },
         }
     }
-    merged.retain(|server, _| !own.contains_key(server));
+    Ok(Some((found, warnings)))
+}
+
+/// Servers to share with `name`, the first account to give a name winning, and warnings about
+/// accounts that were skipped. `None` as for `neighbor_servers`.
+fn foreign_servers(paths: &Paths, name: &str) -> Result<Option<(Servers, Vec<String>)>> {
+    let Some((neighbors, warnings)) = neighbor_servers(paths, name)? else {
+        return Ok(None);
+    };
+    let mut merged = Servers::new();
+    for neighbor in neighbors {
+        merged.entry(neighbor.server).or_insert(neighbor.config);
+    }
     Ok(Some((merged, warnings)))
 }
 

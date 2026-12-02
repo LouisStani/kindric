@@ -90,11 +90,7 @@ fn servers_for_codex(paths: &Paths, holder: &Holder, codex_accounts: &[(String, 
     if servers.is_empty() {
         return None;
     }
-    let refused: Vec<&str> = codex_accounts
-        .iter()
-        .filter(|(account, closed)| !Reader { account, closed: *closed }.admits(&holder.accounts))
-        .map(|(account, _)| account.as_str())
-        .collect();
+    let refused = refused(holder, codex_accounts);
     if !refused.is_empty() {
         warnings.push(format!(
             "MCP servers of the project {} not given to Codex: the Codex account {} would read them, and the zone is not for it",
@@ -106,6 +102,38 @@ fn servers_for_codex(paths: &Paths, holder: &Holder, codex_accounts: &[(String, 
     let (text, problems) = toml_of(&servers);
     warnings.extend(problems.into_iter().map(|problem| format!("project {}: {problem}", holder.zone)));
     (!text.is_empty()).then_some(text)
+}
+
+/// The accounts of `accounts` (name, in a closed group) the zone of `holder` does not admit: each
+/// would read a link laid in its folder.
+pub(crate) fn refused<'a>(holder: &Holder, accounts: &'a [(String, bool)]) -> Vec<&'a str> {
+    accounts
+        .iter()
+        .filter(|(account, closed)| !Reader { account, closed: *closed }.admits(&holder.accounts))
+        .map(|(account, _)| account.as_str())
+        .collect()
+}
+
+/// Whether `<folder>/<dir_name>/<file_name>` is free, a link of kindric into `built`, or
+/// something else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    Free,
+    Ours,
+    NotOurs,
+}
+
+pub(crate) fn spot(link: &Path, built: &Path) -> Spot {
+    match fs::symlink_metadata(link) {
+        Ok(_) if is_our_link(link, built) => Spot::Ours,
+        Ok(_) => Spot::NotOurs,
+        Err(_) => Spot::Free,
+    }
+}
+
+/// Where kindric links the servers of a zone for Codex, and the folder of the files it links.
+pub(crate) fn codex_spot(paths: &Paths, folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    Some((folder.join(CODEX_DIR).join(CONFIG_FILE), paths.kindric_data_dir()?.join(BUILT_DIR)))
 }
 
 pub(crate) enum Placed {
@@ -250,7 +278,7 @@ fn toml_of(servers: &Map<String, Value>) -> (String, Vec<String>) {
     (text, warnings)
 }
 
-fn server_toml(name: &str, config: &Value) -> Result<(String, Vec<String>), String> {
+pub(crate) fn server_toml(name: &str, config: &Value) -> Result<(String, Vec<String>), String> {
     let config = config.as_object().ok_or("its settings are not an object")?;
     if let Some(kind) = config.get("type").and_then(Value::as_str).filter(|kind| !matches!(*kind, "stdio" | "http")) {
         return Err(format!("type {kind} is not one Codex runs"));

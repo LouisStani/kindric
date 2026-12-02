@@ -45,17 +45,7 @@ pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsStr
     if !memory.exists() {
         return (Vec::new(), Vec::new());
     }
-    let closed = registry::is_isolated(paths, account).unwrap_or(true);
-    let (zones, mut warnings) = match memory.zones_holding(directory, home, Reader { account, closed }) {
-        Ok(found) => found,
-        Err(error) => return (Vec::new(), vec![format!("projects not loaded: {error}")]),
-    };
-    if closed {
-        // The zones that cannot be read are not its business.
-        warnings.clear();
-    }
-    let sources: Vec<(String, PathBuf)> =
-        zones.into_iter().map(|zone| (project_dir(paths, &zone), zone)).filter(|(dir, _)| dir.is_dir()).map(|(dir, zone)| (zone, dir)).collect();
+    let (sources, mut warnings) = sources_in(paths, &memory, home, account, directory);
     let Some((deepest, _)) = sources.first() else {
         return (Vec::new(), warnings);
     };
@@ -77,6 +67,34 @@ pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsStr
         args.push(dir.into_os_string());
     }
     (args, warnings)
+}
+
+/// The projects `account` receives in `directory`: `(zone, folder of the project)`, the deepest
+/// first, only those whose folder exists; and the zones that could not be read.
+pub fn sources(paths: &Paths, account: &str, directory: &Path) -> (Vec<(String, PathBuf)>, Vec<String>) {
+    let Some(home) = paths.home() else {
+        return (Vec::new(), Vec::new());
+    };
+    match Memory::default_root_for(paths) {
+        Ok(root) if Memory::at(root.clone()).exists() => sources_in(paths, &Memory::at(root), home, account, directory),
+        Ok(_) => (Vec::new(), Vec::new()),
+        Err(error) => (Vec::new(), vec![format!("projects not loaded: {error}")]),
+    }
+}
+
+fn sources_in(paths: &Paths, memory: &Memory, home: &Path, account: &str, directory: &Path) -> (Vec<(String, PathBuf)>, Vec<String>) {
+    let closed = registry::is_isolated(paths, account).unwrap_or(true);
+    let (zones, mut warnings) = match memory.zones_holding(directory, home, Reader { account, closed }) {
+        Ok(found) => found,
+        Err(error) => return (Vec::new(), vec![format!("projects not loaded: {error}")]),
+    };
+    if closed {
+        // The zones that cannot be read are not its business.
+        warnings.clear();
+    }
+    let sources =
+        zones.into_iter().map(|zone| (project_dir(paths, &zone), zone)).filter(|(dir, _)| dir.is_dir()).map(|(dir, zone)| (zone, dir)).collect();
+    (sources, warnings)
 }
 
 /// Puts together in `target` the plugin `project` from `sources`, `(zone, folder)` the deepest

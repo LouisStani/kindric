@@ -646,6 +646,13 @@ pub fn is_opencode(paths: &Paths, name: &str) -> bool {
     agent::read(&paths.account_dir(name)).is_ok_and(|agent| agent == Agent::OpenCode)
 }
 
+/// What a session of `account` started in `directory` receives from kindric, item by item with
+/// its origin, as the launch gives it: what the page of the groups shows.
+pub fn effective(account: &str, directory: &Path) -> io::Result<kindric_accounts::effective::Effective> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    Ok(kindric_accounts::effective::effective(&paths, account, directory))
+}
+
 /// Whether `name` runs Claude Code: every account but those of Codex and OpenCode, `default`
 /// included.
 pub fn is_claude_code(paths: &Paths, name: &str) -> bool {
