@@ -211,8 +211,17 @@
   <dialog id="groups" tabindex="-1" aria-label="groups and projects">
     <div class="usage-head">
       <h1>groups and projects</h1>
-      <span class="groups-view">a session</span>
+      <div class="groups-views" role="tablist" aria-label="view">
+        <button type="button" role="tab" class="groups-view" data-view="session" aria-selected="true">a session</button>
+        <button type="button" role="tab" class="groups-view" data-view="projects" aria-selected="false">projects</button>
+      </div>
     </div>
+    <section class="groups-projects" aria-label="projects" hidden>
+      <p class="groups-projects-intro muted">A project is a zone of your memory. What it gives goes to every session started in its folder or below, whatever the account; a project inside another gets both.</p>
+      <div class="groups-columns"></div>
+      <p class="groups-legend muted"></p>
+    </section>
+    <div class="groups-session">
     <form class="groups-pick">
       <span class="muted">account</span>
       <div class="groups-accounts"></div>
@@ -226,6 +235,7 @@
       <aside class="groups-others" aria-label="the same folder for the other agents"></aside>
     </div>
     <p class="groups-warnings"></p>
+    </div>
     <p class="groups-hint usage-hint muted"></p>
   </dialog>
   <dialog id="stats" tabindex="-1">

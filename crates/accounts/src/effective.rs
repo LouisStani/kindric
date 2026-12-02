@@ -261,42 +261,166 @@ fn agent_projects(paths: &Paths, memory: &Memory, home: &Path, directory: &Path,
         Err(error) => return out.warnings.push(format!("projects not read: {error}")),
     };
     out.warnings.extend(warnings);
+    for holder in &holders {
+        let (items, problems) = agent_items(paths, holder, agent);
+        out.items.extend(items);
+        out.warnings.extend(problems);
+    }
+}
+
+/// What a session of Codex or OpenCode gets of the project of `holder`, through the links laid in
+/// its folder: each skill and server with its state. A project gives these agents no mod.
+fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<String>) {
     let readers_of_skills = agent_accounts(paths, &[Agent::Codex, Agent::OpenCode]).unwrap_or_default();
     let readers_of_servers = agent_accounts(paths, &[agent]).unwrap_or_default();
-    for holder in &holders {
-        let source = project_dir(paths, &holder.zone);
-        let origin = || Origin::Project(holder.zone.clone());
-        for skill in folder_names(&source.join("skills")) {
-            let state = link_state(holder, &readers_of_skills, &project_skills::skill_link(&holder.folder, &skill), |link| {
-                project_skills::is_ours(link, &source.join("skills"))
-            });
-            out.push(Kind::Skill, skill, origin(), state);
-        }
-        let servers = match servers_in(&source) {
-            Ok(servers) => servers,
-            Err(error) => {
-                out.warnings.push(format!("MCP servers of the project {} left out: {error}", holder.zone));
-                continue;
+    let source = project_dir(paths, &holder.zone);
+    let origin = || Origin::Project(holder.zone.clone());
+    let mut items = Vec::new();
+    for skill in folder_names(&source.join("skills")) {
+        let state = link_state(holder, &readers_of_skills, &project_skills::skill_link(&holder.folder, &skill), |link| {
+            project_skills::is_ours(link, &source.join("skills"))
+        });
+        items.push(Item { kind: Kind::Skill, name: skill, origin: origin(), state });
+    }
+    let servers = match servers_in(&source) {
+        Ok(servers) => servers,
+        Err(error) => return (items, vec![format!("MCP servers of the project {} left out: {error}", holder.zone)]),
+    };
+    let spot_of = if agent == Agent::Codex { codex_project::codex_spot } else { opencode_project::opencode_spot };
+    for (name, config) in &servers {
+        let converted = if agent == Agent::Codex {
+            codex_project::server_toml(name, config).map(|_| ())
+        } else {
+            opencode_project::server_of(config).map(|_| ())
+        };
+        let state = match (converted, spot_of(paths, &holder.folder)) {
+            (Err(reason), _) => State::Blocked(reason),
+            (Ok(()), None) => State::Blocked("kindric has no data folder".into()),
+            (Ok(()), Some((link, built))) => match link_state(holder, &readers_of_servers, &link, |link| spot(link, &built) == Spot::Ours) {
+                State::Given if agent == Agent::Codex => State::NeedsTrust,
+                other => other,
             },
         };
-        let spot_of = if agent == Agent::Codex { codex_project::codex_spot } else { opencode_project::opencode_spot };
-        for (name, config) in &servers {
-            let converted = if agent == Agent::Codex {
-                codex_project::server_toml(name, config).map(|_| ())
-            } else {
-                opencode_project::server_of(config).map(|_| ())
-            };
-            let state = match (converted, spot_of(paths, &holder.folder)) {
-                (Err(reason), _) => State::Blocked(reason),
-                (Ok(()), None) => State::Blocked("kindric has no data folder".into()),
-                (Ok(()), Some((link, built))) => match link_state(holder, &readers_of_servers, &link, |link| spot(link, &built) == Spot::Ours) {
-                    State::Given if agent == Agent::Codex => State::NeedsTrust,
-                    other => other,
-                },
-            };
-            out.push(Kind::Mcp, name.clone(), origin(), state);
+        items.push(Item { kind: Kind::Mcp, name: name.clone(), origin: origin(), state });
+    }
+    (items, Vec::new())
+}
+
+/// What each agent gets of an item of a project: `None` when no account runs that agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    pub claude: Option<State>,
+    pub codex: Option<State>,
+    pub opencode: Option<State>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProjectItem {
+    pub kind: Kind,
+    pub name: String,
+    /// The project above whose item of that kind and name this one covers.
+    pub covers: Option<String>,
+    pub reach: Reach,
+}
+
+/// A project for the page: its zone, folders (`~` for the home directory), the project above it,
+/// the accounts it is reserved to (none: every account outside closed groups) and what it gives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProjectView {
+    pub zone: String,
+    pub folders: Vec<String>,
+    pub parent: Option<String>,
+    pub accounts: Vec<String>,
+    pub items: Vec<ProjectItem>,
+    pub warnings: Vec<String>,
+}
+
+fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => {
+            let parts: Vec<String> = rest.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+            format!("~/{}", parts.join("/"))
+        },
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// Every zone of the memory as a project, in name order, with what it gives each agent. Claude
+/// Code gets all of it as the plugin `project`; Codex and OpenCode what the links in its first
+/// folder give them.
+pub fn projects(paths: &Paths) -> Vec<ProjectView> {
+    let (Some(memory), Some(home)) = (Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists), paths.home()) else {
+        return Vec::new();
+    };
+    let zones = memory.zone_names().unwrap_or_default();
+    let agents: Vec<Agent> = agent_accounts(paths, &[Agent::ClaudeCode, Agent::Codex, Agent::OpenCode])
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(name, _)| agent::read(&paths.account_dir(name)).ok())
+        .collect();
+    let has = |agent: Agent| agent == Agent::ClaudeCode || agents.contains(&agent);
+    let mut views = Vec::new();
+    for zone in zones {
+        let mut warnings = Vec::new();
+        let folders = memory.folders_of(&zone, home).unwrap_or_else(|error| {
+            warnings.push(format!("folders not read: {error}"));
+            Vec::new()
+        });
+        let accounts = memory.declared_accounts(&zone).unwrap_or_default();
+        let parent = folders.first().and_then(|folder| {
+            let (holders, _) = memory.holders(folder, home).ok()?;
+            holders.into_iter().map(|holder| holder.zone).find(|other| *other != zone)
+        });
+        let source = project_dir(paths, &zone);
+        let mut items: Vec<ProjectItem> = Vec::new();
+        let claude_reach = || Reach { claude: Some(State::Given), codex: None, opencode: None };
+        for skill in folder_names(&source.join("skills")) {
+            items.push(ProjectItem { kind: Kind::Skill, name: skill, covers: None, reach: claude_reach() });
+        }
+        match servers_in(&source) {
+            Ok(servers) => items.extend(servers.keys().map(|name| ProjectItem { kind: Kind::Mcp, name: name.clone(), covers: None, reach: claude_reach() })),
+            Err(error) => warnings.push(format!("MCP servers left out: {error}")),
+        }
+        for name in folder_names(&source.join(groups::MODS)) {
+            let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));
+            items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(State::Given), codex: blocked(), opencode: blocked() } });
+        }
+        if let Some(folder) = folders.first() {
+            let holder = Holder { zone: zone.clone(), folder: folder.clone(), accounts: accounts.clone() };
+            for agent in [Agent::Codex, Agent::OpenCode].into_iter().filter(|agent| has(*agent)) {
+                let (given, problems) = agent_items(paths, &holder, agent);
+                warnings.extend(problems);
+                for item in given {
+                    if let Some(found) = items.iter_mut().find(|known| known.kind == item.kind && known.name == item.name) {
+                        if agent == Agent::Codex { found.reach.codex = Some(item.state) } else { found.reach.opencode = Some(item.state) }
+                    }
+                }
+            }
+        }
+        if !has(Agent::Codex) {
+            items.iter_mut().for_each(|item| item.reach.codex = None);
+        }
+        if !has(Agent::OpenCode) {
+            items.iter_mut().for_each(|item| item.reach.opencode = None);
+        }
+        views.push(ProjectView { zone, folders: folders.iter().map(|folder| tilde(folder, home)).collect(), parent, accounts, items, warnings });
+    }
+    // A project covers what the projects above it give under the same name.
+    let snapshot = views.clone();
+    for view in &mut views {
+        let mut above = view.parent.clone();
+        while let Some(zone) = above {
+            let Some(parent) = snapshot.iter().find(|other| other.zone == zone) else { break };
+            for item in &mut view.items {
+                if item.covers.is_none() && parent.items.iter().any(|theirs| theirs.kind == item.kind && theirs.name == item.name) {
+                    item.covers = Some(zone.clone());
+                }
+            }
+            above = parent.parent.clone();
         }
     }
+    views
 }
 
 /// Given when every reader is admitted by the zone and the link is free or kindric's.
@@ -483,11 +607,58 @@ mod tests {
     }
 
     #[test]
+    fn each_project_tells_its_folder_parent_and_what_each_agent_gets() {
+        let (root, paths) = setup("projects", &[("me", Agent::ClaudeCode), ("cx", Agent::Codex)]);
+        folder(&project_dir(&paths, "roblox").join("skills/luau"));
+        folder(&project_dir(&paths, "roblox").join("skills/shared"));
+        folder(&project_dir(&paths, "game").join("skills/shared"));
+        write(&project_dir(&paths, "roblox").join(MCP_FILE), r#"{"studio": {"command": "s"}}"#);
+        fs::create_dir_all(project_dir(&paths, "roblox").join("plugins/theme")).unwrap();
+        zone(&root, "pro", "directory: ~/Pro\naccounts: pro");
+
+        let views = projects(&paths);
+
+        assert_eq!(views.iter().map(|view| view.zone.as_str()).collect::<Vec<_>>(), ["game", "pro", "roblox"]);
+        let game = &views[0];
+        assert_eq!(game.folders, ["~/Roblox/game"]);
+        assert_eq!(game.parent.as_deref(), Some("roblox"));
+        assert_eq!(game.items[0].covers.as_deref(), Some("roblox"), "game's shared covers roblox's");
+        assert_eq!(views[1].accounts, ["pro"]);
+        assert!(views[1].items.is_empty());
+        let roblox = &views[2];
+        assert_eq!(roblox.parent, None);
+        let reach = |name: &str| &roblox.items.iter().find(|item| item.name == name).unwrap().reach;
+        assert_eq!(reach("luau"), &Reach { claude: Some(State::Given), codex: Some(State::Given), opencode: None });
+        assert_eq!(reach("studio").codex, Some(State::NeedsTrust));
+        assert!(matches!(&reach("theme").codex, Some(State::Blocked(_))));
+        assert_eq!(reach("theme").claude, Some(State::Given));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn the_shape_given_to_the_page_is_fixed() {
         let item = Item { kind: Kind::Mcp, name: "docs".into(), origin: Origin::Group("all".into()), state: State::Shadowed(Origin::Project("game".into())) };
         assert_eq!(serde_json::to_value(&item).unwrap(), json!({ "kind": "mcp", "name": "docs", "origin": { "group": "all" }, "state": { "shadowed": { "project": "game" } } }));
         let effective = Effective { agent: Agent::Codex, zone: None, items: Vec::new(), warnings: Vec::new() };
         assert_eq!(serde_json::to_value(&effective).unwrap(), json!({ "agent": "codex", "zone": null, "items": [], "warnings": [] }));
         assert_eq!(serde_json::to_value(State::NeedsTrust).unwrap(), json!("needs-trust"));
+        let project = ProjectView {
+            zone: "game".into(),
+            folders: vec!["~/Roblox/game".into()],
+            parent: Some("roblox".into()),
+            accounts: Vec::new(),
+            items: vec![ProjectItem {
+                kind: Kind::Skill,
+                name: "shared".into(),
+                covers: Some("roblox".into()),
+                reach: Reach { claude: Some(State::Given), codex: Some(State::Blocked("no".into())), opencode: None },
+            }],
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&project).unwrap(),
+            json!({ "zone": "game", "folders": ["~/Roblox/game"], "parent": "roblox", "accounts": [], "warnings": [],
+                "items": [{ "kind": "skill", "name": "shared", "covers": "roblox", "reach": { "claude": "given", "codex": { "blocked": "no" }, "opencode": null } }] })
+        );
     }
 }

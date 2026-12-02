@@ -646,7 +646,14 @@ pub fn is_opencode(paths: &Paths, name: &str) -> bool {
     agent::read(&paths.account_dir(name)).is_ok_and(|agent| agent == Agent::OpenCode)
 }
 
-pub use kindric_accounts::effective::Effective;
+pub use kindric_accounts::effective::{Effective, ProjectView};
+
+/// Every project of the memory, with what it gives each agent: the view « projects » of the page
+/// of the groups.
+pub fn projects() -> io::Result<Vec<ProjectView>> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    Ok(kindric_accounts::effective::projects(&paths))
+}
 
 /// What `name` runs: Claude Code for the implicit `default`, and for an account whose agent cannot
 /// be read.

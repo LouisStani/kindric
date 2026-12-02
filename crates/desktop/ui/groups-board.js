@@ -65,3 +65,35 @@ export function otherAgents(accounts, agent) {
   }
   return found;
 }
+
+const AGENTS = [["claude", "claude-code"], ["codex", "codex"], ["opencode", "opencode"]];
+
+// The letters of the agents that have an account, each with what it gets of a project's item:
+// given, trust (Codex reads it only in a trusted folder) or no, with the reason.
+export function reachLetters(reach) {
+  return AGENTS.filter(([key]) => reach[key] !== null && reach[key] !== undefined).map(([key, agent]) => {
+    const state = reach[key];
+    const tone = state === "given" ? "given" : state === "needs-trust" ? "trust" : "no";
+    return { letter: agentLetter(agent), agent, tone, text: stateText(state).text };
+  });
+}
+
+// What a project tells under its name: the project it is in, and whom it is reserved to.
+export function projectBadges(project) {
+  const badges = [];
+  if (project.parent) badges.push({ kind: "parent", text: `+ ${project.parent}` });
+  if (project.accounts.length) badges.push({ kind: "reserved", text: `${project.accounts.join(", ")} only` });
+  return badges;
+}
+
+// Why Codex and OpenCode get nothing of a project although it gives something, if that is so:
+// the reason of the first item every one of them is refused.
+export function linkWarning(project) {
+  for (const item of project.items) {
+    for (const key of ["codex", "opencode"]) {
+      const state = item.reach[key];
+      if (state && state.blocked && state.blocked.startsWith("the zone is not for")) return `Not linked for Codex and OpenCode: ${state.blocked}.`;
+    }
+  }
+  return null;
+}

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { agentLetter, differences, originText, otherAgents, rows, stateText, summary } from "./groups-board.js";
+import { agentLetter, differences, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, stateText, summary } from "./groups-board.js";
 
 // The shape `effective` sends, as kindric-accounts' test of it fixes it.
 const item = (kind, name, origin, state = "given") => ({ kind, name, origin, state });
@@ -73,4 +73,27 @@ test("the other agents are the first account of each one", () => {
   ];
   assert.deepEqual(otherAgents(accounts, "claude-code").map((account) => account.name), ["louiscod", "oc"]);
   assert.deepEqual(otherAgents(accounts, "codex").map((account) => account.name), ["default", "oc"]);
+});
+
+test("a project's item shows a letter per agent with an account, and its tone", () => {
+  const letters = reachLetters({ claude: "given", codex: "needs-trust", opencode: null });
+  assert.deepEqual(letters.map((entry) => `${entry.letter} ${entry.tone}`), ["C given", "X trust"]);
+  const blocked = reachLetters({ claude: "given", codex: { blocked: "a project gives no mod to this agent" }, opencode: { blocked: "x" } });
+  assert.deepEqual(blocked.map((entry) => entry.tone), ["given", "no", "no"]);
+  assert.equal(blocked[1].text, "no: a project gives no mod to this agent");
+});
+
+test("a project tells the project it is in, whom it is for, and why it is not linked", () => {
+  const project = {
+    zone: "Pro",
+    folders: ["~/Pro"],
+    parent: null,
+    accounts: ["pro"],
+    items: [{ kind: "mcp", name: "jira", covers: null, reach: { claude: "given", codex: { blocked: "the zone is not for louiscod, which would read it" }, opencode: null } }],
+    warnings: [],
+  };
+  assert.deepEqual(projectBadges(project), [{ kind: "reserved", text: "pro only" }]);
+  assert.deepEqual(projectBadges({ ...project, parent: "Roblox", accounts: [] }), [{ kind: "parent", text: "+ Roblox" }]);
+  assert.equal(linkWarning(project), "Not linked for Codex and OpenCode: the zone is not for louiscod, which would read it.");
+  assert.equal(linkWarning({ ...project, items: [] }), null);
 });

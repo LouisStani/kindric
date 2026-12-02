@@ -596,6 +596,13 @@ fn session_effective(shared: State<'_, Shared>, account: String, directory: Stri
     accounts::effective(&account, &directory).map_err(|error| error.to_string())
 }
 
+/// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
+#[tauri::command(async)]
+fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
+    let _span = shared.trace.span("projects_overview");
+    accounts::projects().map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Serialize)]
 struct Ended {
     pane: PaneId,
@@ -2099,6 +2106,7 @@ fn main() -> ExitCode {
             complete_directory,
             account_agents,
             session_effective,
+            projects_overview,
             memory_zone,
             tabs,
             split_pane,

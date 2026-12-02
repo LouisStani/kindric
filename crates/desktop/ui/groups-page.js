@@ -4,11 +4,14 @@
 // as the launch; groups-board.js turns it into words.
 
 import { DirectoryField } from "./directories.js";
-import { agentLetter, differences, originText, otherAgents, rows, stateText, summary } from "./groups-board.js";
+import { KINDS, agentLetter, differences, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, stateText, summary } from "./groups-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
-const HINT = "enter show · tab complete the folder · esc close";
+const HINTS = {
+  session: "enter show · tab complete the folder · f5 projects · esc close",
+  projects: "f5 a session · esc close",
+};
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -37,7 +40,20 @@ export class GroupsPage {
     this.table = dialog.querySelector(".groups-table");
     this.others = dialog.querySelector(".groups-others");
     this.warnings = dialog.querySelector(".groups-warnings");
-    dialog.querySelector(".groups-hint").textContent = HINT;
+    this.hint = dialog.querySelector(".groups-hint");
+    this.tabs = [...dialog.querySelectorAll(".groups-view")];
+    this.sessionView = dialog.querySelector(".groups-session");
+    this.projectsView = dialog.querySelector(".groups-projects");
+    this.columns = dialog.querySelector(".groups-columns");
+    this.legend = dialog.querySelector(".groups-legend");
+    this.viewName = "session";
+    for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
+    // F5 opens the page; pressed in it, it shows the other view.
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key !== "F5") return;
+      event.preventDefault();
+      this.switchTo(this.viewName === "session" ? "projects" : "session");
+    });
     this.accounts = [];
     this.account = null;
     this.request = 0;
@@ -48,8 +64,84 @@ export class GroupsPage {
     this.sessions.addEventListener("change", () => this.fromSession());
   }
 
+  // Shows the view `name`, "session" or "projects".
+  switchTo(name) {
+    this.viewName = name;
+    for (const tab of this.tabs) tab.setAttribute("aria-selected", String(tab.dataset.view === name));
+    this.sessionView.hidden = name !== "session";
+    this.projectsView.hidden = name !== "projects";
+    this.hint.textContent = HINTS[name];
+    if (name === "projects") this.showProjects();
+    else this.directory.focus();
+  }
+
+  async showProjects() {
+    const request = ++this.request;
+    this.columns.replaceChildren(element("p", "muted", "reading the projects…"));
+    let projects;
+    try {
+      projects = await invoke("projects_overview");
+    } catch (error) {
+      if (request === this.request) this.columns.replaceChildren(element("p", "error", `${error}`));
+      return;
+    }
+    if (request !== this.request) return;
+    if (projects.length === 0) {
+      this.columns.replaceChildren(element("p", "muted", "No project yet: a project is a zone of the memory, made from the atlas or by a session."));
+      return;
+    }
+    this.columns.replaceChildren(...projects.map((project) => this.projectColumn(project)));
+    this.legend.replaceChildren(
+      element("span", "groups-reach-given", "C X O who gets it"),
+      element("span", "groups-reach-trust", "X only if the folder is trusted in Codex"),
+      element("span", "groups-reach-no", "X not given"),
+    );
+  }
+
+  projectColumn(project) {
+    const empty = project.items.length === 0;
+    const column = element("section", empty ? "groups-project groups-project-empty" : "groups-project");
+    column.setAttribute("aria-label", `project ${project.zone}`);
+    const head = element("div", "groups-project-head");
+    const title = element("div", "groups-project-title");
+    title.append(element("h2", "", project.zone));
+    for (const badge of projectBadges(project)) title.append(element("span", `groups-badge groups-badge-${badge.kind}`, badge.text));
+    head.append(title, element("div", "groups-project-folder", project.folders.join(", ") || "no folder"));
+    column.append(head);
+    if (empty) {
+      column.append(element("p", "muted groups-project-note", "Gives nothing yet: its sessions get their groups and the memory of the zone."));
+    }
+    for (const kind of KINDS) {
+      const items = project.items.filter((item) => item.kind === kind);
+      if (items.length === 0) continue;
+      const block = element("div", "groups-project-kind");
+      const heading = element("h3", "", kind === "mcp" ? "mcp" : `${kind}s`);
+      heading.append(element("span", "muted", String(items.length)));
+      block.append(heading);
+      for (const item of items) {
+        const line = element("div", "groups-project-item");
+        line.append(element("span", "groups-project-name", item.name));
+        if (item.covers) line.append(element("span", "muted groups-covers", `covers ${item.covers}'s`));
+        const letters = element("span", "groups-reach");
+        for (const entry of reachLetters(item.reach)) {
+          const letter = element("span", `groups-reach-${entry.tone}`, entry.letter);
+          letter.title = `${entry.agent}: ${entry.text}`;
+          letters.append(letter);
+        }
+        line.append(letters);
+        block.append(line);
+      }
+      column.append(block);
+    }
+    const warning = linkWarning(project);
+    if (warning) column.append(element("p", "groups-project-warning", warning));
+    for (const text of project.warnings) column.append(element("p", "groups-project-warning", text));
+    return column;
+  }
+
   async open() {
     this.dialog.showModal();
+    this.switchTo(this.viewName);
     const { accounts, sessions } = this.view();
     try {
       this.accounts = await invoke("account_agents", { names: accounts });
@@ -60,6 +152,7 @@ export class GroupsPage {
     if (!this.accounts.some((account) => account.name === this.account)) this.account = this.accounts[0]?.name ?? null;
     this.renderAccounts();
     this.renderSessions(sessions);
+    if (this.viewName !== "session") return;
     this.folder.reset();
     this.directory.focus();
     if (this.directory.value) this.show();
