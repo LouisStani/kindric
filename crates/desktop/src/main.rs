@@ -637,6 +637,14 @@ fn marketplace_remove(shared: State<'_, Shared>, group: String, slug: String) ->
     kindric_core::marketplace::remove(&paths, &group, &slug).map_err(|error| error.to_string())
 }
 
+/// What a plugin of the directory holds, fetched with git, without a review (view « marketplace »).
+#[tauri::command(async)]
+fn marketplace_contents(shared: State<'_, Shared>, id: String) -> Result<kindric_core::marketplace::Contents, String> {
+    let _span = shared.trace.span("marketplace_contents");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::marketplace::contents(&paths, &id).map_err(|error| error.to_string())
+}
+
 /// The plugins kindric added, group by group.
 #[tauri::command(async)]
 fn marketplace_installed(shared: State<'_, Shared>) -> Result<Vec<kindric_core::marketplace::Installed>, String> {
@@ -2181,6 +2189,7 @@ fn main() -> ExitCode {
             marketplace_add,
             marketplace_remove,
             marketplace_installed,
+            marketplace_contents,
             memory_zone,
             tabs,
             split_pane,
