@@ -9,14 +9,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::agent::Agent;
-use crate::codex_project::{agent_accounts, exclude};
-use crate::memory::{Holder, Memory, Reader};
+use crate::codex_project::{agent_accounts, exclude, refused};
+use crate::memory::{Holder, Memory};
 use crate::paths::Paths;
 use crate::projects::project_dir;
 use crate::shared;
 
 const AGENTS_DIR: &str = ".agents";
 const SKILLS_DIR: &str = "skills";
+
+/// Where kindric links the skill `name` of a zone whose folder is `folder`.
+pub(crate) fn skill_link(folder: &Path, name: &str) -> PathBuf {
+    folder.join(AGENTS_DIR).join(SKILLS_DIR).join(name)
+}
 
 /// Lays or takes back the skill links of the zones holding `directory`; returns the warnings.
 pub fn links(paths: &Paths, directory: &Path) -> Vec<String> {
@@ -56,11 +61,7 @@ fn wanted_skills(holder: &Holder, source: &Path, accounts: &[(String, bool)], wa
         return Vec::new();
     }
     let skills = shared::skills_in(source);
-    let refused: Vec<&str> = accounts
-        .iter()
-        .filter(|(account, closed)| !Reader { account, closed: *closed }.admits(&holder.accounts))
-        .map(|(account, _)| account.as_str())
-        .collect();
+    let refused = refused(holder, accounts);
     if !skills.is_empty() && !refused.is_empty() {
         warnings.push(format!(
             "skills of the project {} not given to Codex and OpenCode: the account {} would read them, and the zone is not for it",
@@ -116,7 +117,7 @@ fn sync(folder: &Path, source: &Path, skills: &[PathBuf]) -> io::Result<Vec<Stri
 
 /// A link kindric laid: it leads into the skills of the project. Read through the link too, for a
 /// junction of Windows whose target may be written in another form.
-fn is_ours(path: &Path, source: &Path) -> bool {
+pub(crate) fn is_ours(path: &Path, source: &Path) -> bool {
     let is_link = fs::read_link(path);
     if is_link.as_ref().is_ok_and(|target| target.starts_with(source)) {
         return true;

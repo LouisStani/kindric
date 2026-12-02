@@ -10,8 +10,8 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::agent::Agent;
-use crate::codex_project::{Placed, agent_accounts, place_link};
-use crate::memory::{Holder, Memory, Reader};
+use crate::codex_project::{Placed, agent_accounts, place_link, refused};
+use crate::memory::{Holder, Memory};
 use crate::paths::Paths;
 use crate::projects;
 
@@ -19,6 +19,11 @@ use crate::projects;
 const BUILT_DIR: &str = "opencode-projects";
 const OPENCODE_DIR: &str = ".opencode";
 const CONFIG_FILE: &str = "opencode.json";
+
+/// Where kindric links the servers of a zone for OpenCode, and the folder of the files it links.
+pub(crate) fn opencode_spot(paths: &Paths, folder: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    Some((folder.join(OPENCODE_DIR).join(CONFIG_FILE), paths.kindric_data_dir()?.join(BUILT_DIR)))
+}
 
 /// Lays or takes back the links of the zones holding `directory`; returns the warnings.
 pub fn links(paths: &Paths, directory: &Path) -> Vec<String> {
@@ -69,11 +74,7 @@ fn servers_for_opencode(paths: &Paths, holder: &Holder, accounts: &[(String, boo
     if servers.is_empty() {
         return None;
     }
-    let refused: Vec<&str> = accounts
-        .iter()
-        .filter(|(account, closed)| !Reader { account, closed: *closed }.admits(&holder.accounts))
-        .map(|(account, _)| account.as_str())
-        .collect();
+    let refused = refused(holder, accounts);
     if !refused.is_empty() {
         warnings.push(format!(
             "MCP servers of the project {} not given to OpenCode: the OpenCode account {} would read them, and the zone is not for it",
@@ -108,7 +109,7 @@ fn opencode_of(servers: &Map<String, Value>) -> (Map<String, Value>, Vec<String>
     (mcp, warnings)
 }
 
-fn server_of(config: &Value) -> Result<(Value, Vec<String>), String> {
+pub(crate) fn server_of(config: &Value) -> Result<(Value, Vec<String>), String> {
     let config = config.as_object().ok_or("its settings are not an object")?;
     if let Some(kind) = config.get("type").and_then(Value::as_str).filter(|kind| !matches!(*kind, "stdio" | "http")) {
         return Err(format!("type {kind} is not one OpenCode runs"));
