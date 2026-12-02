@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod artifact_page;
 mod claim;
 mod history;
 mod layout;
@@ -102,6 +103,8 @@ struct Shared {
     outbox: outbox::Outbox,
     /// The searches of Ctrl+Shift+F: a newer one makes the older stop.
     searches: history::Searches,
+    /// The HTML artifact shown in the artifacts window, the only folder its protocol reads.
+    artifact_page: artifact_page::Opened,
 }
 
 /// The Claude Code shown in a terminal over a dialog: asking whether a folder is trusted, or
@@ -1338,6 +1341,8 @@ struct ArtifactFile {
     /// Seconds since 1970.
     modified: u64,
     image: bool,
+    /// An HTML file, shown by kindric itself (`artifact_page`).
+    page: bool,
     /// Kept by a session since the window was last opened.
     new: bool,
 }
@@ -1405,6 +1410,7 @@ fn artifacts_view(shared: State<'_, Shared>, project: Option<String>) -> Result<
                     name: file.name.clone(),
                     modified: file.modified,
                     image: images::is_image_name(&file.name),
+                    page: artifact_page::is_page_name(&file.name),
                     new: unseen.iter().any(|kept| kept.group == file.group && kept.name == file.name),
                 })
                 .collect();
@@ -1510,6 +1516,14 @@ fn open_artifact(project: Option<String>, group: Option<String>, name: String) -
     // Reaped in the background: the opener ends once it has handed the file over.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Shows the kept HTML file in the artifacts window: from now on the `kdpage` protocol serves its
+/// folder, and only that. Gives the name to load it by.
+#[tauri::command(async)]
+fn show_artifact_page(shared: State<'_, Shared>, project: Option<String>, group: Option<String>, name: String) -> Result<String, String> {
+    let path = artifacts::file_path(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name)?;
+    shared.artifact_page.show(&path)
 }
 
 /// The images the last turn of `session` proposed; none when the files cannot be found.
@@ -2104,10 +2118,17 @@ fn main() -> ExitCode {
         stats_reading: Mutex::new(()),
         outbox: outbox::Outbox::default(),
         searches: history::Searches::default(),
+        artifact_page: artifact_page::Opened::default(),
     };
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(shared)
+        .register_asynchronous_uri_scheme_protocol(artifact_page::SCHEME, |context, request, responder| {
+            let app = context.app_handle().clone();
+            let path = request.uri().path().to_string();
+            // Off the webview's thread: a page may ask for large files.
+            std::thread::spawn(move || responder.respond(app.state::<Shared>().artifact_page.respond(&path)));
+        })
         .invoke_handler(tauri::generate_handler![
             current_list,
             take_outbox,
@@ -2177,6 +2198,7 @@ fn main() -> ExitCode {
             delete_artifact,
             artifact_bytes,
             open_artifact,
+            show_artifact_page,
             open_trust,
             open_login,
             account_statuses,

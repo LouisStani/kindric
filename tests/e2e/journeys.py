@@ -1184,6 +1184,64 @@ class ArtifactsWindow(Journey):
         wait_until("the group gone, its file back in unsorted", lambda: artifact_heads(driver) == ["unsorted · 2"])
 
 
+# A kept page, its style and its script: the script writes what the page could reach.
+PAGE_FILES = {
+    "page.html": """<!DOCTYPE html>
+<html><head><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script></head>
+<body><p id="hello">hello from the page</p><p id="reach"></p></body></html>
+""",
+    "style.css": "#hello { color: rgb(1, 2, 3); }\n",
+    "app.js": """const reach = {};
+try { reach.parent = typeof window.parent.__TAURI__; } catch { reach.parent = "refused"; }
+reach.own = typeof window.__TAURI__;
+try { localStorage.setItem("kept", "1"); reach.storage = "kept"; } catch { reach.storage = "refused"; }
+for (const [what, url] of [["network", "http://127.0.0.1:4444/status"], ["ipc", "ipc://localhost/current_list"]]) {
+  try { await fetch(url, { mode: "no-cors" }); reach[what] = "reached"; } catch { reach[what] = "refused"; }
+}
+document.getElementById("reach").textContent = JSON.stringify(reach);
+""",
+}
+
+
+class ArtifactPageInKindric(Journey):
+    """A kept HTML file opens inside the artifacts window (decision 608): its style and its module
+    load from its folder, it reaches neither kindric's commands nor the network and keeps nothing, and Escape pressed
+    in the page goes back to the list."""
+
+    started = [("pager", "make touch:page.html touch:style.css touch:app.js work:0")]
+
+    @classmethod
+    def prepare(cls) -> None:
+        if os.path.exists(OPENED):
+            os.remove(OPENED)
+
+    def test_a_page_opens_in_its_sandbox(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        wait_until("the files of the session", lambda: all(os.path.exists(os.path.join(PROJECT, name)) for name in PAGE_FILES))
+        for name, text in PAGE_FILES.items():
+            with open(os.path.join(PROJECT, name), "w") as out:
+                out.write(text)
+            mcp_call(session_id_of("pager"), "keep_artifact", {"path": name, "for": "user"})
+
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("the artifacts window", lambda: dialog_open(driver, "artifacts"))
+        wait_until("the three files", lambda: artifact_heads(driver) == ["unsorted · 3"])
+        driver.click(artifact_row(driver, "page.html"))
+        frame = wait_until("the page's frame", lambda: driver.find_all("#artifacts iframe.artifact-page") or None)[0]
+        self.assertEqual(driver.attribute(frame, "sandbox"), "allow-scripts allow-forms")
+        self.assertEqual(opened(), [], "a page is not handed to the system's app")
+
+        driver.frame(frame)
+        reach = wait_until("the page's script", lambda: driver.text(driver.find("#reach")) or None)
+        self.assertEqual(json.loads(reach), {"parent": "refused", "own": "undefined", "storage": "refused", "network": "refused", "ipc": "refused"})
+        self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
+        driver.press(ESCAPE)
+        driver.parent_frame()
+        wait_until("back to the list", lambda: not driver.find_all("#artifacts iframe") and artifact_heads(driver) == ["unsorted · 3"])
+        self.assertTrue(dialog_open(driver, "artifacts"), "Escape in the page goes back to the list, not out of the window")
+
+
 # When the fake claude says the login of the account runs out, and its log of `auth login`.
 LOGIN_EXPIRES = os.path.join(ACCOUNT_DIR, "fake/login-expires")
 LOGINS = os.path.join(ACCOUNT_DIR, "fake/logins.log")

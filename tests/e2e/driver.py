@@ -107,6 +107,14 @@ class Driver:
         """Runs a function body in the page; its return value comes back."""
         return self._command("POST", "/execute/sync", {"script": body, "args": list(args)})
 
+    def frame(self, element: str) -> None:
+        """Commands go to the page inside the frame `element` from now on."""
+        self._command("POST", "/frame", {"id": {ELEMENT_KEY: element}})
+
+    def parent_frame(self) -> None:
+        """Commands go back to the page holding the current frame."""
+        self._command("POST", "/frame/parent", {})
+
     def resize(self, width: int, height: int) -> None:
         """Sets the size of the app's window, in CSS pixels."""
         self._command("POST", "/window/rect", {"width": width, "height": height})

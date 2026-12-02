@@ -1070,6 +1070,11 @@ input:focus, select:focus {
   width: min(760px, 90vw);
 }
 
+/* A kept HTML file takes nearly the whole window. */
+#artifacts.showing-page {
+  width: 94vw;
+}
+
 .artifacts-head {
   display: flex;
   align-items: center;
@@ -1176,6 +1181,16 @@ input:focus, select:focus {
   max-height: 60vh;
   margin: 0 auto;
   object-fit: contain;
+}
+
+/* White below a page that sets no background, as in a browser. */
+.artifact-view iframe.artifact-page {
+  display: block;
+  width: 100%;
+  height: 78vh;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #ffffff;
 }
 
 .artifact-caption, .artifact-confirm {

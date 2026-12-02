@@ -4,7 +4,11 @@
 
 import { imageType } from "./panes.js";
 
-const { invoke } = window.__TAURI__.core;
+const { invoke, convertFileSrc } = window.__TAURI__.core;
+// The protocol Rust serves a kept HTML file by (artifact_page.rs).
+const PAGE_SCHEME = "kdpage";
+// What the page may do in its frame: run its scripts and its forms, nothing outside the frame.
+const PAGE_SANDBOX = "allow-scripts allow-forms";
 
 const HINT = "a add · enter open · m move · n new group · r rename the group · del delete · esc close";
 // A press that moves less than this is a click, not a drag.
@@ -41,6 +45,8 @@ export class ArtifactsWindow {
     this.selected = 0;
     // "list", or a step over it: "view", "move", "name", "confirm".
     this.mode = "list";
+    // The frame of the HTML file shown, while one is.
+    this.frame = null;
     this.choices = [];
     this.choice = 0;
     this.naming = null;
@@ -60,6 +66,10 @@ export class ArtifactsWindow {
       this.back();
     });
     dialog.addEventListener("close", () => this.forgetThumbnails());
+    // Escape pressed inside a page: its frame keeps the keys, Rust's script there tells us.
+    window.addEventListener("message", (event) => {
+      if (this.frame && event.source === this.frame.contentWindow && event.data === "kindric:back") this.back();
+    });
   }
 
   // `project` is the folder of the visible tab's project, null for "other".
@@ -125,6 +135,7 @@ export class ArtifactsWindow {
   }
 
   render() {
+    if (this.mode !== "view") this.leavePage();
     this.hint.textContent = this.mode === "list" ? HINT : "esc back";
     // The keys reach the window only while it has the focus (a form takes it to type a name).
     if (this.mode !== "name") this.dialog.focus({ preventScroll: true });
@@ -197,6 +208,7 @@ export class ArtifactsWindow {
   async renderView() {
     const file = this.currentFile();
     if (!file) return;
+    if (file.page) return this.renderPage(file);
     const url = await this.thumbnail(file);
     const view = element("div", "artifact-view");
     if (url) view.append(Object.assign(element("img"), { src: url, alt: file.name }));
@@ -204,6 +216,36 @@ export class ArtifactsWindow {
     view.append(element("p", "artifact-caption", file.group ? `${file.group}/${file.name}` : file.name));
     view.onclick = () => this.back();
     this.body.replaceChildren(view);
+  }
+
+  // A kept HTML file, in a sandboxed frame: it reaches neither kindric's commands nor the network.
+  async renderPage(file) {
+    let name;
+    try {
+      name = await invoke("show_artifact_page", this.args({ group: file.group, name: file.name }));
+    } catch (error) {
+      this.body.replaceChildren(element("p", "muted", `${error}`));
+      return;
+    }
+    if (this.mode !== "view") return;
+    const frame = element("iframe", "artifact-page");
+    frame.setAttribute("sandbox", PAGE_SANDBOX);
+    frame.title = file.name;
+    frame.src = convertFileSrc(name, PAGE_SCHEME);
+    // The page gets the keys at once (a page judged with the keyboard needs them).
+    frame.onload = () => frame.focus();
+    const caption = element("p", "artifact-caption", file.group ? `${file.group}/${file.name}` : file.name);
+    caption.onclick = () => this.back();
+    const view = element("div", "artifact-view");
+    view.append(frame, caption);
+    this.frame = frame;
+    this.dialog.classList.add("showing-page");
+    this.body.replaceChildren(view);
+  }
+
+  leavePage() {
+    this.frame = null;
+    this.dialog.classList.remove("showing-page");
   }
 
   renderChoices() {
@@ -280,7 +322,7 @@ export class ArtifactsWindow {
   }
 
   async openFile(file) {
-    if (file.image) {
+    if (file.image || file.page) {
       this.mode = "view";
       this.render();
       return;
