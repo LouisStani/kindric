@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, zoneOf, linkTarget, delegatePrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, zoneOf, linkTarget, delegatePrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -304,4 +304,33 @@ test("a card shows the lines in question, or the first lines of text with their 
   assert.deepEqual(noteLines(text, [], 2).map((line) => line.text), ["- one", "- two ~/gone"]);
   assert.deepEqual(noteLines("no header\nx", []).map((line) => line.number), [1, 2]);
   assert.deepEqual(noteLines(text, [99]), []);
+});
+
+// ----- The gas (decision 586) -----
+
+test("a galaxy's gas is puffs around its systems, a small project's fewer around its sun, the same each time", () => {
+  const scene = buildScene(memory());
+  const again = buildScene(memory());
+  const galaxy = scene.projects.find((project) => project.name === "big");
+  const small = scene.projects.find((project) => project.name === "small");
+  assert.equal(galaxy.puffs.length, 64);
+  assert.equal(small.puffs.length, 16);
+  assert.equal(galaxy.puffs.filter((puff) => puff.dark).length, 9);
+  assert.deepEqual(again.projects.find((project) => project.name === "big").puffs, galaxy.puffs);
+  for (const project of [galaxy, small]) {
+    for (const puff of project.puffs) {
+      const at = puffPoint(project, puff, 0);
+      const away = Math.hypot(at.x - project.center.x, at.y - project.center.y, at.z - project.center.z);
+      assert.ok(away <= project.radius * 1.6, `${project.name}: a puff ${away.toFixed(0)} away, radius ${project.radius.toFixed(0)}`);
+    }
+  }
+  // It turns with the galaxy: the same distance from its middle later.
+  const [first] = galaxy.puffs;
+  const distance = (clock) => {
+    const at = puffPoint(galaxy, first, clock);
+    return Math.hypot(at.x - galaxy.center.x, at.y - galaxy.center.y, at.z - galaxy.center.z);
+  };
+  assert.ok(Math.abs(distance(0) - distance(40)) < 1e-6);
+  assert.notDeepEqual(puffPoint(galaxy, first, 0), puffPoint(galaxy, first, 40));
+  assert.equal(gasPuffs(small, seeded(1)).length, 16);
 });

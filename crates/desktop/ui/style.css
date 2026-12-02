@@ -2076,9 +2076,6 @@ input:focus, select:focus {
   scrollbar-color: var(--atlas-edge) transparent;
 }
 .atlas-problems[hidden] { display: none; }
-.atlas-problems h3 { margin: 4px 0 4px 14px; font-size: 11px; font-weight: normal; letter-spacing: 0.04em; }
-.atlas-problems-broken h3 { color: var(--error); }
-.atlas-problems-doubt h3 { color: var(--waiting); }
 .atlas-problems ol { margin: 0 0 8px; padding: 0; list-style: none; }
 /* A line: where, then what, quiet; the problem the reader shows gets a thin bar of its color. */
 .atlas-problems button {
@@ -2110,17 +2107,28 @@ input:focus, select:focus {
 .atlas-note .atlas-actions button:focus { outline: 2px solid var(--text-strong); outline-offset: 2px; }
 .atlas-note .atlas-problem-broken { color: var(--error); }
 .atlas-note .atlas-problem-doubt { color: var(--waiting); }
-/* The headings of the list open the sorting (decision 574). */
-.atlas-problems h3 button.atlas-problems-sort {
-  display: inline;
-  width: auto;
-  padding: 0;
-  border: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
+/* On top of the list, the button that sorts them a note at a time (decision 574). */
+.atlas-problems .atlas-problems-sort {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: calc(100% - 16px);
+  margin: 2px 8px 10px 12px;
+  padding: 7px 12px;
+  border: 1px solid var(--active);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--active) 22%, transparent);
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 600;
 }
-.atlas-problems h3 button.atlas-problems-sort:hover, .atlas-problems h3 button.atlas-problems-sort:focus-visible { background: none; text-decoration: underline; }
+.atlas-problems .atlas-problems-sort span { color: var(--waiting); font-weight: 700; }
+.atlas-problems .atlas-problems-sort:hover, .atlas-problems .atlas-problems-sort:focus-visible { background: var(--active); outline: none; }
+.atlas-problems .atlas-problems-sort:hover span, .atlas-problems .atlas-problems-sort:focus-visible span { color: var(--on-active); }
+/* A dot of its color before each problem: red broken, amber to check. */
+.atlas-problems li .atlas-problem-where::before { content: "● "; font-size: 8px; vertical-align: 2px; }
+.atlas-problems-broken .atlas-problem-where::before { color: var(--error); }
+.atlas-problems-doubt .atlas-problem-where::before { color: var(--waiting); }
 
 /* Sorting, a note at a time: a card in the middle, the sky dimmed behind it. */
 .atlas-triage {
