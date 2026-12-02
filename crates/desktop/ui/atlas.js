@@ -56,7 +56,7 @@ const USED = "#7dffa8";
 const BROKEN = "255,74,61";
 const DOUBT = "255,176,46";
 // How bright a sound note stays once the problems are read.
-const SOUND_DIM = 0.3;
+const SOUND_DIM = 0.75;
 const LEVEL_NAMES = { broken: "broken", doubt: "to check" };
 const ACTION_NAMES = { archive: "put away", relink: "pick the right note", unlink: "remove the link", delegate: "give it to Claude", dismiss: "not a problem" };
 
@@ -1512,10 +1512,7 @@ export class AtlasWindow {
     shapePath(context, body.sx, body.sy, r, look);
     context.clip();
     if (texture) {
-      const scale = (r * 2) / 300;
-      const width = 400 * scale;
-      const shift = ((((turn * 60) % 400) + 400) % 400) * scale;
-      for (let k = -1; k <= 1; k += 1) context.drawImage(texture.canvas, body.sx - r - shift + k * width, body.sy - r, width, r * 2);
+      this.fillWith(texture.canvas, body, look, turn);
       if (look.lost) {
         context.globalCompositeOperation = "saturation";
         context.fillStyle = "#808080";
@@ -1529,17 +1526,29 @@ export class AtlasWindow {
     context.restore();
     shade(context, body.sx, body.sy, r, Math.cos(angle), Math.sin(angle), look.type === "lava" ? { ...look, type: "rock" } : look);
     if (texture?.glow) {
-      const scale = (r * 2) / 300;
-      const width = 400 * scale;
-      const shift = ((((turn * 60) % 400) + 400) % 400) * scale;
       context.save();
       shapePath(context, body.sx, body.sy, r, look);
       context.clip();
       context.globalCompositeOperation = "lighter";
       context.globalAlpha *= 0.8;
-      for (let k = -1; k <= 1; k += 1) context.drawImage(texture.glow, body.sx - r - shift + k * width, body.sy - r, width, r * 2);
+      this.fillWith(texture.glow, body, look, turn);
       context.restore();
     }
+  }
+
+  // A planet seen up close, filled with its texture turning: a repeated pattern rather than copies
+  // side by side, which left a seam between them. Each planet starts elsewhere in the texture, one
+  // in two upside down, so that two planets of a kind do not look the same.
+  fillWith(image, body, look, turn) {
+    const context = this.context;
+    const r = body.pr;
+    const scale = (r * 2) / 300;
+    const flip = look.variant % 2 === 1 ? -1 : 1;
+    const shift = ((((turn * 60 + look.variant * 97) % 400) + 400) % 400) * scale;
+    const pattern = context.createPattern(image, "repeat");
+    pattern.setTransform(new DOMMatrix([scale, 0, 0, scale * flip, body.sx - r - shift, flip > 0 ? body.sy - r : body.sy + r]));
+    context.fillStyle = pattern;
+    context.fillRect(body.sx - r, body.sy - r, r * 2, r * 2);
   }
 
   // A name, its count beside it in a quieter tone, and lines under it (what is wrong, what was found).
