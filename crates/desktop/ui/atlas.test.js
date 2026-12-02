@@ -204,7 +204,10 @@ test("the zone and the link come from a finding, and one session is asked to fix
   assert.equal(prompt[0], "The memory of kindric, in /home/u/.kindric/memory, has 2 problems found by its health check:");
   // The broken ones first, each with its file, its line and what is wrong.
   assert.deepEqual(prompt.slice(1, 3), ["- projets/api/INDEX.md:4 : INDEX.md names a missing file: status/gone.md", "- projets/api/knowledge/fiche.md : 126 KB: long for an agent to read"]);
-  assert.ok(prompt.includes("Never change a decision (decisions/), nor a note written by the user (no header, or author: human)."));
+  assert.ok(prompt.some((line) => line.startsWith("Never change a decision (decisions/), nor a note written by the user") && line.includes("INDEX.md files are the exception")));
+  // A skill is not split: it only loads its own file. A supersedes is in a decision: left alone.
+  assert.ok(prompt.some((line) => line.includes("outside projets/ (a skill, a global note), leave it as it is")));
+  assert.ok(prompt.includes("- a supersedes naming no file: it is in a decision, leave it;"));
   assert.match(prompt[prompt.length - 1], /^When you are done, tell me what you changed/);
 });
 

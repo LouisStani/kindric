@@ -68,6 +68,9 @@ export class Triage {
     this.kind = null;
     this.path = cards.some((card) => card.path === path) ? path : cards[0].path;
     this.paused = false;
+    // The atlas may have been opened again on the question or the choices: none is left over.
+    this.asking = false;
+    this.choices = null;
     this.atlas.enterTriage();
     this.root.hidden = false;
     this.show();
@@ -291,6 +294,8 @@ export class Triage {
   }
 
   ask() {
+    // Not while an action is under way: its result would land on the question.
+    if (this.busy) return;
     this.asking = true;
     this.choices = null;
     this.show();

@@ -658,11 +658,12 @@ export function fixAllPrompt(findings, root) {
     "",
     "Fix them, note by note:",
     "- a status note left alone, or pointing to paths or session folders that are gone: if its work is over, move it to the status/archive/ folder of its project, take the lines naming it out of the project's INDEX.md and make sure INDEX.md has one line for the archive folder; if the work goes on, bring the note up to date;",
-    "- a note too long for an agent: split it by subject into smaller notes in the same folder, keep every fact, give each new note its line in the zone's INDEX.md;",
-    "- a dead link, a missing file named in INDEX.md, a supersedes naming no file: point it to the right note, or turn it into plain text;",
+    "- a note too long for an agent, under projets/: split it by subject into smaller notes in the same folder, keep every fact, give each new note its line in the zone's INDEX.md; outside projets/ (a skill, a global note), leave it as it is: a skill only loads its own file;",
+    "- a dead link, or a missing file named in INDEX.md: point it to the right note, or turn it into plain text;",
+    "- a supersedes naming no file: it is in a decision, leave it;",
     "- a note INDEX.md does not name: add its line to INDEX.md;",
     "- a lesson given again: leave it as it is, it records a mistake made twice.",
-    "Never change a decision (decisions/), nor a note written by the user (no header, or author: human).",
+    "Never change a decision (decisions/), nor a note written by the user (no header, or author: human). The INDEX.md files are the exception: their lines may always be added, fixed or taken out.",
     "When you are done, tell me what you changed, note by note, and what you left and why.",
   ].join("\n");
 }
