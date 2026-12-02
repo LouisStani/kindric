@@ -255,8 +255,10 @@ pub(crate) fn md_words(line: &str) -> Vec<(usize, &str)> {
 
 /// The files a line of an index names, from the index's folder: `knowledge/a.md, b.md` names
 /// `knowledge/b.md` too, but `knowledge/a.md : the end of INDEX.md` does not name
-/// `knowledge/INDEX.md`.
+/// `knowledge/INDEX.md`. What follows ` : ` describes the files: a file it speaks of
+/// (`no CLAUDE.md without an account`) is not named by the line.
 fn named_files(line: &str) -> Vec<String> {
+    let line = line.split_once(" : ").map_or(line, |(files, _)| files);
     let mut previous: Option<(usize, String)> = None;
     let mut files = Vec::new();
     for (start, word) in md_words(line) {
@@ -404,20 +406,48 @@ fn in_job_folder(path: &str) -> bool {
     path.split('/').collect::<Vec<_>>().windows(3).any(|parts| parts[0] == "jobs" && !parts[1].is_empty() && parts[1].chars().all(|character| character.is_ascii_hexdigit()))
 }
 
+/// The file a cited path stands for, `~/` being `home`.
+fn cited_file(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+/// How many words after a cited path may still belong to its name.
+const SPACED_WORDS: usize = 8;
+
+/// Whether a path cut at a space, `~/reports/Gagner` in `~/reports/Gagner des abonnés.md, notes`,
+/// is the start of the name of a file that is there: the words after it are added one by one, in
+/// a folder that is there.
+fn names_a_spaced_file(line: &str, path: &str, home: &Path) -> bool {
+    let Some(at) = line.find(path) else {
+        return false;
+    };
+    let rest = &line[at + path.len()..];
+    if !rest.starts_with(' ') || !cited_file(path, home).parent().is_some_and(Path::is_dir) {
+        return false;
+    }
+    let mut name = path.to_owned();
+    for word in rest.split(' ').skip(1).take(SPACED_WORDS) {
+        name.push(' ');
+        name.push_str(word);
+        let whole = name.trim_end_matches(['.', ':', ',', ';', ')', '`', '»', '"', '\'']);
+        if fs::symlink_metadata(cited_file(whole, home)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn cited_paths_gone(status: &Note, home: &Path) -> Vec<Finding> {
     status
         .text
         .lines()
         .enumerate()
-        .flat_map(|(number, line)| cited_paths(line).into_iter().map(move |path| (number + 1, path)))
-        .filter(|(_, path)| {
-            let file = match path.strip_prefix("~/") {
-                Some(rest) => home.join(rest),
-                None => PathBuf::from(path),
-            };
-            fs::symlink_metadata(file).is_err()
-        })
-        .map(|(number, path)| {
+        .flat_map(|(number, line)| cited_paths(line).into_iter().map(move |path| (number + 1, line, path)))
+        .filter(|(_, line, path)| fs::symlink_metadata(cited_file(path, home)).is_err() && !names_a_spaced_file(line, path, home))
+        .map(|(number, _, path)| {
             let kind = if in_job_folder(&path) { Kind::JobFolderGone } else { Kind::CitedPathGone };
             status.finding(Some(number), kind, path)
         })
@@ -567,6 +597,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_spoken_of_in_the_description_of_an_index_line_is_not_named_by_it() {
+        let root = scratch("index-words");
+        write(&root, "projets/api/INDEX.md", "- [decisions/001.md](decisions/001.md) : no CLAUDE.md without an account
+- status/gone.md : finished
+");
+        write(&root, "projets/api/decisions/001.md", "a choice");
+        let findings = check(&root, &root, day("2026-12-01"));
+        assert_eq!(kinds(&findings), vec![(Kind::IndexedMissing, "projets/api/INDEX.md", "status/gone.md")]);
+    }
+
+    #[test]
     fn a_note_its_index_does_not_name_is_broken() {
         let root = scratch("lost");
         write(&root, "projets/api/INDEX.md", "- knowledge/a.md : a\n");
@@ -616,6 +657,20 @@ mod tests {
         let findings = check(&root, &home, day("2026-12-01"));
         assert_eq!(kinds(&findings), vec![(Kind::CitedPathGone, "projets/api/status/api.md", "~/gone/louis")]);
         assert_eq!(findings[0].line, Some(4));
+    }
+
+    #[test]
+    fn a_cited_file_whose_name_holds_spaces_is_there() {
+        let root = scratch("spaced");
+        let home = root.join("home");
+        write(&home, "reports/Gagner des abonnés.md", "here");
+        let status = "---\nupdated: 2026-12-01\n---\n- study → ~/reports/Gagner des abonnés.md, notes in notes/\n- lost: ~/reports/Perdu des choses.md\n- cut: ~/reports/Gagner, des abonnés.md\n";
+        write(&root, "projets/api/INDEX.md", "- status/ : all\n");
+        write(&root, "projets/api/status/api.md", status);
+        let findings = check(&root, &home, day("2026-12-01"));
+        // Ended by a comma, a path does not go on with the words after it.
+        assert_eq!(kinds(&findings), vec![(Kind::CitedPathGone, "projets/api/status/api.md", "~/reports/Perdu"), (Kind::CitedPathGone, "projets/api/status/api.md", "~/reports/Gagner")]);
+        assert_eq!(findings.iter().map(|finding| finding.line).collect::<Vec<_>>(), vec![Some(5), Some(6)]);
     }
 
     #[test]
