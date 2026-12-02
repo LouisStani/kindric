@@ -179,3 +179,14 @@ export class UndoStack {
     this.entries = [];
   }
 }
+
+// A home folder written `~`, as the folders are elsewhere in the page: `/home/<user>`,
+// `/Users/<user>` (macOS) or `C:\Users\<user>` (Windows).
+export function homeShort(directory) {
+  return directory.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=$|[/\\])/, "~");
+}
+
+// An open session as the page lists it: its title, then its account and folder.
+export function sessionChoice(session) {
+  return { title: session.title, detail: `${session.account} · ${homeShort(session.directory)}` };
+}

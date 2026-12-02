@@ -238,8 +238,9 @@
       <span class="muted">account</span>
       <div class="groups-accounts"></div>
       <label class="groups-folder"><span class="muted">in</span> <input name="directory" placeholder="~/a/folder" spellcheck="false" autocomplete="off"></label>
-      <select class="groups-sessions" aria-label="from an open session"></select>
+      <button type="button" class="groups-from-button" aria-haspopup="listbox" aria-expanded="false">from an open session…</button>
       <ol class="suggestions" hidden></ol>
+      <ol class="groups-from-list" role="listbox" aria-label="open sessions" hidden></ol>
     </form>
     <p class="groups-summary"></p>
     <div class="groups-body">

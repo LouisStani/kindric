@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { UndoStack, agentLetter, changedAccounts, consequence, describe, differences, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, stateText, summary, waitingSessions } from "./groups-board.js";
+import { UndoStack, agentLetter, changedAccounts, consequence, describe, differences, homeShort, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, sessionChoice, stateText, summary, waitingSessions } from "./groups-board.js";
 
 // The shape `effective` sends, as kindric-accounts' test of it fixes it.
 const item = (kind, name, origin, state = "given") => ({ kind, name, origin, state });
@@ -138,4 +138,13 @@ test("undo takes the last change first, gives a refused one back, and forgets be
   assert.equal(stack.pop(), "c");
   assert.equal(stack.pop(), "b");
   assert.equal(stack.pop(), null);
+});
+
+test("an open session reads as its title, then its account and its folder from ~", () => {
+  assert.deepEqual(sessionChoice({ title: "todo features list", account: "lystriq", directory: "/home/lystriq/Dev/Proj/kindric" }), { title: "todo features list", detail: "lystriq · ~/Dev/Proj/kindric" });
+  assert.equal(homeShort("/home/lystriq"), "~");
+  assert.equal(homeShort("/Users/ana/work"), "~/work");
+  assert.equal(homeShort("C:\\Users\\ana\\work"), "~\\work");
+  assert.equal(homeShort("/tmp/kindric-trust-app"), "/tmp/kindric-trust-app");
+  assert.equal(homeShort("/homes/x"), "/homes/x");
 });

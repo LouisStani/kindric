@@ -14,6 +14,7 @@ import {
   consequence,
   describe,
   differences,
+  homeShort,
   linkWarning,
   listed,
   originText,
@@ -21,6 +22,7 @@ import {
   projectBadges,
   reachLetters,
   rows,
+  sessionChoice,
   stateText,
   summary,
   waitingSessions,
@@ -58,7 +60,10 @@ export class GroupsPage {
     this.form = dialog.querySelector(".groups-pick");
     this.directory = this.form.elements.directory;
     this.folder = new DirectoryField(this.directory, dialog.querySelector(".groups-pick .suggestions"));
-    this.sessions = dialog.querySelector(".groups-sessions");
+    this.fromButton = dialog.querySelector(".groups-from-button");
+    this.fromList = dialog.querySelector(".groups-from-list");
+    this.openSessions = [];
+    this.fromIndex = -1;
     this.summaryLine = dialog.querySelector(".groups-summary");
     this.table = dialog.querySelector(".groups-table");
     this.others = dialog.querySelector(".groups-others");
@@ -111,7 +116,9 @@ export class GroupsPage {
       event.preventDefault();
       this.show();
     });
-    this.sessions.addEventListener("change", () => this.fromSession());
+    this.fromButton.addEventListener("click", () => this.toggleFrom(this.fromList.hidden));
+    this.fromButton.addEventListener("keydown", (event) => this.onFromKey(event));
+    this.fromButton.addEventListener("blur", () => this.toggleFrom(false));
   }
 
   // Shows the view `name`: "groups", "projects" or "session".
@@ -523,25 +530,58 @@ export class GroupsPage {
   }
 
   renderSessions(all) {
-    const sessions = all.filter((session) => !session.hidden);
-    const first = element("option", "", "from an open session…");
-    first.value = "";
-    this.sessions.replaceChildren(
-      first,
-      ...sessions.map((session, index) => {
-        const option = element("option", "", `${session.title} · ${session.account} · ${session.directory}`);
-        option.value = String(index);
-        return option;
-      }),
-    );
-    this.openSessions = sessions;
+    this.openSessions = all.filter((session) => !session.hidden);
+    this.fromButton.disabled = this.openSessions.length === 0;
+    this.toggleFrom(false);
   }
 
-  fromSession() {
-    const session = this.openSessions[Number(this.sessions.value)];
+  // The open sessions under the button, drawn by the page so that they follow the theme.
+  toggleFrom(open) {
+    this.fromIndex = open ? Math.max(this.fromIndex, 0) : -1;
+    this.fromList.hidden = !open || this.openSessions.length === 0;
+    this.fromButton.setAttribute("aria-expanded", String(!this.fromList.hidden));
+    if (this.fromList.hidden) return;
+    this.fromList.replaceChildren(
+      ...this.openSessions.map((session, index) => {
+        const { title, detail } = sessionChoice(session);
+        const entry = element("li", index === this.fromIndex ? "groups-from-item selected" : "groups-from-item");
+        entry.setAttribute("role", "option");
+        entry.setAttribute("aria-selected", String(index === this.fromIndex));
+        entry.append(element("span", "groups-from-title", title), element("span", "groups-from-detail", detail));
+        // Keeps the focus on the button, whose blur closes the list.
+        entry.addEventListener("mousedown", (event) => event.preventDefault());
+        entry.addEventListener("click", () => this.fromSession(index));
+        return entry;
+      }),
+    );
+    this.fromList.children[this.fromIndex]?.scrollIntoView({ block: "nearest" });
+  }
+
+  // Down and Up open the list and move in it, Enter takes the session, Escape closes the list
+  // without closing the page.
+  onFromKey(event) {
+    const open = !this.fromList.hidden;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const count = this.openSessions.length;
+      if (open && count) this.fromIndex = (this.fromIndex + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+      this.toggleFrom(true);
+    } else if (event.key === "Enter" && open) {
+      event.preventDefault();
+      this.fromSession(this.fromIndex);
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.toggleFrom(false);
+    }
+  }
+
+  fromSession(index) {
+    const session = this.openSessions[index];
+    this.toggleFrom(false);
     if (!session) return;
     this.account = session.account;
-    this.directory.value = session.directory;
+    this.directory.value = homeShort(session.directory);
     this.renderAccounts();
     this.show();
   }

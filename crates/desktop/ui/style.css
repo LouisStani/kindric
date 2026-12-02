@@ -1866,8 +1866,80 @@ input:focus, select:focus {
   min-width: 0;
 }
 
-.groups-sessions {
-  max-width: 280px;
+.groups-from-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 12px;
+  color: var(--muted);
+  background: var(--background);
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.groups-from-button::after {
+  content: "▾";
+  color: var(--faint-text);
+}
+
+.groups-from-button:hover,
+.groups-from-button[aria-expanded="true"] {
+  color: var(--text-strong);
+  border-color: var(--waiting);
+}
+
+.groups-from-button:disabled {
+  opacity: 0.5;
+}
+
+.groups-from-list {
+  flex-basis: 100%;
+  max-height: 320px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--raised);
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.groups-from-list[hidden] {
+  display: none;
+}
+
+.groups-from-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.groups-from-item:hover,
+.groups-from-item.selected {
+  background: var(--line);
+}
+
+.groups-from-item.selected {
+  box-shadow: inset 2px 0 0 var(--waiting);
+}
+
+.groups-from-title {
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groups-from-detail {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--faint-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .groups-summary {
