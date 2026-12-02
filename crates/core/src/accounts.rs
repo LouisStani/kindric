@@ -326,7 +326,7 @@ pub fn dir_of(paths: &Paths, account: &str, implicit_default: bool) -> PathBuf {
 }
 
 /// `claude` with the billing variables removed, as `kindric-accounts run` does.
-fn claude_command(claude: PathBuf) -> Command {
+pub(crate) fn claude_command(claude: PathBuf) -> Command {
     let mut command = Command::new(claude);
     for variable in launch::STRIPPED_ENV {
         command.env_remove(variable);

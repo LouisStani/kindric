@@ -620,6 +620,31 @@ fn marketplace_catalog(shared: State<'_, Shared>) -> Result<accounts::Catalog, S
     accounts::marketplace().map_err(|error| error.to_string())
 }
 
+/// Adds the plugin `id` of the directory to `group` once a session of `account` reviewed it and
+/// found nothing wrong; long (fetch, then a review of up to a few minutes).
+#[tauri::command(async)]
+fn marketplace_add(shared: State<'_, Shared>, account: String, group: String, id: String) -> Result<kindric_core::marketplace::AddResult, String> {
+    let _span = shared.trace.span("marketplace_add");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::marketplace::add(&paths, &account, &group, &id).map_err(|error| error.to_string())
+}
+
+/// Takes a plugin kindric added out of a group.
+#[tauri::command(async)]
+fn marketplace_remove(shared: State<'_, Shared>, group: String, slug: String) -> Result<(), String> {
+    let _span = shared.trace.span("marketplace_remove");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::marketplace::remove(&paths, &group, &slug).map_err(|error| error.to_string())
+}
+
+/// The plugins kindric added, group by group.
+#[tauri::command(async)]
+fn marketplace_installed(shared: State<'_, Shared>) -> Result<Vec<kindric_core::marketplace::Installed>, String> {
+    let _span = shared.trace.span("marketplace_installed");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::marketplace::installed(&paths).map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2153,6 +2178,9 @@ fn main() -> ExitCode {
             groups_change,
             groups_undo,
             marketplace_catalog,
+            marketplace_add,
+            marketplace_remove,
+            marketplace_installed,
             memory_zone,
             tabs,
             split_pane,

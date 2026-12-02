@@ -1918,6 +1918,81 @@ input:focus, select:focus {
   line-height: 1.5;
 }
 
+.market-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: var(--stroke) solid var(--line);
+}
+
+.market-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 10px;
+  color: var(--muted);
+  background: transparent;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: 999px;
+}
+
+button.market-group:hover:not(:disabled) {
+  color: var(--text-strong);
+  border-color: var(--waiting);
+}
+
+.market-group-in {
+  padding-right: 2px;
+  color: var(--done);
+  border-color: var(--done);
+}
+
+.market-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: var(--stroke) dashed var(--waiting);
+  border-radius: var(--radius);
+}
+
+.market-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.market-safe {
+  color: var(--done);
+}
+
+.market-finding {
+  padding-left: 10px;
+  font-size: 12px;
+  color: var(--text);
+  border-left: 2px solid var(--error);
+}
+
+.market-inside {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--raised);
+  border-radius: var(--radius);
+}
+
+.market-inside h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--waiting);
+}
+
 .market-version {
   margin-left: 8px;
   font-size: 12px;
