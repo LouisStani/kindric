@@ -391,7 +391,9 @@ A zone names its folders in the header of its `claude.md`, for example `director
 - the skills listed in `skills.md`, one name per line, as `memory:<name>`
 - `CLAUDE.md` and `AGENTS.md`, written in the zone's folder from its `claude.md`, so that the project still works without kindric
 
-A generated `CLAUDE.md` or `AGENTS.md` starts with a mark that holds the fingerprint of its text. A file without that mark, or edited by hand since, is never overwritten: the session starts with a warning instead. A session outside every zone receives `global/` and `setup/` only, and a line that offers to create a zone. An isolated account receives only `global/`, see below.
+A generated `CLAUDE.md` or `AGENTS.md` starts with a mark that holds the fingerprint of its text. A file without that mark, or edited by hand since, is never overwritten: the session starts with a warning instead. A session outside every zone receives `global/` and `setup/` only, and a line that offers to create a zone.
+
+A zone can be reserved to some accounts with a second line of its header, for example `accounts: pro`. Only these accounts receive it, and only in its folders. Another account that starts in them receives the zone above it if there is one, else what a session outside every zone does, without the offer to create a zone. A zone without `accounts:` never goes to an isolated account, see below.
 
 kindric-accounts warns when what a session opens at startup is above 30 KB. Nothing is cut. To change that size, write a number of KB from 1 to 1024 in `~/.config/kindric-accounts/memory-warning`, or use the settings of kindric. Subcommands of Claude Code that open no conversation (`claude mcp`, `claude agents`…) receive nothing.
 
@@ -455,9 +457,9 @@ An isolated account gives its MCP servers to no account outside its group and re
 
 Joining or leaving a closed group applies from the next launch. Sessions already running keep the servers they loaded: restart them, on the isolated account and on the others.
 
-Its sessions also get `permissions.deny` rules against reading and editing the folders of the accounts outside its group, the transcripts in `~/.claude/projects`, the folders of the groups it is not in, and the data and memory of kindric. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
+Its sessions also get `permissions.deny` rules against reading and editing the folders of the accounts outside its group, the transcripts in `~/.claude/projects`, the folders of the groups it is not in, the data of kindric, and its memory except the zones reserved to that account. Claude Code lets no rule open a folder inside a denied one, so the memory is denied entry by entry: a zone created while a session runs is kept out of it from the next one. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
 
-Its sessions also receive the files of `~/.kindric/memory/global`, if there are any, and nothing else from that folder. They do not load `~/CLAUDE.md`, which Claude Code would otherwise read for any folder under your home.
+Its sessions also receive the files of `~/.kindric/memory/global`, if there are any. In the folders of a zone reserved to that account (`accounts:`), they receive that zone too, as above but without `setup/`, and may read and write in it. Nothing else comes from that folder. They do not load `~/CLAUDE.md`, which Claude Code would otherwise read for any folder under your home.
 
 These are rules of Claude Code, not a wall. Its file tools and the file commands it recognizes in Bash obey them. A script that opens a file itself, or a `grep -r` run from inside the folder, does not. For a real barrier, run the account under another system user.
 
