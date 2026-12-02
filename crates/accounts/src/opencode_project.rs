@@ -20,9 +20,9 @@ const BUILT_DIR: &str = "opencode-projects";
 const OPENCODE_DIR: &str = ".opencode";
 const CONFIG_FILE: &str = "opencode.json";
 
-/// Where kindric links the servers of a zone for OpenCode, and the folder of the files it links.
-pub(crate) fn opencode_spot(paths: &Paths, folder: &Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    Some((folder.join(OPENCODE_DIR).join(CONFIG_FILE), paths.kindric_data_dir()?.join(BUILT_DIR)))
+/// Where kindric links the servers of `zone` for OpenCode, and the file it writes them in.
+pub(crate) fn opencode_spot(paths: &Paths, folder: &Path, zone: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    Some((folder.join(OPENCODE_DIR).join(CONFIG_FILE), paths.kindric_data_dir()?.join(BUILT_DIR).join(format!("{zone}.json"))))
 }
 
 /// Lays or takes back the links of the zones holding `directory`; returns the warnings.
