@@ -819,6 +819,32 @@ pub fn prepare_hooks(codex: &Path, dir: &Path, hooks: &usage::KindricHooks) -> V
     warnings
 }
 
+/// Whether `read`, an answer of `config/read`, trusts the project whose root is `root`.
+fn trusts(read: &Value, root: &Path) -> bool {
+    read.get("config")
+        .and_then(|config| config.get("projects"))
+        .and_then(|projects| projects.get(root.to_string_lossy().as_ref()))
+        .and_then(|project| project.get("trust_level"))
+        .and_then(Value::as_str)
+        == Some("trusted")
+}
+
+/// A warning when the Codex account `account` in `dir` does not trust the project of `directory`:
+/// its root of git, else the folder itself. Codex then leaves out the MCP servers kindric links
+/// in it. Trusting is the user's choice: it also lets Codex write in the folder.
+pub fn project_trust_warning(codex: &Path, dir: &Path, account: &str, directory: &Path) -> Option<String> {
+    let root = crate::codex_project::git_root(directory).map_or_else(|| directory.to_path_buf(), |(root, _)| root);
+    let read = app_server(codex, dir).and_then(|mut server| server.request("config/read", json!({ "includeLayers": false })));
+    match read {
+        Ok(read) if trusts(&read, &root) => None,
+        Ok(_) => Some(format!(
+            "{} is not trusted in {account}: Codex leaves out the MCP servers of its project (trusting it also lets Codex write in the folder)",
+            root.display()
+        )),
+        Err(error) => Some(format!("whether {account} trusts {} not read: {error}", root.display())),
+    }
+}
+
 /// The skills of the Codex account `name` in `dir`: those of `~/.codex/skills`, then those of its
 /// groups, as links in `<dir>/skills`, where Codex reads them. The link of 2.x to `~/.codex/skills`
 /// gives way to this folder.
@@ -1025,6 +1051,15 @@ pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>,
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_project_is_trusted_only_when_its_root_says_trusted() {
+        let read = json!({ "config": { "projects": { "/r": { "trust_level": "trusted" }, "/u": { "trust_level": "untrusted" } } } });
+        assert!(trusts(&read, Path::new("/r")));
+        assert!(!trusts(&read, Path::new("/u")));
+        assert!(!trusts(&read, Path::new("/r/sub")), "Codex reads the trust of the root");
+        assert!(!trusts(&json!({ "config": {} }), Path::new("/r")));
+    }
 
     #[test]
     fn codex_runs_without_the_keys_and_the_session_variables_of_the_shell() {

@@ -85,6 +85,14 @@ pub struct Zone {
     pub folder: PathBuf,
 }
 
+/// A zone whose folder holds a session's directory, and the accounts its header names.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub zone: String,
+    pub folder: PathBuf,
+    pub accounts: Vec<String>,
+}
+
 /// The zone of a session's directory, and the zones that could not be read on the way.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ZoneLookup {
@@ -104,7 +112,7 @@ pub struct Reader<'a> {
 
 impl Reader<'_> {
     /// A zone naming accounts is theirs alone; one naming none is for the accounts of no closed group.
-    fn admits(&self, accounts: &[String]) -> bool {
+    pub fn admits(&self, accounts: &[String]) -> bool {
         if accounts.is_empty() {
             !self.closed
         } else {
@@ -198,7 +206,16 @@ impl Memory {
     /// The zones for `reader` whose folders hold `directory`, the deepest first (on a tie, by name):
     /// the zone of the session, then those above it. A zone whose header cannot be read is a warning.
     pub fn zones_holding(&self, directory: &Path, home: &Path, reader: Reader) -> io::Result<(Vec<String>, Vec<String>)> {
-        let mut holding: Vec<(usize, String)> = Vec::new();
+        let (holders, warnings) = self.holders(directory, home)?;
+        let zones = holders.into_iter().filter(|holder| reader.admits(&holder.accounts)).map(|holder| holder.zone).collect();
+        Ok((zones, warnings))
+    }
+
+    /// Every zone whose folders hold `directory`, whoever reads it, the deepest first (on a tie, by
+    /// name), with the folder that holds it and the accounts it names. A zone whose header cannot
+    /// be read is a warning.
+    pub fn holders(&self, directory: &Path, home: &Path) -> io::Result<(Vec<Holder>, Vec<String>)> {
+        let mut holders: Vec<Holder> = Vec::new();
         let mut warnings = Vec::new();
         for zone in self.zone_names()? {
             let read = self.declared_folders(&zone, home).and_then(|folders| Ok((folders, self.declared_accounts(&zone)?)));
@@ -209,13 +226,13 @@ impl Memory {
                     continue;
                 }
             };
-            let deepest = folders.iter().filter(|folder| directory.starts_with(folder)).map(|folder| folder.components().count()).max();
-            if let Some(depth) = deepest.filter(|_| reader.admits(&accounts)) {
-                holding.push((depth, zone));
+            let deepest = folders.into_iter().filter(|folder| directory.starts_with(folder)).max_by_key(|folder| folder.components().count());
+            if let Some(folder) = deepest {
+                holders.push(Holder { zone, folder, accounts });
             }
         }
-        holding.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
-        Ok((holding.into_iter().map(|(_, zone)| zone).collect(), warnings))
+        holders.sort_by_key(|holder| std::cmp::Reverse(holder.folder.components().count()));
+        Ok((holders, warnings))
     }
 
     /// The zones whose header names `account`. A zone whose header cannot be read names nobody.

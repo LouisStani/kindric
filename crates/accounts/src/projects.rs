@@ -105,6 +105,12 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<(bool, V
     Ok((!skills.is_empty() || !servers.is_empty(), warnings))
 }
 
+/// The MCP servers of the zone `zone` alone, `${CLAUDE_PLUGIN_ROOT}` read as its folder, and what
+/// could not be read.
+pub fn zone_servers(paths: &Paths, zone: &str) -> (Map<String, Value>, Vec<String>) {
+    merged_servers(&[(zone.to_string(), project_dir(paths, zone))])
+}
+
 /// The servers of the `.mcp.json` of `sources`, `${CLAUDE_PLUGIN_ROOT}` read as the folder of the
 /// project that has it. A file that cannot be read leaves its project's servers out.
 fn merged_servers(sources: &[(String, PathBuf)]) -> (Map<String, Value>, Vec<String>) {
