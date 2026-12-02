@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kindric_accounts::files::files_under;
 use serde::Serialize;
 
-use crate::atlas::{field, header_of, is_indexed, leading_date, relative, INDEX, PROJECTS, STATUS, ZONE_FILES};
+use crate::atlas::{field, header_of, is_indexed, is_repeated_lesson, leading_date, relative, INDEX, PROJECTS, STATUS, ZONE_FILES};
 use crate::stats::days_from_civil;
 
 /// Status notes put away: history, no longer checked.
@@ -19,6 +19,8 @@ const ARCHIVE: &str = "archive/";
 pub const OLD_STATUS_DAYS: i64 = 7;
 /// A note longer than this costs every agent that opens it: a doubt.
 pub const BIG_NOTE_BYTES: u64 = 20_000;
+/// A lesson given again, as the list shows it: cut past this many characters.
+const LESSON_CHARS: usize = 90;
 
 #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +50,8 @@ pub enum Kind {
     OldStatus,
     /// A note longer than `BIG_NOTE_BYTES`.
     BigNote,
+    /// A line of a project's lessons that was given again: it carries one more date.
+    LessonAgain,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,6 +81,7 @@ impl Kind {
             Self::CitedPathGone => "cited-path-gone",
             Self::OldStatus => "old-status",
             Self::BigNote => "big-note",
+            Self::LessonAgain => "lesson-again",
         }
     }
 }
@@ -144,7 +149,7 @@ impl Note {
     fn finding(&self, line: Option<usize>, kind: Kind, reason: String) -> Finding {
         let level = match kind {
             Kind::DeadLink | Kind::IndexedMissing | Kind::NotIndexed | Kind::SupersedesMissing | Kind::JobFolderGone => Level::Broken,
-            Kind::CitedPathGone | Kind::OldStatus | Kind::BigNote => Level::Doubt,
+            Kind::CitedPathGone | Kind::OldStatus | Kind::BigNote | Kind::LessonAgain => Level::Doubt,
         };
         Finding { level, path: self.path.clone(), line, kind, key: key_of(kind, &self.path, &reason), reason }
     }
@@ -315,8 +320,36 @@ fn zone_findings(root: &Path, home: &Path, today: i64, zone: &Path, notes: &[Not
             findings.extend(old_status(note, today, &decision_days));
             findings.extend(cited_paths_gone(note, home));
         }
+        if from_zone.starts_with("lessons/") {
+            findings.extend(lessons_again(note));
+        }
     }
     findings
+}
+
+/// The lessons given again, one finding each, its start for a reason. The key holds the whole
+/// part before ` : `: given once more, a lesson gets one more date there, so a new key, and is
+/// listed again even if it was set aside.
+fn lessons_again(lessons: &Note) -> Vec<Finding> {
+    lessons
+        .text
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| is_repeated_lesson(line))
+        .map(|(at, line)| {
+            let line = line.strip_prefix("- ").unwrap_or(line).trim();
+            let head = line.find(" : ").map_or(line, |end| &line[..end]);
+            Finding { key: key_of(Kind::LessonAgain, &lessons.path, head), ..lessons.finding(Some(at + 1), Kind::LessonAgain, cut(line, LESSON_CHARS)) }
+        })
+        .collect()
+}
+
+/// `text` cut past `chars` characters, `…` marking the cut.
+fn cut(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_owned();
+    }
+    format!("{}…", text.chars().take(chars).collect::<String>().trim_end())
 }
 
 /// The files a decision's `supersedes` names: `2026-11-18-370.md (reason)`, `[a.md, b.md]`, from
@@ -583,6 +616,38 @@ mod tests {
         let findings = check(&root, &home, day("2026-12-01"));
         assert_eq!(kinds(&findings), vec![(Kind::CitedPathGone, "projets/api/status/api.md", "~/gone/louis")]);
         assert_eq!(findings[0].line, Some(4));
+    }
+
+    #[test]
+    fn a_lesson_given_again_is_a_doubt_listed_again_when_given_once_more() {
+        let root = scratch("lessons");
+        write(&root, "projets/api/INDEX.md", "- lessons/ : corrections\n");
+        let long = format!("- 2026-11-01 {}, 2026-11-05 x : again", "y".repeat(100));
+        let lessons = format!("---\ndescription: corrections\n---\n\n- 2026-10-29 a : once (voir 2026-11-03)\n- 2026-11-01 menu, 2026-11-05 menu : twice\n{long}\n");
+        write(&root, "projets/api/lessons/lecons.md", &lessons);
+        let findings = check(&root, &root, day("2026-12-01"));
+        let cut_one = format!("2026-11-01 {}…", "y".repeat(LESSON_CHARS - 11));
+        assert_eq!(
+            kinds(&findings),
+            vec![(Kind::LessonAgain, "projets/api/lessons/lecons.md", "2026-11-01 menu, 2026-11-05 menu : twice"), (Kind::LessonAgain, "projets/api/lessons/lecons.md", cut_one.as_str())]
+        );
+        assert_eq!((findings[0].level, findings[0].line), (Level::Doubt, Some(6)));
+        // Given once more: one more date, a new key, listed even though the last one was set aside;
+        // also when the date lands past the part of the line shown.
+        let keys = |text: &str| {
+            write(&root, "projets/api/lessons/lecons.md", text);
+            check(&root, &root, day("2026-12-01")).into_iter().map(|finding| finding.key).collect::<Vec<_>>()
+        };
+        let before = keys(&lessons);
+        let after = keys(&lessons.replace("2026-11-05 menu :", "2026-11-05 menu, 2026-11-30 menu :").replace("2026-11-05 x :", "2026-11-05 x, 2026-11-30 x :"));
+        assert_ne!(after[0], before[0]);
+        assert_ne!(after[1], before[1]);
+        assert_eq!(keys(&lessons.replace(": twice", ": twice, written better")), before, "only the dates make a new key");
+        write(&root, "projets/api/lessons/lecons.md", &lessons);
+        // A lesson outside a project's lessons is not read as one.
+        write(&root, "projets/api/knowledge/notes.md", "- 2026-11-01 b, 2026-11-05 b : a list of dates\n");
+        write(&root, "projets/api/INDEX.md", "- lessons/ : corrections\n- knowledge/notes.md : notes\n");
+        assert_eq!(check(&root, &root, day("2026-12-01")).len(), 2);
     }
 
     #[test]

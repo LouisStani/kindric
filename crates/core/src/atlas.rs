@@ -48,8 +48,6 @@ pub struct Part {
     /// Its name on the map: the kind, or a run of decisions, `001–024 · 15/10–23/10`.
     pub label: String,
     pub notes: Vec<Note>,
-    /// Lessons only: the lines that carry more than one date, a correction given again.
-    pub repeated: usize,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -110,7 +108,7 @@ pub fn read(root: &Path) -> Atlas {
 fn read_center(root: &Path, warnings: &mut Vec<String>) -> System {
     let parts = CENTER
         .iter()
-        .map(|name| Part { kind: (*name).to_owned(), label: (*name).to_owned(), notes: notes_in(root, &root.join(name), None, warnings), repeated: 0 })
+        .map(|name| Part { kind: (*name).to_owned(), label: (*name).to_owned(), notes: notes_in(root, &root.join(name), None, warnings) })
         .filter(|part| !part.notes.is_empty())
         .collect();
     System { name: String::new(), sun: None, parts, galaxy: false }
@@ -131,11 +129,10 @@ fn read_zone(root: &Path, zone: &Path, warnings: &mut Vec<String>) -> System {
         _ => false,
     };
     let others = other_notes(root, zone, indexed, warnings);
-    let repeated = repeated_lessons(&zone.join("lessons"));
-    let mut parts: Vec<Part> = [("knowledge", knowledge, 0), ("lessons", lessons, repeated), ("others", others, 0)]
+    let mut parts: Vec<Part> = [("knowledge", knowledge), ("lessons", lessons), ("others", others)]
         .into_iter()
-        .filter(|(_, notes, _)| !notes.is_empty())
-        .map(|(kind, notes, repeated)| Part { kind: kind.to_owned(), label: kind.to_owned(), notes, repeated })
+        .filter(|(_, notes)| !notes.is_empty())
+        .map(|(kind, notes)| Part { kind: kind.to_owned(), label: kind.to_owned(), notes })
         .collect();
     parts.extend(decision_runs(decisions));
     let count = status.len() + parts.iter().map(|part| part.notes.len()).sum::<usize>();
@@ -154,7 +151,7 @@ fn decision_runs(mut decisions: Vec<Note>) -> Vec<Part> {
         let numbers = if first.0 == last.0 { first.0.clone() } else { format!("{}–{}", first.0, last.0) };
         let days = if first.1 == last.1 { first.1 } else { format!("{}–{}", first.1, last.1) };
         let label = if days.is_empty() { numbers } else { format!("{numbers} · {days}") };
-        runs.push(Part { kind: "decisions".to_owned(), label, notes: run, repeated: 0 });
+        runs.push(Part { kind: "decisions".to_owned(), label, notes: run });
     }
     runs
 }
@@ -276,21 +273,9 @@ fn is_date(text: &str) -> bool {
 }
 
 /// A lesson is `- 2026-10-29 subject : what happened`; given again, it gets one more date before
-/// the ` : ` (`- 2026-11-09 README, 2026-11-11 … : …`). Dates after it are references, unless
-/// the line says « Récidive ».
-fn repeated_lessons(folder: &Path) -> usize {
-    let Ok(files) = files_under(folder) else {
-        return 0;
-    };
-    files
-        .iter()
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .map(|text| text.lines().filter(|line| is_repeated_lesson(line)).count())
-        .sum()
-}
-
-/// A lesson given again: one more date before its subject, or written as « Récidive du … ».
-fn is_repeated_lesson(line: &str) -> bool {
+/// the ` : ` (`- 2026-11-09 README, 2026-11-11 … : …`), or says « Récidive du … ». Dates after
+/// the ` : ` are references.
+pub(crate) fn is_repeated_lesson(line: &str) -> bool {
     line.starts_with("- ") && (dates_before_subject(line) > 1 || line.to_lowercase().contains("récidive"))
 }
 
@@ -530,12 +515,15 @@ mod tests {
     fn only_dates_before_the_subject_make_a_lesson_repeated() {
         assert_eq!(dates_before_subject("- 2026-10-29 menu : radio buttons (voir 2026-11-03)"), 1);
         assert_eq!(dates_before_subject("- 2026-11-09 README, 2026-11-11 (fusion), 2026-11-12 commit : git refused"), 3);
+        assert!(!is_repeated_lesson("- 2026-10-29 a : once (voir 2026-11-03)"));
+        assert!(is_repeated_lesson("- 2026-11-01 b, 2026-11-05 b : twice"));
+        assert!(is_repeated_lesson("- 2026-11-05 d : again. Récidive du 2026-11-02 (one point at a time)"));
+        assert!(!is_repeated_lesson("2026-11-01 b, 2026-11-05 b : not a line of the list"));
         let root = scratch("lessons");
-        let lessons = "---\ndescription: corrections\n---\n\n- 2026-10-29 a : once (voir 2026-11-03)\n- 2026-11-01 b, 2026-11-05 b : twice\n- 2026-11-02 c : once\n- 2026-11-05 d : again. Récidive du 2026-11-02 (one point at a time)\n";
+        let lessons = "---\ndescription: corrections\n---\n\n- 2026-10-29 a : once\n";
         write(&root, "projets/api/lessons/lecons.md", lessons);
         let atlas = read(&root);
         let part = atlas.systems[0].parts.iter().find(|part| part.kind == "lessons").unwrap();
-        assert_eq!(part.repeated, 2);
         assert_eq!(part.notes[0].description, "corrections");
         assert_eq!(part.notes[0].bytes, lessons.len() as u64);
         fs::remove_dir_all(root).unwrap();
