@@ -9,6 +9,7 @@ use crate::codex;
 use crate::codex_project;
 use crate::project_skills;
 use crate::opencode;
+use crate::opencode_project;
 use crate::error::{Result, fail};
 use crate::groups;
 use crate::injection;
@@ -256,6 +257,7 @@ pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Re
     let mut warnings = opencode::prepare(paths, &dir)?;
     warnings.extend(agent_instructions(paths, name, Agent::OpenCode, user_args));
     warnings.extend(project_skill_links(paths, user_args));
+    warnings.extend(opencode_project_servers(paths, user_args));
     let mut command = opencode::command(&program, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -293,6 +295,16 @@ fn project_skill_links(paths: &Paths, user_args: &[OsString]) -> Vec<String> {
     match session_dir(user_args) {
         Some(Ok(directory)) => project_skills::links(paths, &directory),
         Some(Err(error)) => vec![format!("skills of the projects not given: current directory: {error}")],
+        None => Vec::new(),
+    }
+}
+
+/// The MCP servers of the projects of the current directory, linked where OpenCode reads them,
+/// for a session that `user_args` open.
+fn opencode_project_servers(paths: &Paths, user_args: &[OsString]) -> Vec<String> {
+    match session_dir(user_args) {
+        Some(Ok(directory)) => opencode_project::links(paths, &directory),
+        Some(Err(error)) => vec![format!("MCP servers of the projects not given to OpenCode: current directory: {error}")],
         None => Vec::new(),
     }
 }
