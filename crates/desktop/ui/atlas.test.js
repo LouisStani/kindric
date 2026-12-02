@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, zoneOf, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -192,9 +192,7 @@ test("each problem gets the buttons that fit it, and can always be set aside", (
   assert.deepEqual(of("not-indexed", "projets/api/knowledge/b.md"), ["dismiss"]);
 });
 
-test("the zone and the link come from a finding, and one session is asked to fix them all", () => {
-  assert.equal(zoneOf("projets/frieren-rpg/knowledge/fiche.md"), "frieren-rpg");
-  assert.equal(zoneOf("global/regles.md"), null);
+test("the link comes from a finding, and one session is asked to fix them all", () => {
   assert.equal(linkTarget({ reason: "[[roblox/README]]" }), "roblox/README");
   const findings = [
     { path: "projets/api/knowledge/fiche.md", line: null, kind: "big-note", reason: "126 KB", level: "doubt" },

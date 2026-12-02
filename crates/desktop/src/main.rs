@@ -508,13 +508,6 @@ fn memory_fix_link(shared: State<'_, Shared>, path: String, line: usize, target:
     kindric_core::memory_health::fix_link(&atlas::default_root()?, &path, line, &target, replacement.as_deref())
 }
 
-/// The folder where the sessions of a memory zone work (its first `directory:`), if it declares one.
-#[tauri::command(async)]
-fn memory_zone_directory(zone: String) -> Result<Option<String>, String> {
-    let home = std::env::home_dir().ok_or("cannot find the home folder")?;
-    Ok(atlas::zone_directory(&atlas::default_root()?, &zone, &home)?.map(|folder| folder.to_string_lossy().into_owned()))
-}
-
 /// The text of one note of the memory, for the atlas; nothing outside the memory.
 #[tauri::command(async)]
 fn memory_note(path: String) -> Result<String, String> {
@@ -2111,7 +2104,6 @@ fn main() -> ExitCode {
             memory_archive,
             memory_link_choices,
             memory_fix_link,
-            memory_zone_directory,
             memory_note,
             memory_search,
             memory_index_note,

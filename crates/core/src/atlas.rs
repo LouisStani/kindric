@@ -366,13 +366,6 @@ pub fn index_note(root: &Path, path: &str) -> Result<String, String> {
     Ok(line)
 }
 
-/// The folder where the sessions of `zone` work: the first its header declares (`directory:`),
-/// `~` read against `home`; None when it declares none.
-pub fn zone_directory(root: &Path, zone: &str, home: &Path) -> Result<Option<PathBuf>, String> {
-    let folders = kindric_accounts::memory::Memory::at(root.to_path_buf()).folders_of(zone, home).map_err(|error| format!("zone {zone}: {error}"))?;
-    Ok(folders.into_iter().next())
-}
-
 /// The folder of a zone's put-away status notes, from the zone, and its line in `INDEX.md`.
 const ARCHIVE_FOLDER: &str = "status/archive/";
 const ARCHIVE_LINE: &str = "- status/archive/ : old status notes, history only";
@@ -714,15 +707,5 @@ mod tests {
         assert!(archive_status(&root, "global/regles.md").unwrap_err().contains("not a note of a project"));
         assert!(root.join("projets/api/status/mine.md").is_file());
         assert_eq!(fs::read_to_string(root.join("projets/api/INDEX.md")).unwrap(), "- status/ : all\n");
-    }
-
-    #[test]
-    fn a_zone_works_in_the_first_folder_it_declares() {
-        let root = scratch("zone-directory");
-        let home = root.join("h");
-        write(&root, "projets/api/claude.md", "---\ndirectory: ~/Dev/api, ~/Srv/api\n---\nrules\n");
-        write(&root, "projets/bare/claude.md", "---\naccess: skills/rust\n---\n");
-        assert_eq!(zone_directory(&root, "api", &home).unwrap(), Some(home.join("Dev").join("api")));
-        assert_eq!(zone_directory(&root, "bare", &home).unwrap(), None);
     }
 }
