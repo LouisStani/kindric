@@ -656,6 +656,13 @@ pub fn groups() -> io::Result<Vec<GroupView>> {
 }
 
 pub use kindric_accounts::groups::{Change, Groups};
+pub use kindric_accounts::marketplace::Catalog;
+
+/// The directory of plugins Claude Code keeps: the view « marketplace » of the page of the groups.
+pub fn marketplace() -> io::Result<Catalog> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::marketplace::catalog(&paths).map_err(library_error)
+}
 
 /// The groups after a change of the page, with the groups before and after it to undo it.
 #[derive(Clone, Debug, Serialize)]

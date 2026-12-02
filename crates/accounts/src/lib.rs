@@ -18,6 +18,7 @@ pub mod groups;
 pub mod injection;
 pub mod isolation;
 pub mod launch;
+pub mod marketplace;
 pub mod mcp;
 pub mod memory;
 pub mod opencode;

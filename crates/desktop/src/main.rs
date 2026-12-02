@@ -613,6 +613,13 @@ fn groups_undo(shared: State<'_, Shared>, expected: accounts::Groups, previous: 
     accounts::restore_groups(&expected, &previous).map_err(|error| error.to_string())
 }
 
+/// The directory of plugins Claude Code keeps (page of the groups, view « marketplace »).
+#[tauri::command(async)]
+fn marketplace_catalog(shared: State<'_, Shared>) -> Result<accounts::Catalog, String> {
+    let _span = shared.trace.span("marketplace_catalog");
+    accounts::marketplace().map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2145,6 +2152,7 @@ fn main() -> ExitCode {
             groups_overview,
             groups_change,
             groups_undo,
+            marketplace_catalog,
             memory_zone,
             tabs,
             split_pane,
