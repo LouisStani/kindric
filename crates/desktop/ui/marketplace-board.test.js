@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, groupsHolding, insideLines, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -58,7 +58,7 @@ test("what the review found and what kindric found read as lines", () => {
     { title: "scripts", items: ["hooks/a.sh"] },
     { title: "gives", items: ["skill tidy", "agent critic"] },
   ]);
-  assert.deepEqual(groupsHolding([{ group: "all", slug: "demo" }, { group: "work", slug: "other" }, { group: "trial", slug: "demo" }], "demo"), ["all", "trial"]);
+  assert.deepEqual(projectsHolding([{ zone: "kindric", slug: "demo" }, { zone: "Roblox", slug: "other" }, { zone: "app", slug: "demo" }], "demo"), ["kindric", "app"]);
 });
 
 const contents = (more = {}) => ({ skills: [], servers: [], hooks: [], commands: [], agents: [], lsp: [], source: "directory", ...more });
@@ -96,4 +96,31 @@ test("a card says what a plugin holds in a few chips, and its detail where that 
   assert.deepEqual(contentsLines(contents({ hooks: ["./run.sh"], source: "fetched" })), [{ title: "hooks run", items: ["./run.sh"] }]);
   assert.equal(contentsSource(contents()), "as listed by Anthropic's marketplace");
   assert.equal(contentsSource(contents({ source: "fetched" })), "read by kindric from its files");
+});
+
+test("a session is in a project's folder when its directory is that folder or below it", () => {
+  assert.equal(insideFolder("/home/me/Dev/Proj/kindric", "~/Dev/Proj/kindric"), true);
+  assert.equal(insideFolder("/home/me/Dev/Proj/kindric/crates", "~/Dev/Proj/kindric/"), true);
+  assert.equal(insideFolder("/home/me/Dev/Proj/kindric-kinds", "~/Dev/Proj/kindric"), false, "a sibling with a longer name is not inside");
+  assert.equal(insideFolder("C:\\Users\\me\\Dev\\game", "~\\Dev\\game"), true);
+  assert.equal(insideFolder("/srv/app", "/srv/app"), true);
+});
+
+test("the list of projects puts those holding it first, then those with a folder, open sessions first, then those without a folder", () => {
+  const projects = [
+    { zone: "suivi42", folders: [], accounts: [] },
+    { zone: "Roblox", folders: ["~/Dev/Roblox"], accounts: [] },
+    { zone: "Pro", folders: ["~/Dev/Pro"], accounts: ["pro"] },
+    { zone: "kindric", folders: ["~/Dev/Proj/kindric"], accounts: [] },
+    { zone: "app", folders: ["~/Dev/app"], accounts: [] },
+  ];
+  const sessions = [{ directory: "/home/me/Dev/Proj/kindric" }, { directory: "/home/me/Dev/Proj/kindric/ui" }, { directory: "/home/me/Dev/Roblox/game" }];
+  const choices = projectChoices(projects, { installed: [{ zone: "app", slug: "demo" }, { zone: "Roblox", slug: "other" }], slug: "demo", sessions });
+  assert.deepEqual(choices.map((choice) => choice.zone), ["app", "kindric", "Roblox", "Pro", "suivi42"]);
+  assert.deepEqual(choices.map((choice) => [choice.holds, choice.open]), [[true, 0], [false, 2], [false, 1], [false, 0], [false, 0]]);
+  assert.equal(choiceNote(choices[1]), "2 open sessions · ~/Dev/Proj/kindric");
+  assert.equal(choiceNote(choices[3]), "pro only · ~/Dev/Pro");
+  assert.equal(choiceNote(choices[4]), "no folder: gives nothing");
+  assert.deepEqual(matchingChoices(choices, "ROB").map((choice) => choice.zone), ["Roblox"]);
+  assert.equal(matchingChoices(choices, "").length, 5);
 });

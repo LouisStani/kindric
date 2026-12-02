@@ -31,6 +31,11 @@ pub fn project_dir(paths: &Paths, zone: &str) -> PathBuf {
     paths.projects_dir().join(zone)
 }
 
+/// The folder of the mods the project of `zone` gives, one folder each.
+pub fn mods_dir(paths: &Paths, zone: &str) -> PathBuf {
+    project_dir(paths, zone).join(MODS)
+}
+
 /// The options that give a conversation of `account` in `directory` what its projects hold: the
 /// plugin `project`, then each mod. A member of a closed group gets only the projects whose zone
 /// names it, as for the memory.

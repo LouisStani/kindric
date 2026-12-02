@@ -159,7 +159,49 @@ export function insideLines(inside) {
   return lines;
 }
 
-// The groups that hold the plugin `slug`, from the plugins kindric added.
-export function groupsHolding(installed, slug) {
-  return installed.filter((entry) => entry.slug === slug).map((entry) => entry.group);
+// The projects that hold the plugin `slug`, from the plugins kindric added.
+export function projectsHolding(installed, slug) {
+  return installed.filter((entry) => entry.slug === slug).map((entry) => entry.zone);
+}
+
+const slashes = (path) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+
+// Whether `directory` (absolute) is `folder` (with `~` for the home directory) or under it.
+export function insideFolder(directory, folder) {
+  const where = slashes(directory).replace(/^(\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:\/Users\/[^/]+)(?=$|\/)/, "~");
+  const root = slashes(folder);
+  return where === root || where.startsWith(`${root}/`);
+}
+
+// The projects a plugin can go to, in the order of the list: those that hold it, then those
+// with a folder (the most open sessions in them first, then by name), then those without a
+// folder, which would give it to nobody. `projects`: the ProjectView of `projects_overview`.
+export function projectChoices(projects, { installed, slug, sessions }) {
+  const holding = projectsHolding(installed, slug);
+  const choices = projects.map((project) => ({
+    zone: project.zone,
+    holds: holding.includes(project.zone),
+    folders: project.folders,
+    reserved: project.accounts,
+    open: sessions.filter((session) => project.folders.some((folder) => insideFolder(session.directory ?? "", folder))).length,
+  }));
+  const rank = (choice) => (choice.holds ? 0 : choice.folders.length ? 1 : 2);
+  return choices.sort((a, b) => rank(a) - rank(b) || b.open - a.open || a.zone.localeCompare(b.zone));
+}
+
+// What the list says beside a project: why it gives nothing, who it is reserved to, its open
+// sessions.
+export function choiceNote(choice) {
+  if (!choice.folders.length) return "no folder: gives nothing";
+  const parts = [];
+  if (choice.reserved.length) parts.push(`${choice.reserved.join(", ")} only`);
+  if (choice.open) parts.push(`${choice.open} open session${choice.open === 1 ? "" : "s"}`);
+  parts.push(choice.folders.join(", "));
+  return parts.join(" · ");
+}
+
+// The choices whose zone holds every word of `query`, in any case and without accents.
+export function matchingChoices(choices, query) {
+  const words = folded(query).split(/\s+/).filter(Boolean);
+  return choices.filter((choice) => words.every((word) => folded(choice.zone).includes(word)));
 }

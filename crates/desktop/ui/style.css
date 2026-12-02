@@ -1959,11 +1959,53 @@ input:focus, select:focus {
 
 .market-add {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: var(--stroke) solid var(--line);
+}
+
+.market-add-row {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding-top: 8px;
-  border-top: var(--stroke) solid var(--line);
+}
+
+.market-add-note {
+  font-size: 12px;
+}
+
+.market-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.market-pick-search {
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--text-strong);
+  background: var(--background);
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.market-pick-list {
+  max-height: 260px;
+}
+
+.market-pick-list .groups-from-item {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.market-pick-list .groups-from-detail {
+  margin-left: 0;
+}
+
+.market-pick-idle .groups-from-title {
+  color: var(--faint-text);
 }
 
 .market-group {
@@ -1996,6 +2038,10 @@ button.market-group:hover:not(:disabled) {
   padding: 10px;
   border: var(--stroke) dashed var(--waiting);
   border-radius: var(--radius);
+}
+
+.market-confirm .groups-ghost-actions button {
+  white-space: nowrap;
 }
 
 .market-accounts {

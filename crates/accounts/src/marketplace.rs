@@ -2,10 +2,10 @@
 //! `~/.claude/plugins/plugin-directory-cache-v2.json`, which every account sees through its link
 //! `plugins/`. Claude Code fetches the directory, kindric only reads it.
 //!
-//! A plugin goes into a group only once a session of Claude read it and found nothing wrong
-//! (decisions 615, 616). This module holds what needs no network nor process: what a plugin holds
-//! (`inspect`), the text the review reads (`review_input`), the verdict (`parse_verdict`), and the
-//! plugin in the folder of a group (`install`, `remove`, `installed`). kindric-core fetches the
+//! A plugin goes into a project only once a session of Claude read it and found nothing wrong
+//! (decisions 615, 616, 626). This module holds what needs no network nor process: what a plugin
+//! holds (`inspect`), the text the review reads (`review_input`), the verdict (`parse_verdict`),
+//! and the plugin among the mods of a project (`install`, `remove`, `installed`). kindric-core fetches the
 //! plugin with git and runs the review.
 
 use std::collections::BTreeMap;
@@ -19,8 +19,9 @@ use serde_json::Value;
 
 use crate::error::{Result, fail};
 use crate::files;
-use crate::groups;
+use crate::memory::Memory;
 use crate::paths::Paths;
+use crate::projects;
 
 const CACHE_FILE: &str = "plugin-directory-cache-v2.json";
 const SCHEMA: u64 = 2;
@@ -629,7 +630,8 @@ pub struct Marker {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Installed {
-    pub group: String,
+    /// The zone of the project that holds it.
+    pub zone: String,
     pub slug: String,
     pub id: String,
     pub commit: String,
@@ -640,12 +642,22 @@ fn check_slug(slug: &str) -> Result<()> {
     if fine { Ok(()) } else { fail(format!("{slug:?} cannot name the folder of a plugin")) }
 }
 
-fn plugin_dir(paths: &Paths, group: &str, slug: &str) -> Result<PathBuf> {
+/// The zones of kindric's memory, each a project; none without a memory.
+fn zones(paths: &Paths) -> Result<Vec<String>> {
+    let Some(memory) = Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists) else {
+        return Ok(Vec::new());
+    };
+    let mut names = memory.zone_names().map_err(|error| crate::Error(format!("cannot read the projects of the memory: {error}")))?;
+    names.sort();
+    Ok(names)
+}
+
+fn plugin_dir(paths: &Paths, zone: &str, slug: &str) -> Result<PathBuf> {
     check_slug(slug)?;
-    if groups::load(paths)?.groups.iter().all(|known| known.name != group) {
-        return fail(format!("no such group: {group}"));
+    if !zones(paths)?.iter().any(|known| known == zone) {
+        return fail(format!("no project {zone} in the memory"));
     }
-    Ok(groups::group_dir(paths, group).join(groups::MODS).join(slug))
+    Ok(projects::mods_dir(paths, zone).join(slug))
 }
 
 fn marker_of(dir: &Path) -> Option<Marker> {
@@ -671,19 +683,19 @@ fn copy_plugin(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Puts the reviewed plugin of `staged` in `<group>/plugins/<slug>`, as a mod of the group, with
-/// its marker. A folder of that name kindric did not add is left as it is, and the plugin is not
-/// added; one kindric added is replaced.
-pub fn install(paths: &Paths, group: &str, staged: &Path, marker: &Marker) -> Result<PathBuf> {
-    let dir = plugin_dir(paths, group, &marker.slug)?;
-    let failed = |error: io::Error| crate::Error(format!("plugin {} not added to {group}: {error}", marker.slug));
+/// Puts the reviewed plugin of `staged` in `projects/<zone>/plugins/<slug>`, as a mod of the
+/// project, with its marker. A folder of that name kindric did not add is left as it is, and the
+/// plugin is not added; one kindric added is replaced.
+pub fn install(paths: &Paths, zone: &str, staged: &Path, marker: &Marker) -> Result<PathBuf> {
+    let dir = plugin_dir(paths, zone, &marker.slug)?;
+    let failed = |error: io::Error| crate::Error(format!("plugin {} not added to {zone}: {error}", marker.slug));
     if fs::symlink_metadata(&dir).is_ok() {
         if marker_of(&dir).is_none() {
             return fail(format!("{} exists and was not added by kindric: left as it is, plugin not added", dir.display()));
         }
         fs::remove_dir_all(&dir).map_err(failed)?;
     }
-    groups::ensure_dir(paths, group).map_err(failed)?;
+    files::create_private_dir(&projects::mods_dir(paths, zone)).map_err(failed)?;
     copy_plugin(staged, &dir).map_err(failed)?;
     let manifest = dir.join(".claude-plugin").join("plugin.json");
     if !manifest.exists() {
@@ -696,27 +708,27 @@ pub fn install(paths: &Paths, group: &str, staged: &Path, marker: &Marker) -> Re
     Ok(dir)
 }
 
-/// Takes the plugin out of the group, only when kindric added it.
-pub fn remove(paths: &Paths, group: &str, slug: &str) -> Result<()> {
-    let dir = plugin_dir(paths, group, slug)?;
+/// Takes the plugin out of the project, only when kindric added it.
+pub fn remove(paths: &Paths, zone: &str, slug: &str) -> Result<()> {
+    let dir = plugin_dir(paths, zone, slug)?;
     if marker_of(&dir).is_none() {
         return fail(format!("{} was not added by kindric: left as it is", dir.display()));
     }
     fs::remove_dir_all(&dir).map_err(|error| crate::Error(format!("cannot remove {}: {error}", dir.display())))
 }
 
-/// The plugins kindric added, group by group.
+/// The plugins kindric added, project by project.
 pub fn installed(paths: &Paths) -> Result<Vec<Installed>> {
     let mut found = Vec::new();
-    for group in groups::load(paths)?.groups {
-        let Ok(entries) = fs::read_dir(groups::group_dir(paths, &group.name).join(groups::MODS)) else {
+    for zone in zones(paths)? {
+        let Ok(entries) = fs::read_dir(projects::mods_dir(paths, &zone)) else {
             continue;
         };
         let mut dirs: Vec<PathBuf> = entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).collect();
         dirs.sort();
         for dir in dirs {
             if let Some(marker) = marker_of(&dir) {
-                found.push(Installed { group: group.name.clone(), slug: marker.slug, id: marker.id, commit: marker.commit });
+                found.push(Installed { zone: zone.clone(), slug: marker.slug, id: marker.id, commit: marker.commit });
             }
         }
     }
@@ -954,36 +966,77 @@ mod tests {
         Marker { id: "p1".into(), slug: slug.into(), commit: "abc".into(), account: "me".into(), reviewed_at: 1 }
     }
 
+    /// A zone of the memory under the test's home, so a project.
+    fn zone(paths: &Paths, name: &str) {
+        fs::create_dir_all(paths.default_memory_root().unwrap().join("projets").join(name)).unwrap();
+    }
+
     #[test]
-    fn a_plugin_goes_into_a_group_as_a_mod_and_comes_out_only_if_kindric_put_it_there() {
+    fn a_plugin_goes_into_a_project_as_a_mod_and_comes_out_only_if_kindric_put_it_there() {
         let (root, paths) = setup("install", None);
+        zone(&paths, "game");
         let staged = plugin(&root);
-        let dir = install(&paths, groups::ALL, &staged, &marker("demo")).unwrap();
-        assert_eq!(dir, groups::group_dir(&paths, groups::ALL).join("plugins/demo"));
+        let dir = install(&paths, "game", &staged, &marker("demo")).unwrap();
+        assert_eq!(dir, projects::mods_dir(&paths, "game").join("demo"));
+        assert_eq!(dir, paths.projects_dir().join("game").join("plugins").join("demo"));
         assert!(dir.join("skills/review/SKILL.md").is_file());
         assert!(!dir.join(".git").exists(), "the repository's .git stays out");
-        assert_eq!(installed(&paths).unwrap(), vec![Installed { group: groups::ALL.into(), slug: "demo".into(), id: "p1".into(), commit: "abc".into() }]);
-        install(&paths, groups::ALL, &staged, &marker("demo")).unwrap();
+        assert_eq!(installed(&paths).unwrap(), vec![Installed { zone: "game".into(), slug: "demo".into(), id: "p1".into(), commit: "abc".into() }]);
+        install(&paths, "game", &staged, &marker("demo")).unwrap();
 
-        let mine = groups::group_dir(&paths, groups::ALL).join("plugins/mine");
+        let mine = projects::mods_dir(&paths, "game").join("mine");
         write(&mine.join("skills/x/SKILL.md"), "mine");
-        assert!(install(&paths, groups::ALL, &staged, &marker("mine")).unwrap_err().to_string().contains("not added by kindric"));
-        assert!(remove(&paths, groups::ALL, "mine").is_err());
+        assert!(install(&paths, "game", &staged, &marker("mine")).unwrap_err().to_string().contains("not added by kindric"));
+        assert!(remove(&paths, "game", "mine").is_err());
         assert_eq!(fs::read_to_string(mine.join("skills/x/SKILL.md")).unwrap(), "mine", "never touched");
+        assert_eq!(installed(&paths).unwrap().len(), 1, "a folder without the marker is not listed");
 
-        remove(&paths, groups::ALL, "demo").unwrap();
+        remove(&paths, "game", "demo").unwrap();
         assert!(!dir.exists());
-        assert!(install(&paths, "nowhere", &staged, &marker("demo")).is_err());
-        assert!(install(&paths, groups::ALL, &staged, &marker("../escape")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_claude_session_started_in_a_folder_of_the_project_gets_the_plugin() {
+        let (root, paths) = setup("install-session", None);
+        files::create_private_dir(&paths.config_dir).unwrap();
+        fs::create_dir_all(paths.account_dir("alpha")).unwrap();
+        files::append_line(&paths.registry_file(), "alpha").unwrap();
+        let memory = paths.default_memory_root().unwrap();
+        write(&memory.join("projets/game/claude.md"), "---\ndirectory: ~/game\n---\n");
+        let home = paths.home().unwrap().to_path_buf();
+        fs::create_dir_all(home.join("game/src")).unwrap();
+        fs::create_dir_all(home.join("elsewhere")).unwrap();
+        let dir = install(&paths, "game", &plugin(&root), &marker("demo")).unwrap();
+        let (args, warnings) = projects::plugin_args(&paths, "alpha", &home.join("game/src"));
+        assert!(args.contains(&dir.clone().into_os_string()), "{args:?} {warnings:?}");
+        let (elsewhere, _) = projects::plugin_args(&paths, "alpha", &home.join("elsewhere"));
+        assert!(!elsewhere.contains(&dir.into_os_string()), "only in the folders of the project");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_a_project_of_the_memory_takes_a_plugin() {
+        let (root, paths) = setup("install-zone", None);
+        let staged = plugin(&root);
+        assert!(install(&paths, "game", &staged, &marker("demo")).unwrap_err().to_string().contains("no project game"), "no memory, no project");
+        zone(&paths, "game");
+        for refused in ["nowhere", "../game", "game/../..", ""] {
+            assert!(install(&paths, refused, &staged, &marker("demo")).is_err(), "{refused:?}");
+        }
+        assert!(install(&paths, "game", &staged, &marker("../escape")).is_err());
+        assert!(!paths.projects_dir().join("nowhere").exists());
+        assert!(installed(&paths).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_plugin_without_a_manifest_gets_one_of_its_name() {
         let (root, paths) = setup("manifest", None);
+        zone(&paths, "game");
         let staged = root.join("bare");
         write(&staged.join("skills/a/SKILL.md"), "a");
-        let dir = install(&paths, groups::ALL, &staged, &marker("bare")).unwrap();
+        let dir = install(&paths, "game", &staged, &marker("bare")).unwrap();
         assert_eq!(read_json(&dir.join(".claude-plugin/plugin.json")).unwrap()["name"], json!("bare"));
         fs::remove_dir_all(root).unwrap();
     }
