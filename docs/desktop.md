@@ -194,7 +194,7 @@ The figures are those of [Usage](#usage). Tokens of Claude Code count as its `/s
 
 ## Groups and projects
 
-`F5`, or **open groups and projects** in the accounts section of the settings, shows what kindric gives the sessions. It has three views; `F5` in the page goes to the next one.
+`F5`, or **open groups and projects** in the accounts section of the settings, shows what kindric gives the sessions. It has four views; `F5` in the page goes to the next one.
 
 **groups**: a column per group, open or closed, with its accounts (`C` Claude Code, `X` Codex, `O` OpenCode) and each skill, MCP server and mod it holds, with a letter per agent among its accounts: given, or not given (faint, the reason on hover). Codex and OpenCode get no mod from a group, and no SSE server.
 
@@ -203,6 +203,8 @@ The groups change from this view, with the same rules as `kindric-accounts group
 **projects**: a column per zone of the memory, with its folder, the project it is in, the accounts it is reserved to, and each skill, MCP server and mod it gives, with a letter per agent that has an account (`C` Claude Code, `X` Codex, `O` OpenCode): given, only if the folder is trusted in Codex (dotted), or not given (faint, the reason on hover). A project that Codex and OpenCode cannot get, because the zone does not admit all their accounts, says so.
 
 **a session**: pick an account and a folder (`Tab` completes it, as in a new session), or an open session, and press `Enter`. The table lists each skill, MCP server and mod kindric adds, where it comes from (a group, an account of the same group that shares a server, a project, the memory zone) and whether the session gets it: yes, covered by the same name from somewhere that comes first, only if the folder is trusted in Codex, or no and why. The line above names the memory zone, the projects (the deepest first) and the groups. Beside it, the same folder for the first account of each other agent: what it would not get, and whether it goes without mods. Only what kindric adds is listed: the plugins installed in an account come on top. kindric works it out the same way as when it starts the session.
+
+**marketplace**: the directory of plugins Claude Code keeps (`~/.claude/plugins/plugin-directory-cache-v2.json`, fetched by Claude Code; kindric only reads it), in its own order. Type to search the name, summary, publisher or repository (`/` goes to the search); the filters keep the plugins reviewed by Anthropic, by a partner, or not reviewed, each with its count. `↑` and `↓` pick a plugin, and the panel beside the list gives its version, publisher, repository and the commit that was reviewed. The directory does not say what a plugin holds; kindric does not install anything from this view yet.
 
 ## Shortcuts
 

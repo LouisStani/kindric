@@ -6,6 +6,7 @@
 // group, and undo, under the rules of `kindric-accounts group …` (`groups_change`).
 
 import { DirectoryField } from "./directories.js";
+import { MarketplaceView } from "./marketplace-view.js";
 import {
   KINDS,
   UndoStack,
@@ -30,12 +31,13 @@ import {
 
 const { invoke } = window.__TAURI__.core;
 
-const VIEWS = ["groups", "projects", "session"];
+const VIEWS = ["groups", "projects", "session", "marketplace"];
 
 const HINTS = {
   groups: "alt + drag also add · z undo · f5 projects · esc close",
   projects: "f5 a session · esc close",
-  session: "enter show · tab complete the folder · f5 groups · esc close",
+  session: "enter show · tab complete the folder · f5 marketplace · esc close",
+  marketplace: "/ search · ↑ ↓ pick · f5 groups · esc close",
 };
 
 function element(tag, className, text) {
@@ -73,6 +75,8 @@ export class GroupsPage {
     this.sessionView = dialog.querySelector(".groups-session");
     this.projectsView = dialog.querySelector(".groups-projects");
     this.groupsView = dialog.querySelector(".groups-groups");
+    this.marketView = dialog.querySelector(".groups-market");
+    this.market = new MarketplaceView(this.marketView);
     this.groupColumns = dialog.querySelector(".groups-group-columns");
     this.columns = this.projectsView.querySelector(".groups-columns");
     this.legend = dialog.querySelector(".groups-legend");
@@ -128,9 +132,11 @@ export class GroupsPage {
     this.sessionView.hidden = name !== "session";
     this.projectsView.hidden = name !== "projects";
     this.groupsView.hidden = name !== "groups";
+    this.marketView.hidden = name !== "marketplace";
     this.hint.textContent = HINTS[name];
     if (name === "projects") this.showProjects();
     else if (name === "groups") this.showGroups();
+    else if (name === "marketplace") this.market.show();
     else {
       this.directory.focus();
       if (this.directory.value.trim()) this.show();

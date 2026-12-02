@@ -215,6 +215,7 @@
         <button type="button" role="tab" class="groups-view" data-view="groups" aria-selected="true">groups</button>
         <button type="button" role="tab" class="groups-view" data-view="projects" aria-selected="false">projects</button>
         <button type="button" role="tab" class="groups-view" data-view="session" aria-selected="false">a session</button>
+        <button type="button" role="tab" class="groups-view" data-view="marketplace" aria-selected="false">marketplace</button>
       </div>
     </div>
     <section class="groups-groups" aria-label="groups" hidden>
@@ -227,6 +228,17 @@
       </div>
       <div class="groups-banner" role="status" hidden><span class="groups-banner-text"></span><button type="button" class="groups-undo">undo</button></div>
       <div class="groups-columns groups-group-columns"></div>
+    </section>
+    <section class="groups-market" aria-label="marketplace" hidden>
+      <div class="market-bar">
+        <input class="market-search" type="search" placeholder="search the plugins" spellcheck="false" autocomplete="off" aria-label="search the plugins">
+        <div class="market-reviews" role="group" aria-label="reviewed by"></div>
+        <span class="market-source muted"></span>
+      </div>
+      <div class="market-body">
+        <div class="market-list" role="listbox" aria-label="plugins"></div>
+        <aside class="market-detail" aria-label="the plugin picked"></aside>
+      </div>
     </section>
     <section class="groups-projects" aria-label="projects" hidden>
       <p class="groups-projects-intro muted">A project is a zone of your memory. What it gives goes to every session started in its folder or below, whatever the account; a project inside another gets both.</p>
