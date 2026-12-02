@@ -21,12 +21,8 @@ use crate::registry;
 /// The group every new account joins.
 pub const ALL: &str = "all";
 
-/// The plugin manifest that made a group folder a plugin, in `.claude-plugin/`, before 4.0.0. The
-/// marketplace still adds plugins to a group folder.
+/// The plugin manifest that made a group folder a plugin, in `.claude-plugin/`, before 4.0.0.
 const MANIFEST: &str = "plugin.json";
-
-/// Inside a group folder, one plugin per folder: the mods of the group.
-pub(crate) const MODS: &str = "plugins";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
@@ -243,17 +239,6 @@ fn manifest_of(dir: &std::path::Path) -> PathBuf {
     dir.join(".claude-plugin").join(MANIFEST)
 }
 
-/// Makes the folder of `name` a plugin of Claude Code, once: an existing manifest is left alone.
-pub fn ensure_dir(paths: &Paths, name: &str) -> io::Result<PathBuf> {
-    let dir = group_dir(paths, name);
-    let manifest = manifest_of(&dir);
-    if !manifest.exists() {
-        files::create_private_dir(&dir.join(".claude-plugin"))?;
-        files::write_atomic(&manifest, &format!("{}\n", serde_json::json!({ "name": name, "version": "0.0.0" })))?;
-    }
-    Ok(dir)
-}
-
 /// Creates the group. It has no folder (since 4.0.0).
 pub fn create_group(paths: &Paths, name: &str, closed: bool) -> Result<()> {
     update(paths, |groups| groups.create(name, closed)).map(|_| ())
@@ -427,6 +412,17 @@ pub fn forget(paths: &Paths, account: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder of `name` as 3.x made it, a plugin of Claude Code: an existing manifest is left alone.
+    fn ensure_dir(paths: &Paths, name: &str) -> io::Result<PathBuf> {
+        let dir = group_dir(paths, name);
+        let manifest = manifest_of(&dir);
+        if !manifest.exists() {
+            files::create_private_dir(&dir.join(".claude-plugin"))?;
+            files::write_atomic(&manifest, &format!("{}\n", serde_json::json!({ "name": name, "version": "0.0.0" })))?;
+        }
+        Ok(dir)
+    }
     use crate::files::test_dir;
     use std::path::PathBuf;
 

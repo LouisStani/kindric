@@ -152,7 +152,7 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
         }
     }
     for (zone, dir) in &sources {
-        for name in folder_names(&dir.join(groups::MODS)) {
+        for name in folder_names(&dir.join(projects::MODS)) {
             push_project(out, Kind::Mod, &name, zone);
         }
     }
@@ -350,7 +350,7 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
             Ok(servers) => items.extend(servers.keys().map(|name| ProjectItem { kind: Kind::Mcp, name: name.clone(), covers: None, reach: claude_reach() })),
             Err(error) => warnings.push(format!("MCP servers left out: {error}")),
         }
-        for name in folder_names(&source.join(groups::MODS)) {
+        for name in folder_names(&source.join(projects::MODS)) {
             let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));
             items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(claude_state.clone()), codex: blocked(), opencode: blocked() } });
         }

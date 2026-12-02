@@ -20,7 +20,7 @@ use crate::shared;
 /// The name a session sees: `project:<skill>`, `mcp__plugin_project_<server>__<tool>`.
 pub const PLUGIN_NAME: &str = "project";
 const SKILLS: &str = "skills";
-const MODS: &str = "plugins";
+pub(crate) const MODS: &str = "plugins";
 const MCP_FILE: &str = ".mcp.json";
 const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
 /// In kindric's data folder: the plugins put together for the sessions, by account and zone.
