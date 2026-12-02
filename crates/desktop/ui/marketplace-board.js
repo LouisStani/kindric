@@ -3,6 +3,66 @@
 
 export const REVIEWS = ["everyone", "anthropic", "partner", "none"];
 
+// The tabs of the view: what a plugin gives. « mods » changes Claude itself: hooks, commands,
+// agents, language servers.
+export const KINDS = ["all", "skills", "mcp", "mods"];
+
+// The kinds a plugin gives, from its known contents; none when they are unknown.
+export function kindsOf(plugin) {
+  const contents = plugin.contents;
+  if (!contents) return [];
+  const kinds = [];
+  if (contents.skills.length) kinds.push("skills");
+  if (contents.servers.length) kinds.push("mcp");
+  if (contents.hooks.length || contents.commands.length || contents.agents.length || contents.lsp.length) kinds.push("mods");
+  return kinds;
+}
+
+// How many plugins each tab keeps, and how many have unknown contents.
+export function kindCounts(plugins) {
+  const found = { all: plugins.length, skills: 0, mcp: 0, mods: 0, unknown: 0 };
+  for (const plugin of plugins) {
+    if (!plugin.contents) found.unknown += 1;
+    for (const kind of kindsOf(plugin)) found[kind] += 1;
+  }
+  return found;
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+// The chips of a card: « 3 skills », « 1 mcp », « hooks », « 2 commands »…, or « contents unknown ».
+export function contentsChips(contents) {
+  if (!contents) return ["contents unknown"];
+  const chips = [];
+  if (contents.skills.length) chips.push(plural(contents.skills.length, "skill"));
+  if (contents.servers.length) chips.push(`${contents.servers.length} mcp`);
+  if (contents.hooks.length) chips.push("hooks");
+  if (contents.commands.length) chips.push(plural(contents.commands.length, "command"));
+  if (contents.agents.length) chips.push(plural(contents.agents.length, "agent"));
+  if (contents.lsp.length) chips.push("lsp");
+  return chips.length ? chips : ["nothing listed"];
+}
+
+// The contents of a plugin as lines with a title each, for its detail; empty kinds left out.
+export function contentsLines(contents) {
+  const lines = [];
+  const add = (title, items) => {
+    if (items.length) lines.push({ title, items });
+  };
+  add("skills", contents.skills);
+  add("mcp servers", contents.servers);
+  add(contents.source === "fetched" ? "hooks run" : "hooks on", contents.hooks);
+  add("commands", contents.commands);
+  add("agents", contents.agents);
+  add("language servers", contents.lsp);
+  return lines;
+}
+
+// Where the contents come from, in a few words.
+export function contentsSource(contents) {
+  return contents.source === "fetched" ? "read by kindric from its files" : "as listed by Anthropic's marketplace";
+}
+
 // How many plugins each filter of review keeps.
 export function counts(plugins) {
   const found = { everyone: plugins.length, anthropic: 0, partner: 0, none: 0 };
@@ -15,12 +75,13 @@ function folded(text) {
   return (text ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 }
 
-// The plugins `review` keeps ("everyone" keeps all) whose name, short name, summary, publisher
+// The plugins `review` keeps ("everyone" keeps all), of the tab `kind` ("all" keeps all), whose name, short name, summary, publisher
 // or repository holds every word of `query`, in the order of the directory.
-export function filtered(plugins, { review = "everyone", query = "" } = {}) {
+export function filtered(plugins, { review = "everyone", query = "", kind = "all" } = {}) {
   const words = folded(query).split(/\s+/).filter(Boolean);
   return plugins.filter((plugin) => {
     if (review !== "everyone" && plugin.review !== review) return false;
+    if (kind !== "all" && !kindsOf(plugin).includes(kind)) return false;
     if (words.length === 0) return true;
     const text = folded([plugin.name, plugin.slug, plugin.summary, plugin.publisher, plugin.repository, plugin.path].join(" "));
     return words.every((word) => text.includes(word));
@@ -88,6 +149,7 @@ export function insideLines(inside) {
   if (inside.hooks.length) lines.push({ title: "hooks run", items: inside.hooks });
   if (inside.servers.length) lines.push({ title: "mcp servers", items: inside.servers });
   if (inside.scripts.length) lines.push({ title: "scripts", items: inside.scripts });
+  if (inside.lsp?.length) lines.push({ title: "language servers", items: inside.lsp });
   const names = [
     ...inside.skills.map((name) => `skill ${name}`),
     ...inside.commands.map((name) => `command ${name}`),

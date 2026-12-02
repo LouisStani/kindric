@@ -1,14 +1,37 @@
 // The view « marketplace » of the page of the groups: the directory of plugins Claude Code keeps,
-// to search, filter by who reviewed them, and read one by one; and add one to a group once a
+// to search, sort by what they give (skills, mcp, mods), filter by who reviewed them, and read
+// one by one; and add one to a group once a
 // session of Claude, without any tool, read it and found nothing wrong (decisions 615, 616).
 
 import { waitingSessions } from "./groups-board.js";
-import { REVIEWS, counts, filtered, findingText, groupsHolding, insideLines, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import {
+  KINDS,
+  REVIEWS,
+  contentsChips,
+  contentsLines,
+  contentsSource,
+  counts,
+  filtered,
+  findingText,
+  groupsHolding,
+  insideLines,
+  kindCounts,
+  repoText,
+  reviewAccounts,
+  reviewOn,
+  reviewText,
+  reviewedBy,
+  updatedText,
+} from "./marketplace-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
 // Cards laid at a time: the directory has thousands.
 const PAGE = 60;
+
+// How long a plugin with unknown contents stays picked before git fetches it: moving through
+// the list with ↑ ↓ fetches nothing.
+const READ_DELAY_MS = 700;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -29,6 +52,13 @@ export class MarketplaceView {
     this.section = section;
     this.search = section.querySelector(".market-search");
     this.reviews = section.querySelector(".market-reviews");
+    this.kinds = section.querySelector(".market-kinds");
+    this.kindsNote = section.querySelector(".market-kinds-note");
+    this.kind = "all";
+    // Plugins whose contents git fetches: id → "reading" or the error. Each is tried once.
+    this.reading = new Map();
+    this.readTimer = null;
+    this.readId = null;
     this.source = section.querySelector(".market-source");
     this.list = section.querySelector(".market-list");
     this.detail = section.querySelector(".market-detail");
@@ -52,7 +82,7 @@ export class MarketplaceView {
       try {
         this.catalog = await invoke("marketplace_catalog");
       } catch (error) {
-        this.list.replaceChildren(element("p", "error", `${error}`));
+        this.list.replaceChildren(element("p", "market-error", `${error}`));
         return;
       }
     }
@@ -69,7 +99,7 @@ export class MarketplaceView {
   }
 
   found() {
-    return filtered(this.catalog.plugins, { review: this.review, query: this.search.value });
+    return filtered(this.catalog.plugins, { review: this.review, query: this.search.value, kind: this.kind });
   }
 
   render() {
@@ -90,6 +120,24 @@ export class MarketplaceView {
         return button;
       }),
     );
+    const kinds = kindCounts(plugins);
+    this.kinds.replaceChildren(
+      ...KINDS.map((kind) => {
+        const button = element("button", "groups-view", kind);
+        button.type = "button";
+        button.setAttribute("role", "tab");
+        button.setAttribute("aria-selected", String(kind === this.kind));
+        button.append(element("span", "market-count", String(kinds[kind])));
+        button.addEventListener("click", () => {
+          this.kind = kind;
+          this.shown = PAGE;
+          this.picked = 0;
+          this.render();
+        });
+        return button;
+      }),
+    );
+    this.kindsNote.textContent = this.kind === "all" ? "" : `${kinds.all - kinds.unknown} of ${kinds.all} have known contents: open a plugin in « all » to read its own`;
     this.source.textContent = `claude plugin directory · ${updatedText(this.catalog.fetchedAt)}`;
     if (this.catalog.problem) {
       this.list.replaceChildren(element("p", "muted", this.catalog.problem));
@@ -121,7 +169,9 @@ export class MarketplaceView {
     card.setAttribute("aria-selected", String(index === this.picked));
     const head = element("div", "market-card-head");
     head.append(element("strong", "", plugin.name), element("span", "market-repo", repoText(plugin)), element("span", `market-badge market-badge-${plugin.review}`, reviewText(plugin.review)));
-    card.append(head, element("p", "market-summary", plugin.summary));
+    const chips = element("div", "market-chips");
+    for (const text of contentsChips(plugin.contents)) chips.append(element("span", plugin.contents ? "market-chip" : "market-chip market-chip-unknown", text));
+    card.append(head, element("p", "market-summary", plugin.summary), chips);
     card.addEventListener("click", () => {
       this.picked = index;
       if (this.adding?.stage !== "running") this.adding = null;
@@ -143,6 +193,7 @@ export class MarketplaceView {
     lines.push(element("p", "", plugin.summary));
     lines.push(element("p", "muted", plugin.claudeCode ? "made for Claude Code" : "not listed for Claude Code: made for Claude's other apps"));
     if (plugin.documentation) lines.push(element("p", "muted market-repo", `documentation: ${plugin.documentation}`));
+    lines.push(this.holds(plugin));
     lines.push(this.addTo(plugin));
     const adding = this.adding?.id === plugin.id ? this.adding : null;
     if (adding?.stage === "confirm") lines.push(this.confirm(plugin, adding));
@@ -150,6 +201,52 @@ export class MarketplaceView {
     if (adding?.stage === "done") lines.push(...this.outcome(adding));
     if (!adding) lines.push(element("p", "groups-note", "Before it goes into a group, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
     this.detail.replaceChildren(...lines);
+  }
+
+  // What the plugin holds; unknown, git fetches it once it stays picked a moment.
+  holds(plugin) {
+    const box = element("div", "market-inside");
+    if (plugin.contents) {
+      box.append(element("h3", "", plugin.contents.source === "fetched" ? "what kindric found in it" : "what it holds"));
+      const lines = contentsLines(plugin.contents);
+      for (const line of lines) box.append(element("p", "", `${line.title}: ${line.items.join(" · ")}`));
+      if (lines.length === 0) box.append(element("p", "", "nothing listed"));
+      box.append(element("p", "muted", contentsSource(plugin.contents)));
+      return box;
+    }
+    const state = this.reading.get(plugin.id);
+    box.append(element("h3", "", "what it holds"));
+    if (state === undefined) {
+      box.append(element("p", "muted", "unknown: git fetches it in a moment, without adding it"));
+      this.readSoon(plugin);
+    } else if (state === "reading") {
+      box.append(element("p", "muted", "reading what it holds…"));
+    } else {
+      box.append(element("p", "market-error", `cannot read it: ${state}`));
+    }
+    return box;
+  }
+
+  readSoon(plugin) {
+    if (this.readId === plugin.id) return;
+    clearTimeout(this.readTimer);
+    this.readId = plugin.id;
+    this.readTimer = setTimeout(() => {
+      this.readId = null;
+      if (this.found()[this.picked]?.id === plugin.id && !this.section.hidden) this.read(plugin);
+    }, READ_DELAY_MS);
+  }
+
+  async read(plugin) {
+    this.reading.set(plugin.id, "reading");
+    this.render();
+    try {
+      plugin.contents = await invoke("marketplace_contents", { id: plugin.id });
+      this.reading.delete(plugin.id);
+    } catch (error) {
+      this.reading.set(plugin.id, `${error}`);
+    }
+    this.render();
   }
 
   // A chip per group: ✓ with × to take it out where it is, a button to add it elsewhere.
@@ -191,7 +288,7 @@ export class MarketplaceView {
     const closed = this.groups.filter((group) => group.closed).flatMap((group) => group.members.map((member) => member.name));
     const choice = reviewAccounts(accounts, this.usages, closed);
     if (!adding.account) {
-      box.append(element("p", "error", "No Claude Code account outside a closed group can review it: add one, or pick an account below."));
+      box.append(element("p", "market-error", "No Claude Code account outside a closed group can review it: add one, or pick an account below."));
     } else {
       box.append(element("p", "", `${reviewOn(adding.account, this.usages)}, then add to ${adding.group}`));
     }

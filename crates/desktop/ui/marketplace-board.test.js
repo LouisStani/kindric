@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { counts, filtered, findingText, groupsHolding, insideLines, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, groupsHolding, insideLines, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -59,4 +59,41 @@ test("what the review found and what kindric found read as lines", () => {
     { title: "gives", items: ["skill tidy", "agent critic"] },
   ]);
   assert.deepEqual(groupsHolding([{ group: "all", slug: "demo" }, { group: "work", slug: "other" }, { group: "trial", slug: "demo" }], "demo"), ["all", "trial"]);
+});
+
+const contents = (more = {}) => ({ skills: [], servers: [], hooks: [], commands: [], agents: [], lsp: [], source: "directory", ...more });
+
+const kinded = [
+  plugin("Skills", "none", { contents: contents({ skills: ["a", "b", "c"] }) }),
+  plugin("Server", "partner", { contents: contents({ servers: ["db"] }) }),
+  plugin("Hooked", "none", { contents: contents({ hooks: ["SessionStart"] }) }),
+  plugin("Agents", "none", { contents: contents({ agents: ["critic"], skills: ["x"] }) }),
+  plugin("Lsp", "none", { contents: contents({ lsp: ["rust"] }) }),
+  plugin("Empty", "none", { contents: contents() }),
+  plugin("Unknown", "none"),
+];
+
+test("a plugin gives skills, mcp servers or mods, and nothing known when its contents are unknown", () => {
+  assert.deepEqual(KINDS, ["all", "skills", "mcp", "mods"]);
+  assert.deepEqual(kinded.map(kindsOf), [["skills"], ["mcp"], ["mods"], ["skills", "mods"], ["mods"], [], []]);
+});
+
+test("each tab keeps its plugins, with the filter of review and the search", () => {
+  const names = (options) => filtered(kinded, options).map((found) => found.name);
+  assert.deepEqual(names({ kind: "skills" }), ["Skills", "Agents"]);
+  assert.deepEqual(names({ kind: "mods" }), ["Hooked", "Agents", "Lsp"]);
+  assert.deepEqual(names({ kind: "mcp", review: "none" }), []);
+  assert.deepEqual(names({ kind: "all" }).length, 7, "all keeps the unknown ones");
+  assert.deepEqual(kindCounts(kinded), { all: 7, skills: 2, mcp: 1, mods: 3, unknown: 1 });
+});
+
+test("a card says what a plugin holds in a few chips, and its detail where that comes from", () => {
+  assert.deepEqual(contentsChips(kinded[0].contents), ["3 skills"]);
+  assert.deepEqual(contentsChips(contents({ skills: ["a"], servers: ["s"], hooks: ["Stop"], commands: ["c", "d"], agents: ["e"], lsp: ["r"] })), ["1 skill", "1 mcp", "hooks", "2 commands", "1 agent", "lsp"]);
+  assert.deepEqual(contentsChips(null), ["contents unknown"]);
+  assert.deepEqual(contentsChips(contents()), ["nothing listed"]);
+  assert.deepEqual(contentsLines(contents({ servers: ["db"], hooks: ["Stop"] })), [{ title: "mcp servers", items: ["db"] }, { title: "hooks on", items: ["Stop"] }]);
+  assert.deepEqual(contentsLines(contents({ hooks: ["./run.sh"], source: "fetched" })), [{ title: "hooks run", items: ["./run.sh"] }]);
+  assert.equal(contentsSource(contents()), "as listed by Anthropic's marketplace");
+  assert.equal(contentsSource(contents({ source: "fetched" })), "read by kindric from its files");
 });

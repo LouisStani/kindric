@@ -24,6 +24,10 @@ use crate::paths::Paths;
 
 const CACHE_FILE: &str = "plugin-directory-cache-v2.json";
 const SCHEMA: u64 = 2;
+/// Claude Code's own marketplace, with what each of its plugins holds.
+const CONTENTS_FILE: &str = "plugin-catalog-cache.json";
+/// The repository of Claude Code's own marketplace: a plugin listed as `./plugins/x` is there.
+const OFFICIAL_REPOSITORY: &str = "github.com/anthropics/claude-plugins-official";
 
 /// Who reviewed a plugin before it entered the directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -53,6 +57,43 @@ pub struct Plugin {
     /// Whether Claude Code is among the apps it is made for.
     pub claude_code: bool,
     pub documentation: Option<String>,
+    /// What it holds, when known: read by kindric from its fetched files, or listed by Claude
+    /// Code's own marketplace.
+    pub contents: Option<Contents>,
+    /// Its category in Claude Code's own marketplace.
+    pub category: Option<String>,
+    /// How many people installed it, as Claude Code's own marketplace counts them.
+    pub installs: Option<u64>,
+}
+
+/// Where the contents of a plugin come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContentsSource {
+    /// Claude Code's own marketplace (`plugin-catalog-cache.json`).
+    Directory,
+    /// Its files, fetched by kindric.
+    Fetched,
+}
+
+/// What a plugin holds, by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Contents {
+    pub skills: Vec<String>,
+    pub servers: Vec<String>,
+    /// Hook events from the marketplace, or the commands its hooks run once fetched.
+    pub hooks: Vec<String>,
+    pub commands: Vec<String>,
+    pub agents: Vec<String>,
+    pub lsp: Vec<String>,
+    pub source: ContentsSource,
+}
+
+impl From<Inside> for Contents {
+    fn from(inside: Inside) -> Self {
+        let servers = inside.servers.iter().map(|line| line.split_once(": ").map_or(line.as_str(), |(name, _)| name).to_string()).collect();
+        Self { skills: inside.skills, servers, hooks: inside.hooks, commands: inside.commands, agents: inside.agents, lsp: inside.lsp, source: ContentsSource::Fetched }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -180,7 +221,135 @@ fn plugin_of(listing: Listing, slugs: &BTreeMap<String, String>) -> Option<Plugi
         review,
         claude_code: listing.surfaces.iter().any(|surface| surface == "claude_code"),
         documentation: listing.links.documentation,
+        contents: None,
+        category: None,
+        installs: None,
     })
+}
+
+/// A repository as both caches can be compared on: no scheme, no `.git`, no final `/`, lower case.
+fn same_repository(url: &str) -> String {
+    let url = url.trim().to_lowercase();
+    let url = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(&url);
+    let url = url.trim_end_matches('/');
+    url.strip_suffix(".git").unwrap_or(url).trim_end_matches('/').to_string()
+}
+
+fn same_path(path: Option<&str>) -> String {
+    let mut path = path.unwrap_or("").trim();
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    path.trim_matches('/').to_string()
+}
+
+#[derive(Deserialize)]
+struct ContentsCache {
+    #[serde(default)]
+    catalog: ContentsCatalog,
+}
+
+#[derive(Default, Deserialize)]
+struct ContentsCatalog {
+    #[serde(default)]
+    plugins: BTreeMap<String, Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(default)]
+    components: Components,
+    #[serde(default)]
+    unique_installs: Option<u64>,
+    #[serde(default)]
+    marketplace_entry: MarketplaceEntry,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Components {
+    #[serde(default)]
+    skills: Vec<Value>,
+    #[serde(default)]
+    commands: Vec<Value>,
+    #[serde(default)]
+    agents: Vec<Value>,
+    #[serde(default)]
+    mcp_servers: Vec<Value>,
+    #[serde(default)]
+    hooks: Vec<Value>,
+    #[serde(default)]
+    lsp_servers: Vec<Value>,
+}
+
+#[derive(Default, Deserialize)]
+struct MarketplaceEntry {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    source: Value,
+}
+
+/// A name given as text or as `{"name": …}`.
+fn names(items: &[Value]) -> Vec<String> {
+    items.iter().filter_map(|item| item.as_str().or_else(|| item.get("name").and_then(Value::as_str))).map(str::to_string).collect()
+}
+
+/// Where the plugin of an entry is: its repository and its folder there.
+fn place_of(source: &Value) -> Option<(String, String)> {
+    match source {
+        Value::String(path) => Some((OFFICIAL_REPOSITORY.to_string(), same_path(Some(path)))),
+        Value::Object(map) => {
+            let url = map.get("url").and_then(Value::as_str).filter(|url| !url.is_empty())?;
+            Some((same_repository(url), same_path(map.get("path").and_then(Value::as_str))))
+        },
+        _ => None,
+    }
+}
+
+/// What Claude Code's own marketplace says of each of its plugins, by repository and folder. Its
+/// file is a cache of Claude Code: missing or of an unknown form, nothing is known from it.
+fn marketplace_entries(paths: &Paths) -> BTreeMap<(String, String), Entry> {
+    let file = paths.shared_root.join("plugins").join(CONTENTS_FILE);
+    let Some(cache) = fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<ContentsCache>(&text).ok()) else {
+        return BTreeMap::new();
+    };
+    cache.catalog.plugins.into_values().filter_map(|entry| Some((place_of(&entry.marketplace_entry.source)?, entry))).collect()
+}
+
+impl Entry {
+    fn contents(&self) -> Contents {
+        let parts = &self.components;
+        Contents {
+            skills: names(&parts.skills),
+            servers: names(&parts.mcp_servers),
+            hooks: names(&parts.hooks),
+            commands: names(&parts.commands),
+            agents: names(&parts.agents),
+            lsp: names(&parts.lsp_servers),
+            source: ContentsSource::Directory,
+        }
+    }
+}
+
+/// `<data of kindric>/marketplace/<id>@<commit>`: where kindric keeps a plugin it fetched and the
+/// review of that commit.
+pub fn fetched_dir(paths: &Paths, id: &str, commit: &str) -> Option<PathBuf> {
+    Some(paths.kindric_data_dir()?.join("marketplace").join(format!("{id}@{commit}")))
+}
+
+/// What the plugin holds: its fetched files first, then Claude Code's own marketplace.
+fn fill(plugin: &mut Plugin, paths: &Paths, entries: &BTreeMap<(String, String), Entry>) {
+    let entry = entries.get(&(same_repository(&plugin.repository), same_path(plugin.path.as_deref())));
+    if let Some(entry) = entry {
+        plugin.category = entry.marketplace_entry.category.clone();
+        plugin.installs = entry.unique_installs;
+    }
+    let fetched = fetched_dir(paths, &plugin.id, &plugin.commit).map(|dir| dir.join("plugin")).filter(|dir| dir.is_dir());
+    plugin.contents = match fetched.and_then(|dir| inspect(&dir).ok()) {
+        Some(inside) => Some(inside.into()),
+        None => entry.map(Entry::contents),
+    };
 }
 
 /// The directory of plugins, in its own order. Without the file, an empty catalog that says how
@@ -208,7 +377,9 @@ pub fn catalog(paths: &Paths) -> Result<Catalog> {
             cache.schema_version
         ));
     }
-    let plugins = cache.listings.into_iter().filter_map(|listing| plugin_of(listing, &cache.entry_names)).collect();
+    let entries = marketplace_entries(paths);
+    let mut plugins: Vec<Plugin> = cache.listings.into_iter().filter_map(|listing| plugin_of(listing, &cache.entry_names)).collect();
+    plugins.iter_mut().for_each(|plugin| fill(plugin, paths, &entries));
     Ok(Catalog { fetched_at: cache.fetched_at, plugins, problem: None })
 }
 
@@ -225,6 +396,8 @@ pub struct Inside {
     pub skills: Vec<String>,
     pub commands: Vec<String>,
     pub agents: Vec<String>,
+    /// Its language servers, by name.
+    pub lsp: Vec<String>,
 }
 
 const SCRIPT_EXTENSIONS: [&str; 11] = ["sh", "bash", "zsh", "py", "js", "mjs", "cjs", "ts", "ps1", "rb", "pl"];
@@ -276,6 +449,29 @@ fn servers_in(value: &Value, found: &mut Vec<String>) {
     }
 }
 
+fn lsp_in(value: &Value, found: &mut Vec<String>) {
+    if let Some(map) = value.get("lspServers").unwrap_or(value).as_object() {
+        found.extend(map.iter().filter(|(_, config)| config.is_object()).map(|(name, _)| name.clone()));
+    }
+}
+
+/// Read from `file` and from the manifest's `key`, given there or as the path of a file.
+fn declared(dir: &Path, manifest: Option<&Value>, file: &str, key: &str, read: fn(&Value, &mut Vec<String>), found: &mut Vec<String>) {
+    if let Some(value) = read_json(&dir.join(file)) {
+        read(&value, found);
+    }
+    if let Some(value) = manifest.and_then(|manifest| manifest.get(key)) {
+        match value.as_str() {
+            Some(path) => {
+                if let Some(value) = read_json(&dir.join(path)) {
+                    read(&value, found);
+                }
+            },
+            None => read(value, found),
+        }
+    }
+}
+
 fn names_in(dir: &Path, folder: &str, file_of: impl Fn(&Path) -> Option<String>) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir.join(folder)) else {
         return Vec::new();
@@ -298,36 +494,14 @@ fn is_executable(file: &Path) -> bool {
     }
 }
 
-/// The hooks, servers, scripts, skills, commands and agents of the plugin in `dir`.
+/// The hooks, servers, language servers, scripts, skills, commands and agents of the plugin in `dir`.
 pub fn inspect(dir: &Path) -> io::Result<Inside> {
     let mut inside = Inside::default();
     let manifest = read_json(&dir.join(".claude-plugin").join("plugin.json"));
-    if let Some(hooks) = read_json(&dir.join("hooks").join("hooks.json")) {
-        commands_in(&hooks, &mut inside.hooks);
-    }
-    if let Some(hooks) = manifest.as_ref().and_then(|manifest| manifest.get("hooks")) {
-        match hooks.as_str() {
-            Some(file) => {
-                if let Some(value) = read_json(&dir.join(file)) {
-                    commands_in(&value, &mut inside.hooks);
-                }
-            },
-            None => commands_in(hooks, &mut inside.hooks),
-        }
-    }
-    if let Some(value) = read_json(&dir.join(".mcp.json")) {
-        servers_in(&value, &mut inside.servers);
-    }
-    if let Some(servers) = manifest.as_ref().and_then(|manifest| manifest.get("mcpServers")) {
-        match servers.as_str() {
-            Some(file) => {
-                if let Some(value) = read_json(&dir.join(file)) {
-                    servers_in(&value, &mut inside.servers);
-                }
-            },
-            None => servers_in(servers, &mut inside.servers),
-        }
-    }
+    let manifest = manifest.as_ref();
+    declared(dir, manifest, "hooks/hooks.json", "hooks", commands_in, &mut inside.hooks);
+    declared(dir, manifest, ".mcp.json", "mcpServers", servers_in, &mut inside.servers);
+    declared(dir, manifest, ".lsp.json", "lspServers", lsp_in, &mut inside.lsp);
     for file in plugin_files(dir)? {
         let script = file.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| SCRIPT_EXTENSIONS.contains(&extension));
         if script || is_executable(&file) {
@@ -611,11 +785,82 @@ mod tests {
                 "id": "p2", "name": "frontend-design", "slug": "frontend-design", "summary": "Design", "version": null,
                 "publisher": "Anthropic", "repository": "https://github.com/anthropics/claude-plugins-official",
                 "path": "plugins/frontend-design", "commit": "d9e78ca", "review": "anthropic", "claudeCode": false,
-                "documentation": "https://docs"
+                "documentation": "https://docs", "contents": null, "category": null, "installs": null
             })
         );
         assert_eq!(value["problem"], json!(null));
         assert_eq!(value["fetchedAt"], json!("2026-12-01T09:31:25.833Z"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Claude Code's own marketplace: frontend-design as `./plugins/…`, superpowers by another
+    /// spelling of its repository, and one plugin the directory does not list.
+    const CONTENTS: &str = r#"{
+      "version": 1, "catalog": {"plugins": {
+        "frontend-design@claude-plugins-official": {
+          "components": {"skills": [{"name": "frontend-design", "chars": {}}], "commands": [], "agents": [], "hooks": [], "mcpServers": [], "lspServers": []},
+          "unique_installs": 120, "marketplace_entry": {"category": "development", "source": "./plugins/frontend-design"}},
+        "superpowers@claude-plugins-official": {
+          "components": {"skills": [], "commands": [{"name": "brainstorm"}], "agents": [{"name": "reviewer"}], "hooks": ["SessionStart"], "mcpServers": ["memory"], "lspServers": ["rust"]},
+          "marketplace_entry": {"source": {"source": "url", "url": "HTTPS://github.com/Obra/superpowers.git/", "sha": "x"}}},
+        "elsewhere@claude-plugins-official": {
+          "components": {"skills": [{"name": "x"}]},
+          "marketplace_entry": {"source": {"source": "git-subdir", "url": "https://github.com/a/b.git", "path": "plugins/x"}}}
+      }}
+    }"#;
+
+    fn with_contents(label: &str, contents: &str) -> (std::path::PathBuf, Paths) {
+        let (root, paths) = setup(label, Some(CACHE));
+        fs::write(paths.shared_root.join("plugins").join(CONTENTS_FILE), contents).unwrap();
+        (root, paths)
+    }
+
+    #[test]
+    fn contents_come_from_claude_codes_marketplace_by_repository_and_folder() {
+        let (root, paths) = with_contents("contents", CONTENTS);
+        let catalog = catalog(&paths).unwrap();
+        let [superpowers, design, tool] = &catalog.plugins[..] else { panic!() };
+        let design_contents = design.contents.as_ref().unwrap();
+        assert_eq!((design_contents.skills.as_slice(), design_contents.source), (["frontend-design".to_string()].as_slice(), ContentsSource::Directory));
+        assert_eq!((design.category.as_deref(), design.installs), (Some("development"), Some(120)));
+        let contents = superpowers.contents.as_ref().unwrap();
+        assert_eq!((contents.hooks.as_slice(), contents.servers.as_slice(), contents.lsp.as_slice()), (["SessionStart".to_string()].as_slice(), ["memory".to_string()].as_slice(), ["rust".to_string()].as_slice()));
+        assert_eq!((contents.commands.len(), contents.agents.len(), superpowers.installs), (1, 1, None));
+        assert_eq!(tool.contents, None, "a/b at its root is not a/b in plugins/x");
+        let value = serde_json::to_value(design).unwrap();
+        assert_eq!(value["contents"], json!({"skills": ["frontend-design"], "servers": [], "hooks": [], "commands": [], "agents": [], "lsp": [], "source": "directory"}));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn without_claude_codes_marketplace_or_with_one_unreadable_no_contents_are_known() {
+        for (label, text) in [("contents-none", None), ("contents-broken", Some("{not json")), ("contents-other", Some(r#"{"catalog": {"plugins": []}}"#))] {
+            let (root, paths) = setup(label, Some(CACHE));
+            if let Some(text) = text {
+                fs::write(paths.shared_root.join("plugins").join(CONTENTS_FILE), text).unwrap();
+            }
+            let catalog = catalog(&paths).unwrap();
+            assert_eq!(catalog.plugins.len(), 3, "{label}");
+            assert!(catalog.plugins.iter().all(|plugin| plugin.contents.is_none()), "{label}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_plugin_kindric_fetched_is_known_by_its_own_files_first() {
+        let (root, paths) = with_contents("contents-fetched", CONTENTS);
+        let fetched = fetched_dir(&paths, "p2", "d9e78ca").unwrap().join("plugin");
+        write(&fetched.join("skills/one/SKILL.md"), "one");
+        write(&fetched.join("skills/two/SKILL.md"), "two");
+        write(&fetched.join(".mcp.json"), r#"{"db": {"command": "npx", "args": ["db"]}}"#);
+        let other_commit = fetched_dir(&paths, "p4", "old").unwrap().join("plugin");
+        write(&other_commit.join("skills/x/SKILL.md"), "x");
+        let catalog = catalog(&paths).unwrap();
+        let contents = catalog.plugins[1].contents.as_ref().unwrap();
+        assert_eq!(contents.source, ContentsSource::Fetched);
+        assert_eq!((contents.skills.as_slice(), contents.servers.as_slice()), (["one".to_string(), "two".to_string()].as_slice(), ["db".to_string()].as_slice()));
+        assert_eq!(catalog.plugins[1].installs, Some(120), "what the marketplace counts stays");
+        assert_eq!(catalog.plugins[2].contents, None, "fetched at another commit is not this plugin");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -640,7 +885,8 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
-    /// A plugin with a skill, a command, an agent, a hook, two servers and a script, under a fresh
+    /// A plugin with a skill, a command, an agent, a hook, two servers, a language server and a
+    /// script, under a fresh
     /// folder, with a `.git` of its repository beside.
     fn plugin(root: &Path) -> PathBuf {
         let dir = root.join("repo");
@@ -651,6 +897,7 @@ mod tests {
         write(&dir.join("hooks/hooks.json"), r#"{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/check.sh"}]}]}}"#);
         write(&dir.join("hooks/check.sh"), "#!/bin/sh\nexit 0\n");
         write(&dir.join(".mcp.json"), r#"{"mcpServers": {"db": {"command": "npx", "args": ["-y", "db-mcp"]}}}"#);
+        write(&dir.join(".lsp.json"), r#"{"rust": {"command": "rust-analyzer"}}"#);
         write(&dir.join(".git/config"), "[core]");
         write(&dir.join("logo.png"), "\u{0}\u{1}png");
         dir
@@ -664,6 +911,7 @@ mod tests {
         assert_eq!(inside.servers, ["db: npx -y db-mcp", "web: https://mcp.example"]);
         assert_eq!(inside.scripts, ["hooks/check.sh"]);
         assert_eq!((inside.skills, inside.commands, inside.agents), (vec!["review".to_string()], vec!["ship".to_string()], vec!["critic".to_string()]));
+        assert_eq!(inside.lsp, ["rust"]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -749,5 +997,17 @@ mod tests {
         let count = |review| catalog.plugins.iter().filter(|plugin| plugin.review == review).count();
         println!("{} plugins: {} anthropic, {} partner, {} not reviewed", catalog.plugins.len(), count(Review::Anthropic), count(Review::Partner), count(Review::None));
         assert!(!catalog.plugins.is_empty());
+        let known: Vec<&Contents> = catalog.plugins.iter().filter_map(|plugin| plugin.contents.as_ref()).collect();
+        let with = |part: fn(&Contents) -> &Vec<String>| known.iter().filter(|contents| !part(contents).is_empty()).count();
+        println!(
+            "{} with known contents: {} skills, {} mcp, {} hooks, {} commands, {} agents, {} lsp",
+            known.len(),
+            with(|contents| &contents.skills),
+            with(|contents| &contents.servers),
+            with(|contents| &contents.hooks),
+            with(|contents| &contents.commands),
+            with(|contents| &contents.agents),
+            with(|contents| &contents.lsp)
+        );
     }
 }

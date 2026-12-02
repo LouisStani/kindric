@@ -1749,9 +1749,25 @@ input:focus, select:focus {
 
 .groups-market {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
+}
+
+.market-kinds-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.market-kinds {
+  align-self: flex-start;
+}
+
+.market-kinds-note {
+  font-size: 12px;
 }
 
 .groups-market[hidden] {
@@ -1797,9 +1813,10 @@ input:focus, select:focus {
 .market-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(240px, 340px);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
   gap: 12px;
   min-height: 0;
-  max-height: 64vh;
 }
 
 .market-list {
@@ -1879,6 +1896,28 @@ input:focus, select:focus {
   font-size: 12px;
   line-height: 1.45;
   color: var(--muted);
+}
+
+.market-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.market-chip {
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--muted);
+  background: var(--raised);
+  border-radius: 999px;
+}
+
+.market-chip-unknown {
+  color: var(--faint-text);
+  background: transparent;
+  border: var(--stroke) dashed var(--line-strong);
 }
 
 .market-more {
@@ -1967,6 +2006,10 @@ button.market-group:hover:not(:disabled) {
 
 .market-safe {
   color: var(--done);
+}
+
+.market-error {
+  color: var(--error);
 }
 
 .market-finding {

@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use kindric_accounts::marketplace::Installed;
+pub use kindric_accounts::marketplace::{Contents, Installed};
 use kindric_accounts::marketplace::{self, Inside, Marker, Plugin, Safety, Verdict};
 use kindric_accounts::{Paths, launch};
 use serde::{Deserialize, Serialize};
@@ -75,8 +75,13 @@ fn library(error: kindric_accounts::Error) -> io::Error {
 
 /// `<data of kindric>/marketplace/<id>@<commit>`: the plugin and the review of that commit.
 fn cache_dir(paths: &Paths, plugin: &Plugin) -> io::Result<PathBuf> {
-    let data = paths.kindric_data_dir().ok_or_else(|| other("kindric has no data folder"))?;
-    Ok(data.join("marketplace").join(format!("{}@{}", plugin.id, plugin.commit)))
+    marketplace::fetched_dir(paths, &plugin.id, &plugin.commit).ok_or_else(|| other("kindric has no data folder"))
+}
+
+/// The plugin `id` of the directory, read from it again: the page only names it.
+fn listed(paths: &Paths, id: &str) -> io::Result<Plugin> {
+    let catalog = marketplace::catalog(paths).map_err(library)?;
+    catalog.plugins.into_iter().find(|plugin| plugin.id == id).ok_or_else(|| other(format!("no plugin {id} in the directory")))
 }
 
 /// `git args` in `dir`, never asking for a password: a private repository fails at once.
@@ -192,8 +197,7 @@ fn read_review(file: &Path) -> Option<Review> {
 /// (once per commit) and puts it in `group` when the verdict is « safe ». The plugin is read from
 /// the directory again: the page only names it.
 pub fn add(paths: &Paths, account: &str, group: &str, id: &str) -> io::Result<AddResult> {
-    let catalog = marketplace::catalog(paths).map_err(library)?;
-    let plugin = catalog.plugins.into_iter().find(|plugin| plugin.id == id).ok_or_else(|| other(format!("no plugin {id} in the directory")))?;
+    let plugin = listed(paths, id)?;
     let cache = cache_dir(paths, &plugin)?;
     let root = fetch(&plugin, &cache)?;
     let inside = marketplace::inspect(&root)?;
@@ -223,6 +227,14 @@ pub fn add(paths: &Paths, account: &str, group: &str, id: &str) -> io::Result<Ad
         marketplace::install(paths, group, &root, &marker).map_err(library)?;
     }
     Ok(AddResult { verdict: review.verdict, inside, installed, account: review.account, cached, cost_usd: review.cost_usd })
+}
+
+/// What the plugin `id` holds, read by kindric from its files at the listed commit: fetched with
+/// git once, never reviewed nor added.
+pub fn contents(paths: &Paths, id: &str) -> io::Result<Contents> {
+    let plugin = listed(paths, id)?;
+    let root = fetch(&plugin, &cache_dir(paths, &plugin)?)?;
+    Ok(marketplace::inspect(&root)?.into())
 }
 
 /// Takes a plugin kindric added out of `group`.
@@ -286,6 +298,22 @@ mod tests {
             remove(&paths, "trial", "frontend-design").unwrap();
             assert!(!dir.exists());
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `cargo test -p kindric-core real_contents -- --ignored --nocapture`: no account needed.
+    #[test]
+    #[ignore = "fetches from GitHub"]
+    fn real_contents_are_read_without_a_review() {
+        let root = std::env::temp_dir().join(format!("kindric-market-contents-{}", std::process::id()));
+        let paths = real_paths(&root);
+        let id = "plugin_014YTMNg1V7QuwSDcDMe5Ch4";
+        let found = contents(&paths, id).unwrap();
+        println!("{}", serde_json::to_string_pretty(&found).unwrap());
+        assert_eq!(found.source, marketplace::ContentsSource::Fetched);
+        let plugin = listed(&paths, id).unwrap();
+        assert_eq!(plugin.contents.as_ref(), Some(&found), "the catalog now knows it from its fetched files");
+        assert!(!cache_dir(&paths, &plugin).unwrap().join("review.json").exists(), "never reviewed");
         fs::remove_dir_all(root).unwrap();
     }
 
