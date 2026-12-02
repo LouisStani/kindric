@@ -21,6 +21,7 @@ pub mod mcp;
 pub mod memory;
 pub mod opencode;
 pub mod paths;
+pub mod project_skills;
 pub mod projects;
 pub mod provider;
 pub mod registry;

@@ -40,7 +40,7 @@ pub fn links(paths: &Paths, directory: &Path) -> (bool, Vec<String>) {
         Ok(found) => found,
         Err(error) => return (false, vec![format!("MCP servers of the projects not given to Codex: {error}")]),
     };
-    let codex_accounts = match codex_accounts(paths) {
+    let codex_accounts = match agent_accounts(paths, &[Agent::Codex]) {
         Ok(accounts) => accounts,
         Err(error) => return (false, vec![format!("MCP servers of the projects not given to Codex: {error}")]),
     };
@@ -65,12 +65,12 @@ pub fn links(paths: &Paths, directory: &Path) -> (bool, Vec<String>) {
     (laid, warnings)
 }
 
-/// The Codex accounts, each with whether it is in a closed group.
-fn codex_accounts(paths: &Paths) -> crate::error::Result<Vec<(String, bool)>> {
+/// The accounts that run one of `agents`, each with whether it is in a closed group.
+pub(crate) fn agent_accounts(paths: &Paths, agents: &[Agent]) -> crate::error::Result<Vec<(String, bool)>> {
     let closed = registry::list_isolated(paths)?;
     Ok(registry::list_accounts(paths)?
         .into_iter()
-        .filter(|name| agent::read(&paths.account_dir(name)).is_ok_and(|agent| agent == Agent::Codex))
+        .filter(|name| agent::read(&paths.account_dir(name)).is_ok_and(|agent| agents.contains(&agent)))
         .map(|name| {
             let is_closed = closed.contains(&name);
             (name, is_closed)
@@ -139,7 +139,7 @@ fn place(holder: &Holder, servers: Option<&String>, built: &Path) -> io::Result<
         symlink_file(&target, &link)?;
     }
     let mut problems = Vec::new();
-    if let Err(error) = exclude(&holder.folder) {
+    if let Err(error) = exclude(&holder.folder, &format!("{CODEX_DIR}/{CONFIG_FILE}")) {
         problems.push(format!("{} left visible to git: {error}", link.display()));
     }
     Ok(Placed::Laid(problems))
@@ -185,21 +185,22 @@ fn common_git_dir(root: &Path, dot_git: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Adds the link of `folder` to `info/exclude` of its repository, once. Outside a repository,
-/// nothing to do.
-fn exclude(folder: &Path) -> io::Result<()> {
+/// Adds `relative`, a path under `folder` written with `/`, to `info/exclude` of the repository
+/// holding `folder`, once. Outside a repository, nothing to do.
+pub(crate) fn exclude(folder: &Path, relative: &str) -> io::Result<()> {
     let Some((root, dot_git)) = git_root(folder) else {
         return Ok(());
     };
-    let relative = folder.strip_prefix(&root).map_err(io::Error::other)?;
+    let below_root = folder.strip_prefix(&root).map_err(io::Error::other)?;
     let mut line = String::new();
-    for component in relative.components() {
+    for component in below_root.components() {
         if let Component::Normal(name) = component {
             line.push('/');
             line.push_str(&name.to_string_lossy());
         }
     }
-    line.push_str(&format!("/{CODEX_DIR}/{CONFIG_FILE}"));
+    line.push('/');
+    line.push_str(relative);
     let file = common_git_dir(&root, &dot_git)?.join("info").join("exclude");
     let existing = match fs::read_to_string(&file) {
         Ok(text) => text,
