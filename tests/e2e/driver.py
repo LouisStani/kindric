@@ -28,6 +28,7 @@ F4 = "\ue034"
 ARROW_DOWN = "\ue015"
 ARROW_LEFT = "\ue012"
 ARROW_RIGHT = "\ue014"
+ARROW_UP = "\ue013"
 DELETE = "\ue017"
 
 T = TypeVar("T")

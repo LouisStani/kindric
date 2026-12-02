@@ -9,6 +9,8 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const PAGE_SCHEME = "kdpage";
 // What the page may do in its frame: run its scripts and its forms, nothing outside the frame.
 const PAGE_SANDBOX = "allow-scripts allow-forms";
+// The preview in the list runs no script at all: a page that animates would run in every row.
+const PREVIEW_SANDBOX = "";
 
 const HINT = "a add · enter open · m move · n new group · r rename the group · del delete · esc close";
 // A press that moves less than this is a click, not a drag.
@@ -47,6 +49,11 @@ export class ArtifactsWindow {
     this.mode = "list";
     // The frame of the HTML file shown, while one is.
     this.frame = null;
+    // The list drawn and the rows it shows: moving the selection keeps it, and its page previews.
+    this.list = null;
+    this.listRows = null;
+    // Loads a page's preview once its row comes into view.
+    this.previews = null;
     this.choices = [];
     this.choice = 0;
     this.naming = null;
@@ -151,10 +158,18 @@ export class ArtifactsWindow {
       this.body.replaceChildren(element("p", "muted", "nothing kept yet: sessions keep the files you ask for with keep_artifact, or press a to add one"));
       return;
     }
-    const list = element("ol", "artifacts-list");
-    this.rows.forEach((row, index) => list.append(row.type === "group" ? this.head(row, index) : this.item(row, index)));
-    this.body.replaceChildren(list);
-    list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
+    if (this.list && this.listRows === this.rows && this.body.contains(this.list)) {
+      [...this.list.children].forEach((row, index) => row.classList.toggle("selected", index === this.selected));
+    } else {
+      this.previews?.disconnect();
+      this.previews = new IntersectionObserver((seen) => this.loadPreviews(seen));
+      const list = element("ol", "artifacts-list");
+      this.rows.forEach((row, index) => list.append(row.type === "group" ? this.head(row, index) : this.item(row, index)));
+      this.body.replaceChildren(list);
+      this.list = list;
+      this.listRows = this.rows;
+    }
+    this.list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
   }
 
   head(row, index) {
@@ -173,6 +188,10 @@ export class ArtifactsWindow {
     row.classList.toggle("selected", index === this.selected);
     const thumb = element("span", "artifact-thumb", file.image ? "" : (file.name.split(".").pop() || "file").slice(0, 4));
     if (file.image) this.thumbnail(file).then((url) => url && thumb.replaceChildren(Object.assign(element("img"), { src: url, alt: "" })));
+    if (file.page) {
+      thumb.pageFile = file;
+      this.previews.observe(thumb);
+    }
     row.append(thumb, element("span", "artifact-name", file.name));
     if (this.fresh?.has(file.name)) row.append(element("span", "artifact-new", "new"));
     row.append(element("span", "artifact-date", when(file.modified)));
@@ -199,6 +218,39 @@ export class ArtifactsWindow {
     return this.thumbnails.get(key);
   }
 
+  loadPreviews(seen) {
+    for (const entry of seen) {
+      if (!entry.isIntersecting) continue;
+      this.previews.unobserve(entry.target);
+      this.preview(entry.target, entry.target.pageFile);
+    }
+  }
+
+  // The page itself, drawn at a window's size and shrunk into the thumbnail; on an error the
+  // thumbnail keeps its "html".
+  async preview(thumb, file) {
+    let url;
+    try {
+      url = await this.pageUrl(file);
+    } catch {
+      return;
+    }
+    const frame = element("iframe", "artifact-preview");
+    frame.setAttribute("sandbox", PREVIEW_SANDBOX);
+    frame.setAttribute("aria-hidden", "true");
+    frame.tabIndex = -1;
+    frame.inert = true;
+    frame.src = url;
+    thumb.classList.add("page-preview");
+    thumb.replaceChildren(frame);
+  }
+
+  // Where the protocol serves `file`: built here, as convertFileSrc would also encode the slash.
+  async pageUrl(file) {
+    const folder = await invoke("artifact_page_folder", this.args({ group: file.group, name: file.name }));
+    return `${convertFileSrc("", PAGE_SCHEME)}${folder}/${encodeURIComponent(file.name)}`;
+  }
+
   async forgetThumbnails() {
     const urls = await Promise.all(this.thumbnails.values());
     for (const url of urls) if (url) URL.revokeObjectURL(url);
@@ -220,9 +272,9 @@ export class ArtifactsWindow {
 
   // A kept HTML file, in a sandboxed frame: it reaches neither kindric's commands nor the network.
   async renderPage(file) {
-    let name;
+    let url;
     try {
-      name = await invoke("show_artifact_page", this.args({ group: file.group, name: file.name }));
+      url = await this.pageUrl(file);
     } catch (error) {
       this.body.replaceChildren(element("p", "muted", `${error}`));
       return;
@@ -231,7 +283,7 @@ export class ArtifactsWindow {
     const frame = element("iframe", "artifact-page");
     frame.setAttribute("sandbox", PAGE_SANDBOX);
     frame.title = file.name;
-    frame.src = convertFileSrc(name, PAGE_SCHEME);
+    frame.src = url;
     // The page gets the keys at once (a page judged with the keyboard needs them).
     frame.onload = () => frame.focus();
     const caption = element("p", "artifact-caption", file.group ? `${file.group}/${file.name}` : file.name);
