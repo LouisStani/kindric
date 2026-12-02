@@ -59,13 +59,16 @@ const PROJECTS: &str = "projets";
 const SKILLS_DIR: &str = "skills";
 const SKILL_FILE: &str = "SKILL.md";
 const TOP_LEVEL: [&str; 5] = ["global", "setup", "perso", SKILLS_DIR, PROJECTS];
-const OPENED_AT_STARTUP: [&str; 2] = ["global", "setup"];
+const GLOBAL: &str = "global";
+const OPENED_AT_STARTUP: [&str; 2] = [GLOBAL, "setup"];
 const PROJECT_DIRS: [&str; 4] = ["status", "decisions", "lessons", "knowledge"];
 const INSTRUCTIONS: &str = "claude.md";
 const SKILLS: &str = "skills.md";
 const INDEX: &str = "INDEX.md";
 const PROJECT_FILES: [&str; 3] = [INSTRUCTIONS, SKILLS, INDEX];
 const DIRECTORY_KEY: &str = "directory:";
+/// The accounts a zone is reserved to, in its header: `accounts: pro, work`.
+const ACCOUNTS_KEY: &str = "accounts:";
 
 /// What a session of a project opens when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +90,27 @@ pub struct Zone {
 pub struct ZoneLookup {
     pub zone: Option<Zone>,
     pub warnings: Vec<String>,
+    /// A zone deeper than the one found holds the directory, but is reserved to other accounts.
+    pub reserved: bool,
+}
+
+/// Who a session runs as, for the zones reserved to some accounts.
+#[derive(Clone, Copy, Debug)]
+pub struct Reader<'a> {
+    pub account: &'a str,
+    /// A member of a closed group: it gets only the zones that name it.
+    pub closed: bool,
+}
+
+impl Reader<'_> {
+    /// A zone naming accounts is theirs alone; one naming none is for the accounts of no closed group.
+    fn admits(&self, accounts: &[String]) -> bool {
+        if accounts.is_empty() {
+            !self.closed
+        } else {
+            accounts.iter().any(|account| account == self.account)
+        }
+    }
 }
 
 pub struct Memory {
@@ -125,27 +149,64 @@ impl Memory {
     /// The zone whose folders hold `directory`, the deepest one when folders are nested; on a tie,
     /// the first zone by name. A zone gives its folders in the header of its `claude.md`:
     /// `directory: ~/Dev/api, ~/Dev/api-docs`. Paths are compared by component, like the tabs of
-    /// the app. A zone whose header cannot be read is a warning, and the search goes on.
+    /// the app. A zone whose header cannot be read is a warning, and the search goes on. Reserved
+    /// zones count like the others: this is the zone of the folder, whoever opens it.
     pub fn zone_of(&self, directory: &Path, home: &Path) -> io::Result<ZoneLookup> {
+        self.lookup(directory, home, |_| true)
+    }
+
+    /// Like `zone_of`, for a session of `reader`: a zone whose header names accounts
+    /// (`accounts: pro`) is skipped for every other account, and a member of a closed group gets
+    /// only a zone that names it.
+    pub fn zone_for(&self, directory: &Path, home: &Path, reader: Reader) -> io::Result<ZoneLookup> {
+        self.lookup(directory, home, |accounts| reader.admits(accounts))
+    }
+
+    fn lookup(&self, directory: &Path, home: &Path, admits: impl Fn(&[String]) -> bool) -> io::Result<ZoneLookup> {
         let mut lookup = ZoneLookup::default();
         let mut best: Option<(usize, Zone)> = None;
+        let mut deepest_skipped = None;
         for zone in self.zone_names()? {
-            let folders = match self.declared_folders(&zone, home) {
-                Ok(folders) => folders,
+            let read = self.declared_folders(&zone, home).and_then(|folders| Ok((folders, self.declared_accounts(&zone)?)));
+            let (folders, accounts) = match read {
+                Ok(declared) => declared,
                 Err(error) => {
                     lookup.warnings.push(format!("{PROJECTS}/{zone}/{INSTRUCTIONS}: {error}"));
                     continue;
                 }
             };
+            let admitted = admits(&accounts);
             for folder in folders {
                 let depth = folder.components().count();
-                if directory.starts_with(&folder) && best.as_ref().is_none_or(|(deepest, _)| depth > *deepest) {
+                if !directory.starts_with(&folder) {
+                    continue;
+                }
+                if !admitted {
+                    if !accounts.is_empty() {
+                        deepest_skipped = deepest_skipped.max(Some(depth));
+                    }
+                } else if best.as_ref().is_none_or(|(deepest, _)| depth > *deepest) {
                     best = Some((depth, Zone { name: zone.clone(), folder }));
                 }
             }
         }
+        lookup.reserved = deepest_skipped > best.as_ref().map(|(depth, _)| *depth);
         lookup.zone = best.map(|(_, zone)| zone);
         Ok(lookup)
+    }
+
+    /// The zones whose header names `account`. A zone whose header cannot be read names nobody.
+    pub fn zones_for(&self, account: &str) -> io::Result<Vec<String>> {
+        Ok(self
+            .zone_names()?
+            .into_iter()
+            .filter(|zone| self.declared_accounts(zone).is_ok_and(|accounts| accounts.iter().any(|name| name == account)))
+            .collect())
+    }
+
+    /// The folder holding the zones.
+    pub fn projects_dir(&self) -> PathBuf {
+        self.root.join(PROJECTS)
     }
 
     /// The zones, in name order.
@@ -179,22 +240,21 @@ impl Memory {
         let source = self.instructions_source(zone)?.replace("\r\n", "\n");
         let (header, _) = split_header(&source)?;
         let mut folders = Vec::new();
-        for line in header.lines() {
-            let Some(value) = line.strip_prefix(DIRECTORY_KEY) else {
-                continue;
-            };
-            for text in value.split(',').map(str::trim).filter(|text| !text.is_empty()) {
-                let folder = expand_home(text, home);
-                if !folder.is_absolute() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("directory {text:?} must start with ~ or be absolute"),
-                    ));
-                }
-                folders.push(folder);
+        for text in header_values(header, DIRECTORY_KEY) {
+            let folder = expand_home(text, home);
+            if !folder.is_absolute() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("directory {text:?} must start with ~ or be absolute")));
             }
+            folders.push(folder);
         }
         Ok(folders)
+    }
+
+    /// The `accounts:` of a zone's header: the accounts it is reserved to, none when it is not.
+    fn declared_accounts(&self, zone: &str) -> io::Result<Vec<String>> {
+        let source = self.instructions_source(zone)?.replace("\r\n", "\n");
+        let (header, _) = split_header(&source)?;
+        Ok(header_values(header, ACCOUNTS_KEY).map(String::from).collect())
     }
 
     /// What a session of `project` receives at startup besides its `CLAUDE.md`: `global/`,
@@ -204,6 +264,16 @@ impl Memory {
         let mut files = self.opened_by_every_session()?;
         files.push(zone.join(INDEX));
         joined_text(files)
+    }
+
+    /// The files of `global/`, the rules of every session.
+    pub fn global_text(&self) -> io::Result<String> {
+        joined_text(files_under(&self.root.join(GLOBAL))?)
+    }
+
+    /// The `INDEX.md` of `project`: all a session of a closed group opens of its zone at startup.
+    pub fn index_text(&self, project: &str) -> io::Result<String> {
+        joined_text(vec![self.zone(project)?.join(INDEX)])
     }
 
     /// What a session outside every zone receives: `global/` and `setup/`.
@@ -289,6 +359,16 @@ impl Memory {
         }
         Ok(self.root.join(PROJECTS).join(project))
     }
+}
+
+/// The comma-separated values of the header lines starting with `key`, trimmed, blanks left out.
+fn header_values<'a>(header: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
+    header
+        .lines()
+        .filter_map(move |line| line.strip_prefix(key))
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
 }
 
 /// The non-blank files, trimmed, a blank line between them.
@@ -703,7 +783,7 @@ mod tests {
         zone_with(&root, "api", "---\ndirectory: /srv/api\n---\n");
         let lookup = Memory::at(root.clone()).zone_of(Path::new("/srv/api/src"), Path::new("/h")).unwrap();
         let zone = Zone { name: "api".into(), folder: PathBuf::from("/srv/api") };
-        assert_eq!(lookup, ZoneLookup { zone: Some(zone), warnings: Vec::new() });
+        assert_eq!(lookup, ZoneLookup { zone: Some(zone), warnings: Vec::new(), reserved: false });
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -738,6 +818,40 @@ mod tests {
         assert_eq!(lookup.warnings.len(), 2);
         assert!(lookup.warnings[0].starts_with("projets/open/claude.md: "));
         assert!(lookup.warnings[1].contains("\"Dev/x\" must start with ~ or be absolute"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn zone_for(memory: &Memory, home: &Path, relative: &str, account: &str, closed: bool) -> (Option<String>, bool) {
+        let lookup = memory.zone_for(&home.join(relative), home, Reader { account, closed }).unwrap();
+        assert!(lookup.warnings.is_empty(), "{:?}", lookup.warnings);
+        (lookup.zone.map(|zone| zone.name), lookup.reserved)
+    }
+
+    #[test]
+    fn a_reserved_zone_goes_to_the_accounts_it_names_alone() {
+        let root = scratch("zone-reserved");
+        let home = root.join("h");
+        zone_with(&root, "home", "---\ndirectory: ~\n---\n");
+        zone_with(&root, "work", "---\ndirectory: ~/Pro\naccounts: pro, louis\n---\n");
+        let memory = Memory::at(root.clone());
+        assert_eq!(zone_for(&memory, &home, "Pro/x", "pro", true), (Some("work".into()), false));
+        assert_eq!(zone_for(&memory, &home, "Pro/x", "louis", false), (Some("work".into()), false), "an exception");
+        assert_eq!(zone_for(&memory, &home, "Pro/x", "lystriq", false), (Some("home".into()), true), "the parent, and the zone skipped is said");
+        assert_eq!(zone_for(&memory, &home, "Dev", "pro", true), (None, false), "a zone naming nobody is not for a closed group");
+        assert_eq!(zone_for(&memory, &home, "Dev", "lystriq", false), (Some("home".into()), false));
+        assert_eq!(zone_of(&memory, &home, "Pro/x").as_deref(), Some("work"), "the zone of the folder, whoever opens it");
+        assert_eq!(memory.zones_for("pro").unwrap(), vec!["work".to_string()]);
+        assert!(memory.zones_for("lystriq").unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_zone_skipped_above_the_one_found_is_not_reserved() {
+        let root = scratch("zone-reserved-above");
+        let home = root.join("h");
+        zone_with(&root, "work", "---\ndirectory: ~/Pro\naccounts: pro\n---\n");
+        zone_with(&root, "tool", "---\ndirectory: ~/Pro/tool\n---\n");
+        assert_eq!(zone_for(&Memory::at(root.clone()), &home, "Pro/tool", "louis", false), (Some("tool".into()), false));
         fs::remove_dir_all(root).unwrap();
     }
 

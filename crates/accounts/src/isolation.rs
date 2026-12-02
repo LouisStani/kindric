@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use crate::error::{Result, fail};
 use crate::files;
 use crate::groups;
+use crate::memory::Memory;
 use crate::paths::{MEMORY_ROOT_VARIABLE, Paths};
 use crate::registry;
 
@@ -43,7 +44,7 @@ impl IsolatedSettings {
 }
 
 /// What `name` may not read: the other accounts, whatever carries their settings or MCP servers,
-/// kindric's memory and data, and the user's own list.
+/// kindric's memory but the zones that name it, kindric's data, and the user's own list.
 fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> Result<(Vec<PathBuf>, Vec<String>)> {
     let groups = groups::load(paths)?;
     let mut protected: Vec<PathBuf> = registry::list_accounts(paths)?
@@ -56,15 +57,50 @@ fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> R
     if name != registry::DEFAULT_ACCOUNT {
         protected.push(paths.shared_root.join("projects"));
     }
-    protected.extend(memory_root);
+    let mut warnings = Vec::new();
+    if let Some(root) = memory_root {
+        protected.extend(memory_paths(&root, name).unwrap_or_else(|error| {
+            warnings.push(format!("{}: all of it kept out of this session: {error}", root.display()));
+            vec![root.clone()]
+        }));
+    }
     protected.extend(paths.kindric_data_dir());
     // What the other groups share, their MCP servers and keys among it.
     protected.extend(
         groups.groups.iter().filter(|group| !group.members.iter().any(|member| member == name)).map(|group| groups::group_dir(paths, &group.name)),
     );
-    let (listed, warnings) = listed_paths(paths)?;
+    let (listed, unlisted) = listed_paths(paths)?;
     protected.extend(listed);
+    warnings.extend(unlisted);
     Ok((protected, warnings))
+}
+
+/// What `name` may not read of the memory at `root`: all of it but the zones whose header names
+/// it (`accounts:`), entry by entry, since Claude Code lets no rule open a folder inside a denied
+/// one. A zone created later is kept out from the next session on.
+fn memory_paths(root: &Path, name: &str) -> io::Result<Vec<PathBuf>> {
+    let memory = Memory::at(root.to_path_buf());
+    let open = memory.zones_for(name)?;
+    if open.is_empty() {
+        return Ok(vec![root.to_path_buf()]);
+    }
+    let projects = memory.projects_dir();
+    let mut denied = Vec::new();
+    for entry in sorted_entries(root)? {
+        if entry != projects {
+            denied.push(entry);
+            continue;
+        }
+        let zones = sorted_entries(&projects)?;
+        denied.extend(zones.into_iter().filter(|zone| !(zone.is_dir() && open.iter().any(|name| zone.file_name() == Some(name.as_ref())))));
+    }
+    Ok(denied)
+}
+
+fn sorted_entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+    Ok(paths)
 }
 
 /// The lines of `isolated-deny`: absolute paths or `~/...`; blank lines and `#` lines ignored.
@@ -103,11 +139,12 @@ fn rule_path(path: &str) -> String {
     }
 }
 
+/// A folder is denied with all it holds; a file, by its own path.
 fn deny_rules(protected: &[PathBuf]) -> Vec<String> {
     let mut rules = Vec::new();
     for path in protected {
-        let path = rule_path(&path.to_string_lossy());
-        rules.extend(RULE_TOOLS.iter().map(|tool| format!("{tool}({path}/**)")));
+        let pattern = if path.is_file() { rule_path(&path.to_string_lossy()) } else { format!("{}/**", rule_path(&path.to_string_lossy())) };
+        rules.extend(RULE_TOOLS.iter().map(|tool| format!("{tool}({pattern})")));
     }
     rules
 }
@@ -276,6 +313,32 @@ mod tests {
         let (root, paths) = setup("not-isolated", &["work"]);
         assert_eq!(settings_for(&paths, "work", None).unwrap(), None);
         assert!(!paths.shared_settings_file("work").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_isolated_account_may_read_the_zones_that_name_it_and_nothing_else_of_the_memory() {
+        let (root, paths) = setup("memory-zone", &["work", "personal"]);
+        isolate(&paths, "work").unwrap();
+        let memory = root.join("memory");
+        for dir in ["global", "perso", "setup", "skills", "projets/kindric", "projets/work"] {
+            fs::create_dir_all(memory.join(dir)).unwrap();
+        }
+        fs::write(memory.join("projets/work/claude.md"), "---\ndirectory: ~/Pro\naccounts: work\n---\n").unwrap();
+        fs::write(memory.join("projets/stray.md"), "x").unwrap();
+        let settings = settings_for(&paths, "work", Some(memory.clone())).unwrap().unwrap();
+        assert!(settings.warnings.is_empty(), "{:?}", settings.warnings);
+        let deny = deny_of(&settings.file);
+        for dir in ["global", "perso", "setup", "skills", "projets/kindric"] {
+            for rule in rules_for(&memory.join(dir)) {
+                assert!(deny.contains(&rule), "{rule} missing");
+            }
+        }
+        let stray = rule_path(&memory.join("projets/stray.md").to_string_lossy());
+        assert!(deny.contains(&format!("Read({stray})")), "a file is denied by its own path");
+        let open = rule_path(&memory.join("projets/work").to_string_lossy());
+        let whole = rule_path(&memory.to_string_lossy());
+        assert!(!deny.iter().any(|rule| rule.contains(&format!("{open}/")) || rule.contains(&format!("{whole}/**"))), "{deny:?}");
         fs::remove_dir_all(root).unwrap();
     }
 

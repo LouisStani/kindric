@@ -70,8 +70,8 @@ pub fn require_account(paths: &Paths, name: &str) -> Result<PathBuf> {
 /// Arguments placed before the user's: the options of an isolated account, else `--settings`
 /// with `settings` (the account's own file, see `usage`) or `~/.claude/settings.json` when it
 /// exists, and `--mcp-config=<file>` (the `=` form: the option takes several values and would
-/// swallow the next arguments otherwise). `conversation`: the launch opens one, so an isolated
-/// account gets its rules of `global/`.
+/// swallow the next arguments otherwise). `conversation`: the launch opens one and the memory
+/// gives no startup file, so an isolated account gets its rules of `global/` from `isolation`.
 pub fn claude_args(
     paths: &Paths,
     isolated: Option<&IsolatedSettings>,
@@ -204,8 +204,11 @@ pub fn prepare(
     if let Some(provider) = provider::read(&dir)? {
         apply_provider(paths, name, &provider, isolated.as_mut(), &mut settings)?;
     }
-    let args = claude_args(paths, isolated.as_ref(), settings.as_deref(), mcp_config, conversation_dir.is_some());
     let memory = conversation_dir.map(|directory| injection::for_session(paths, name, directory)).unwrap_or_default();
+    // Claude Code keeps only the last `--append-system-prompt-file`: a startup file of the memory
+    // carries the rules of `global/` itself.
+    let global_rules = conversation_dir.is_some() && !injection::gives_startup_file(&memory);
+    let args = claude_args(paths, isolated.as_ref(), settings.as_deref(), mcp_config, global_rules);
     warnings.extend(memory.warnings);
     let (group_plugins, group_warnings) = if conversation_dir.is_some() { groups::plugin_args(paths, name) } else { Default::default() };
     warnings.extend(group_warnings);

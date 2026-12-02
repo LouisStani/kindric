@@ -10,14 +10,19 @@ use std::path::{Path, PathBuf};
 use crate::Paths;
 use crate::files::{create_private_dir, write_atomic};
 use crate::generate::{self, Outcome};
-use crate::memory::{self, Memory};
+use crate::memory::{self, Memory, Reader};
 use crate::registry;
 
 /// Skills appear in the session as `memory:<name>`.
 const PLUGIN_NAME: &str = "memory";
 const STARTUP_DIR: &str = "startup";
+/// In `startup/`: the files of the sessions of a closed group, without `global/` and `setup/`.
+/// A zone named `closed` has its file beside it, as `closed.md`.
+const CLOSED_DIR: &str = "closed";
 /// Out of `startup/`, whose files are named after zones: no zone can take this name.
 const OUTSIDE_FILE: &str = "startup-outside.md";
+/// For a folder whose zone is reserved to other accounts: no zone to offer.
+const RESERVED_FILE: &str = "startup-reserved.md";
 /// What a session outside every zone is told, after `global/` and `setup/`.
 pub const OUTSIDE_LINE: &str = "Ce dossier n'appartient à aucune zone de la mémoire kindric. Si la session travaille sur un projet, propose à l'utilisateur de lui créer une zone.";
 /// Ends every startup file. It leans on the tools being there: an isolated account has none,
@@ -66,8 +71,8 @@ pub struct Threshold {
 }
 
 /// What the memory adds to a conversation of `account` started in `directory`: the zone whose
-/// folders hold it. When it cannot be told whether the account is isolated, the account counts as
-/// isolated.
+/// folders hold it and that is for this account. When it cannot be told whether the account is
+/// isolated, the account counts as isolated.
 pub fn for_session(paths: &Paths, account: &str, directory: &Path) -> Injection {
     let isolated = registry::is_isolated(paths, account).unwrap_or(true);
     let (Some(home), Some(data_dir)) = (paths.home(), paths.kindric_data_dir()) else {
@@ -76,59 +81,60 @@ pub fn for_session(paths: &Paths, account: &str, directory: &Path) -> Injection 
     let (bytes, unreadable) = memory::warning_bytes(paths);
     let threshold = Threshold { bytes, file: paths.memory_warning_file() };
     let mut injection = match Memory::default_root_for(paths) {
-        Ok(root) => injection_for(&Memory::at(root), &data_dir, home, directory, isolated, &threshold),
+        Ok(root) => injection_for(&Memory::at(root), &data_dir, home, directory, Reader { account, closed: isolated }, &threshold),
         Err(error) => not_loaded(error),
     };
     injection.warnings.extend(unreadable);
     injection
 }
 
-/// An isolated account receives nothing here: it gets `global/` alone from `isolation`, with its
-/// rules against reading the rest, and no zone is even looked up. Without a memory folder, nothing
-/// either. A directory outside every zone receives `global/`, `setup/` and `OUTSIDE_LINE`. Nothing
-/// here can stop the session from starting.
-fn injection_for(
-    memory: &Memory,
-    data_dir: &Path,
-    home: &Path,
-    directory: &Path,
-    isolated: bool,
-    threshold: &Threshold,
-) -> Injection {
-    if isolated || !memory.exists() {
+/// An isolated account receives only a zone that names it (`accounts:`), with `global/` but
+/// without `setup/`; its rules against reading the rest come from `isolation`. In no
+/// such zone, it receives nothing and nothing is written. Without a memory folder, nothing either.
+/// A directory outside every zone receives `global/`, `setup/` and `OUTSIDE_LINE`; one whose zone is
+/// reserved to other accounts, the same without the line. Nothing here can stop the session from
+/// starting.
+fn injection_for(memory: &Memory, data_dir: &Path, home: &Path, directory: &Path, reader: Reader, threshold: &Threshold) -> Injection {
+    if !memory.exists() {
         return Injection::default();
     }
-    let lookup = match memory.zone_of(directory, home) {
+    let lookup = match memory.zone_for(directory, home, reader) {
         Ok(lookup) => lookup,
+        Err(error) if reader.closed => return Injection::default().with_warning(format!("memory not loaded: {error}")),
         Err(error) => return not_loaded(error),
     };
+    if reader.closed {
+        // The other zones are not its business, those that cannot be read neither.
+        return match &lookup.zone {
+            Some(zone) => prepare_closed(memory, data_dir, &zone.name, &zone.folder, threshold).unwrap_or_else(not_loaded),
+            None => Injection::default(),
+        };
+    }
     let prepared = match &lookup.zone {
         Some(zone) => prepare(memory, data_dir, &zone.name, &zone.folder, threshold),
-        None => prepare_outside(memory, data_dir, threshold),
+        None => prepare_outside(memory, data_dir, threshold, !lookup.reserved),
     };
     let mut injection = prepared.unwrap_or_else(not_loaded);
     injection.warnings.splice(0..0, lookup.warnings);
     injection
 }
 
+/// Whether `injection` passes a startup file: Claude Code reads only the last one it is given.
+pub fn gives_startup_file(injection: &Injection) -> bool {
+    injection.args.iter().any(|arg| arg == "--append-system-prompt-file")
+}
+
+impl Injection {
+    fn with_warning(mut self, warning: String) -> Self {
+        self.warnings.push(warning);
+        self
+    }
+}
+
 /// Prepares a session of `project`, which must have a zone, with its instructions in `directory`.
 pub fn prepare(memory: &Memory, data_dir: &Path, project: &str, directory: &Path, threshold: &Threshold) -> io::Result<Injection> {
-    let mut injection = Injection::default();
-    injection.warnings.extend(write_instructions(memory, project, directory));
-
     let startup = write_startup_file(memory, data_dir, project)?;
-    if let Some(file) = startup {
-        injection.args.push("--append-system-prompt-file".into());
-        injection.args.push(file.into_os_string());
-    }
-
-    let (plugin, skill_warnings) = build_plugin(memory, data_dir, project)?;
-    injection.warnings.extend(skill_warnings);
-    if let Some(dir) = plugin {
-        injection.args.push("--plugin-dir".into());
-        injection.args.push(dir.into_os_string());
-    }
-
+    let mut injection = prepare_with(memory, data_dir, project, directory, startup)?;
     let size = memory.startup_size(project, threshold.bytes)?;
     if size.over_warning {
         injection.warnings.push(size_warning(size.bytes, threshold));
@@ -136,13 +142,48 @@ pub fn prepare(memory: &Memory, data_dir: &Path, project: &str, directory: &Path
     Ok(injection)
 }
 
-/// A session outside every zone: no instructions written, no skills. Like a zone's, the file is
-/// never removed, for a session that resumes.
-fn prepare_outside(memory: &Memory, data_dir: &Path, threshold: &Threshold) -> io::Result<Injection> {
+/// A session of a closed group in a zone that names it: like `prepare`, with a startup file of
+/// its own holding `global/` and the index of the zone, nothing of `setup/`. Its `global/` is
+/// here and not from `isolation`: Claude Code reads only the last startup file it is given.
+fn prepare_closed(memory: &Memory, data_dir: &Path, project: &str, directory: &Path, threshold: &Threshold) -> io::Result<Injection> {
+    let text = paragraphs(&[&memory.global_text()?, &memory.index_text(project)?, ARTIFACTS_LINE]);
+    let dir = data_dir.join(STARTUP_DIR).join(CLOSED_DIR);
+    create_private_dir(&dir)?;
+    let file = dir.join(format!("{project}.md"));
+    write_atomic(&file, &text)?;
+    let mut injection = prepare_with(memory, data_dir, project, directory, Some(file))?;
+    let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    if bytes > threshold.bytes {
+        injection.warnings.push(size_warning(bytes, threshold));
+    }
+    Ok(injection)
+}
+
+/// The instructions written in `directory`, the startup file and the skills of `project`.
+fn prepare_with(memory: &Memory, data_dir: &Path, project: &str, directory: &Path, startup: Option<PathBuf>) -> io::Result<Injection> {
+    let mut injection = Injection::default();
+    injection.warnings.extend(write_instructions(memory, project, directory));
+    if let Some(file) = startup {
+        injection.args.push("--append-system-prompt-file".into());
+        injection.args.push(file.into_os_string());
+    }
+    let (plugin, skill_warnings) = build_plugin(memory, data_dir, project)?;
+    injection.warnings.extend(skill_warnings);
+    if let Some(dir) = plugin {
+        injection.args.push("--plugin-dir".into());
+        injection.args.push(dir.into_os_string());
+    }
+    Ok(injection)
+}
+
+/// A session outside every zone, or in a zone reserved to other accounts: no instructions
+/// written, no skills. Like a zone's, the file is never removed, for a session that resumes.
+fn prepare_outside(memory: &Memory, data_dir: &Path, threshold: &Threshold, offer_a_zone: bool) -> io::Result<Injection> {
     let shared = memory.shared_startup_text()?;
-    let text = paragraphs(&[&shared, OUTSIDE_LINE, ARTIFACTS_LINE]);
+    let line = if offer_a_zone { OUTSIDE_LINE } else { "" };
+    let text = paragraphs(&[&shared, line, ARTIFACTS_LINE]);
     create_private_dir(data_dir)?;
-    let file = data_dir.join(OUTSIDE_FILE);
+    let file = data_dir.join(if offer_a_zone { OUTSIDE_FILE } else { RESERVED_FILE });
     write_atomic(&file, &text)?;
     let mut injection = Injection { args: vec!["--append-system-prompt-file".into(), file.into_os_string()], warnings: Vec::new() };
     let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
@@ -262,7 +303,8 @@ mod tests {
     }
 
     fn for_directory(root: &Path, memory: &Memory, data_dir: &Path, directory: &Path, isolated: bool) -> Injection {
-        injection_for(memory, data_dir, &root.join("home"), directory, isolated, &threshold(memory::WARNING_BYTES))
+        let reader = Reader { account: if isolated { "work" } else { "me" }, closed: isolated };
+        injection_for(memory, data_dir, &root.join("home"), directory, reader, &threshold(memory::WARNING_BYTES))
     }
 
     #[test]
@@ -315,6 +357,63 @@ mod tests {
         assert_eq!(for_directory(&root, &memory, &data, &directory, true), Injection::default());
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
         assert!(!data.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `session_setup` with the zone `p` reserved to the account `work`, an index, a skill and `setup/`.
+    fn reserved_setup(label: &str) -> (PathBuf, Memory, PathBuf) {
+        let (root, memory, directory) = session_setup(label);
+        let instructions = format!("---\ndirectory: {}\naccounts: work\n---\nPROJECT RULES", directory.display());
+        fs::write(root.join("memory/projets/p/claude.md"), instructions).unwrap();
+        fs::write(root.join("memory/projets/p/INDEX.md"), "PROJECT INDEX").unwrap();
+        fs::write(root.join("memory/projets/p/skills.md"), "rust\n").unwrap();
+        fs::create_dir_all(root.join("memory/skills/rust")).unwrap();
+        fs::write(root.join("memory/skills/rust/SKILL.md"), "---\nname: rust\ndescription: d\n---\nbody").unwrap();
+        fs::create_dir_all(root.join("memory/setup")).unwrap();
+        fs::write(root.join("memory/setup/machine.md"), "MACHINE").unwrap();
+        (root, memory, directory)
+    }
+
+    #[test]
+    fn a_closed_group_in_a_zone_naming_it_gets_global_its_index_and_skills_without_setup() {
+        let (root, memory, directory) = reserved_setup("closed-zone");
+        let data = root.join("data");
+        let injection = for_directory(&root, &memory, &data, &directory, true);
+        let startup = data.join("startup").join("closed").join("p.md");
+        let expected: Vec<OsString> = vec![
+            "--append-system-prompt-file".into(),
+            startup.clone().into_os_string(),
+            "--plugin-dir".into(),
+            data.join("plugins").join("p").into_os_string(),
+        ];
+        assert_eq!(injection, Injection { args: expected, warnings: Vec::new() });
+        assert_eq!(fs::read_to_string(startup).unwrap(), format!("RULE\n\nPROJECT INDEX\n\n{ARTIFACTS_LINE}"));
+        assert!(gives_startup_file(&injection));
+        assert!(fs::read_to_string(directory.join("CLAUDE.md")).unwrap().ends_with("PROJECT RULES\n"));
+        assert!(data.join("plugins/p/skills/rust/SKILL.md").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_closed_group_outside_its_zone_receives_nothing() {
+        let (root, memory, _) = reserved_setup("closed-elsewhere");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(for_directory(&root, &memory, &root.join("data"), &elsewhere, true), Injection::default());
+        assert!(!root.join("data").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn another_account_in_a_reserved_zone_gets_global_and_setup_without_the_offer_of_a_zone() {
+        let (root, memory, directory) = reserved_setup("reserved-other");
+        let data = root.join("data");
+        let injection = for_directory(&root, &memory, &data, &directory, false);
+        let file = data.join("startup-reserved.md");
+        assert_eq!(injection, Injection { args: vec!["--append-system-prompt-file".into(), file.clone().into_os_string()], warnings: Vec::new() });
+        assert_eq!(fs::read_to_string(file).unwrap(), format!("RULE\n\nMACHINE\n\n{ARTIFACTS_LINE}"));
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0, "no instructions written");
+        assert!(!data.join("plugins").exists(), "no skills");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -523,7 +622,7 @@ mod tests {
     fn outside_every_zone_with_an_empty_memory_the_line_comes_alone() {
         let root = std::env::temp_dir().join(format!("kindric-outside-empty-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let injection = prepare_outside(&Memory::at(root.join("memory")), &root.join("data"), &threshold(memory::WARNING_BYTES)).unwrap();
+        let injection = prepare_outside(&Memory::at(root.join("memory")), &root.join("data"), &threshold(memory::WARNING_BYTES), true).unwrap();
         assert_eq!(injection.args.len(), 2);
         assert_eq!(fs::read_to_string(root.join("data/startup-outside.md")).unwrap(), format!("{OUTSIDE_LINE}\n\n{ARTIFACTS_LINE}"));
         fs::remove_dir_all(root).unwrap();
@@ -535,7 +634,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("memory/global")).unwrap();
         fs::write(root.join("memory/global/rules.md"), "x".repeat(usize::try_from(memory::WARNING_BYTES).unwrap())).unwrap();
-        let injection = prepare_outside(&Memory::at(root.join("memory")), &root.join("data"), &threshold(memory::WARNING_BYTES)).unwrap();
+        let injection = prepare_outside(&Memory::at(root.join("memory")), &root.join("data"), &threshold(memory::WARNING_BYTES), true).unwrap();
         assert_eq!(injection.warnings, ["memory opened at startup: 30 KB, above the 30 KB warning: raise it in kindric's settings or in /c/memory-warning"]);
         fs::remove_dir_all(root).unwrap();
     }
