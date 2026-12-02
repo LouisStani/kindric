@@ -638,11 +638,6 @@ export function actionsFor(finding) {
   return actions;
 }
 
-// `projets/<zone>/…` → the zone; null outside the projects.
-export function zoneOf(path) {
-  return path.match(/^projets\/([^/]+)\//)?.[1] ?? null;
-}
-
 // The target of a dead link's finding: `[[x]]` → `x`.
 export function linkTarget(finding) {
   return finding.reason.replace(/^\[\[/, "").replace(/\]\]$/, "");
