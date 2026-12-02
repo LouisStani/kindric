@@ -1,6 +1,6 @@
-//! Adding a plugin of the marketplace to a group (decisions 615, 616): git fetches it at the
-//! commit the directory lists, kindric lists its hooks and servers itself, a session of Claude
-//! without any tool reads it, and only a « safe » verdict puts it in the group. The files part is
+//! Adding a plugin of the marketplace to a project (decisions 615, 616, 626): git fetches it at
+//! the commit the directory lists, kindric lists its hooks and servers itself, a session of Claude
+//! without any tool reads it, and only a « safe » verdict puts it among the project's mods. The files part is
 //! in kindric-accounts (`marketplace`).
 
 use std::fs;
@@ -41,7 +41,7 @@ findings, or « flagged » with each finding (file, line when known, kind: injec
 other, and why in one sentence), and a summary of one or two sentences.";
 
 /// What adding a plugin did: its verdict, what kindric found in it, and whether it is in the
-/// group now.
+/// project now.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddResult {
@@ -194,9 +194,9 @@ fn read_review(file: &Path) -> Option<Review> {
 }
 
 /// Fetches the plugin `id` of the directory, lists what it holds, has it reviewed on `account`
-/// (once per commit) and puts it in `group` when the verdict is « safe ». The plugin is read from
+/// (once per commit) and puts it among the mods of the project `zone` when the verdict is « safe ». The plugin is read from
 /// the directory again: the page only names it.
-pub fn add(paths: &Paths, account: &str, group: &str, id: &str) -> io::Result<AddResult> {
+pub fn add(paths: &Paths, account: &str, zone: &str, id: &str) -> io::Result<AddResult> {
     let plugin = listed(paths, id)?;
     let cache = cache_dir(paths, &plugin)?;
     let root = fetch(&plugin, &cache)?;
@@ -224,7 +224,7 @@ pub fn add(paths: &Paths, account: &str, group: &str, id: &str) -> io::Result<Ad
     let installed = review.verdict.verdict == Safety::Safe;
     if installed {
         let marker = Marker { id: plugin.id.clone(), slug: plugin.slug.clone(), commit: plugin.commit.clone(), account: review.account.clone(), reviewed_at: review.reviewed_at };
-        marketplace::install(paths, group, &root, &marker).map_err(library)?;
+        marketplace::install(paths, zone, &root, &marker).map_err(library)?;
     }
     Ok(AddResult { verdict: review.verdict, inside, installed, account: review.account, cached, cost_usd: review.cost_usd })
 }
@@ -237,12 +237,12 @@ pub fn contents(paths: &Paths, id: &str) -> io::Result<Contents> {
     Ok(marketplace::inspect(&root)?.into())
 }
 
-/// Takes a plugin kindric added out of `group`.
-pub fn remove(paths: &Paths, group: &str, slug: &str) -> io::Result<()> {
-    marketplace::remove(paths, group, slug).map_err(library)
+/// Takes a plugin kindric added out of the project `zone`.
+pub fn remove(paths: &Paths, zone: &str, slug: &str) -> io::Result<()> {
+    marketplace::remove(paths, zone, slug).map_err(library)
 }
 
-/// The plugins kindric added, group by group.
+/// The plugins kindric added, project by project.
 pub fn installed(paths: &Paths) -> io::Result<Vec<Installed>> {
     marketplace::installed(paths).map_err(library)
 }
@@ -268,14 +268,14 @@ mod tests {
         }
     }
 
-    /// Paths with the real accounts and directory, and groups of their own under `root`: the
-    /// groups of the machine are not touched. The fetched plugins go to kindric's data folder.
+    /// Paths with the real accounts, directory and memory, and a configuration of their own under
+    /// `root`: the projects of the machine are not touched. The fetched plugins go to kindric's
+    /// data folder.
     fn real_paths(root: &Path) -> Paths {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
         let data = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
         let paths = Paths::from_roots(root.join("config"), data, home);
         fs::create_dir_all(&paths.config_dir).unwrap();
-        fs::write(paths.groups_file(), r#"{"groups": [{"name": "all", "closed": false, "members": []}, {"name": "trial", "closed": false, "members": []}]}"#).unwrap();
         paths
     }
 
@@ -289,13 +289,13 @@ mod tests {
     fn real_plugin_is_fetched_reviewed_and_added() {
         let root = std::env::temp_dir().join(format!("kindric-market-real-{}", std::process::id()));
         let paths = real_paths(&root);
-        let result = add(&paths, &account(), "trial", "plugin_016WkCjDZNAp2VwfqCc2ys5r").unwrap();
+        let result = add(&paths, &account(), "kindric", "plugin_016WkCjDZNAp2VwfqCc2ys5r").unwrap();
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
         assert_eq!(result.installed, result.verdict.verdict == Safety::Safe);
         if result.installed {
-            let dir = kindric_accounts::groups::group_dir(&paths, "trial").join("plugins/frontend-design");
+            let dir = kindric_accounts::projects::mods_dir(&paths, "kindric").join("frontend-design");
             assert!(dir.join(marketplace::MARKER).is_file());
-            remove(&paths, "trial", "frontend-design").unwrap();
+            remove(&paths, "kindric", "frontend-design").unwrap();
             assert!(!dir.exists());
         }
         fs::remove_dir_all(root).unwrap();

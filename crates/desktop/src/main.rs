@@ -620,21 +620,21 @@ fn marketplace_catalog(shared: State<'_, Shared>) -> Result<accounts::Catalog, S
     accounts::marketplace().map_err(|error| error.to_string())
 }
 
-/// Adds the plugin `id` of the directory to `group` once a session of `account` reviewed it and
-/// found nothing wrong; long (fetch, then a review of up to a few minutes).
+/// Adds the plugin `id` of the directory to the project `zone` once a session of `account`
+/// reviewed it and found nothing wrong; long (fetch, then a review of up to a few minutes).
 #[tauri::command(async)]
-fn marketplace_add(shared: State<'_, Shared>, account: String, group: String, id: String) -> Result<kindric_core::marketplace::AddResult, String> {
+fn marketplace_add(shared: State<'_, Shared>, account: String, zone: String, id: String) -> Result<kindric_core::marketplace::AddResult, String> {
     let _span = shared.trace.span("marketplace_add");
     let paths = accounts::paths().map_err(|error| error.to_string())?;
-    kindric_core::marketplace::add(&paths, &account, &group, &id).map_err(|error| error.to_string())
+    kindric_core::marketplace::add(&paths, &account, &zone, &id).map_err(|error| error.to_string())
 }
 
-/// Takes a plugin kindric added out of a group.
+/// Takes a plugin kindric added out of a project.
 #[tauri::command(async)]
-fn marketplace_remove(shared: State<'_, Shared>, group: String, slug: String) -> Result<(), String> {
+fn marketplace_remove(shared: State<'_, Shared>, zone: String, slug: String) -> Result<(), String> {
     let _span = shared.trace.span("marketplace_remove");
     let paths = accounts::paths().map_err(|error| error.to_string())?;
-    kindric_core::marketplace::remove(&paths, &group, &slug).map_err(|error| error.to_string())
+    kindric_core::marketplace::remove(&paths, &zone, &slug).map_err(|error| error.to_string())
 }
 
 /// What a plugin of the directory holds, fetched with git, without a review (view « marketplace »).
@@ -645,7 +645,7 @@ fn marketplace_contents(shared: State<'_, Shared>, id: String) -> Result<kindric
     kindric_core::marketplace::contents(&paths, &id).map_err(|error| error.to_string())
 }
 
-/// The plugins kindric added, group by group.
+/// The plugins kindric added, project by project.
 #[tauri::command(async)]
 fn marketplace_installed(shared: State<'_, Shared>) -> Result<Vec<kindric_core::marketplace::Installed>, String> {
     let _span = shared.trace.span("marketplace_installed");
