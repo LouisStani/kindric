@@ -159,7 +159,7 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 
 | Key | Effect |
 | --- | --- |
-| `Enter` | Open: an image shows in the window, anything else opens with the system's app |
+| `Enter` | Open: an image or an HTML page shows in the window, anything else opens with the system's app |
 | `a` | Add files from the system's picker, into the group chosen |
 | `m` | Move the file to a group, or to a new one |
 | `n` | New group |
@@ -167,6 +167,8 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 | `Delete` | Delete the file, or remove the group (its files go back to unsorted), after `Enter` |
 
 A file can also be dragged onto the head of a group.
+
+An HTML page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed. `Esc` in the page goes back to the list, unless the page uses that key itself; a click on the name under it does too.
 
 ## Usage
 
