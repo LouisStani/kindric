@@ -1345,9 +1345,12 @@ export class AtlasWindow {
       // Once the problems are read, the sound notes step back; a search keeps its own light.
       const sound = !this.found && this.health.size > 0 && !level;
       const fog = this.fog(body.z) * (lit ? 1 : 0.12) * (sound ? SOUND_DIM : 1);
+      // The whole memory shows how many problems each project has under its name; the rings
+      // come once inside a project.
+      const ringed = level && !this.found && this.level() > 0;
       if (body.kind === "sun") {
         this.drawSun(body, fog);
-        if (level && !this.found) this.drawProblemRing(body, level, Math.max(9, body.pr * 2.2), fog);
+        if (ringed) this.drawProblemRing(body, level, Math.max(9, body.pr * 2.2), fog);
         this.drawn.push({ ...body, hit: Math.max(10, body.pr * 1.5) });
         continue;
       }
@@ -1380,7 +1383,7 @@ export class AtlasWindow {
       }
       context.globalAlpha = 1;
       if (planet.ring && body.pr >= 2) this.drawRing(body, "front", fog);
-      if (this.again.has(planet.note.path) && body.pr > 0.5) {
+      if (this.again.has(planet.note.path) && this.level() > 0 && body.pr > 0.5) {
         const pulse = 0.5 + 0.5 * Math.sin(this.clock * 3);
         context.strokeStyle = `rgba(255,70,60,${(0.4 + 0.5 * pulse) * fog})`;
         context.lineWidth = 1.5;
@@ -1399,7 +1402,7 @@ export class AtlasWindow {
         context.fill();
         context.globalAlpha = 1;
       }
-      if (level && !this.found) this.drawProblemRing(body, level, Math.max(6, body.pr * 1.7), fog);
+      if (ringed) this.drawProblemRing(body, level, Math.max(6, body.pr * 1.7), fog);
       if (this.found && lit && body.pr > 0.3) {
         context.strokeStyle = "rgba(232,163,60,0.95)";
         context.lineWidth = 1.2;
