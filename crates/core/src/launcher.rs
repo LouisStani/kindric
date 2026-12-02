@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use kindric_accounts::injection;
 use kindric_accounts::memory::Memory;
 use kindric_accounts::paths::expand_home;
-use kindric_accounts::{Paths, codex, isolation, launch, mcp, opencode as opencode_account, registry};
+use kindric_accounts::{Paths, codex, isolation, launch, mcp, opencode as opencode_account, projects, registry};
 
 use crate::accounts;
 use crate::opencode;
@@ -213,9 +213,10 @@ fn launch_default(paths: &Paths, request: &Request, theme: Option<&str>) -> Resu
         command.env_remove(variable);
     }
     let memory = injection::for_session(paths, registry::DEFAULT_ACCOUNT, &request.directory);
-    command.args(settings).args(background_args(&request.name)).args(memory.args);
+    let (project_plugins, project_warnings) = projects::plugin_args(paths, registry::DEFAULT_ACCOUNT, &request.directory);
+    command.args(settings).args(background_args(&request.name)).args(memory.args).args(project_plugins);
     let short_id = run_backgrounded(command, &request.directory)?;
-    let warnings = settings_warnings.into_iter().chain(memory.warnings).collect();
+    let warnings = settings_warnings.into_iter().chain(memory.warnings).chain(project_warnings).collect();
     Ok(Launched { short_id, warnings })
 }
 

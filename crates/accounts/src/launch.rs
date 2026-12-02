@@ -11,6 +11,7 @@ use crate::groups;
 use crate::injection;
 use crate::isolation::{self, IsolatedSettings};
 use crate::paths::Paths;
+use crate::projects;
 use crate::provider::{self, Provider};
 use crate::registry;
 use crate::shared;
@@ -212,11 +213,13 @@ pub fn prepare(
     warnings.extend(memory.warnings);
     let (group_plugins, group_warnings) = if conversation_dir.is_some() { groups::plugin_args(paths, name) } else { Default::default() };
     warnings.extend(group_warnings);
+    let (project_plugins, project_warnings) = conversation_dir.map(|directory| projects::plugin_args(paths, name, directory)).unwrap_or_default();
+    warnings.extend(project_warnings);
     let mut command = Command::new(claude);
     for variable in STRIPPED_ENV {
         command.env_remove(variable);
     }
-    command.env("CLAUDE_CONFIG_DIR", &dir).args(args).args(memory.args).args(group_plugins).args(user_args);
+    command.env("CLAUDE_CONFIG_DIR", &dir).args(args).args(memory.args).args(group_plugins).args(project_plugins).args(user_args);
     Ok(Launch { command, warnings })
 }
 
