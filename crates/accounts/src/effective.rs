@@ -375,7 +375,8 @@ pub fn groups(paths: &Paths) -> io::Result<Vec<GroupView>> {
                 Member { name: name.clone(), agent }
             })
             .collect();
-        let runs = |agent: Agent| members.iter().any(|member| member.agent == agent);
+        // The implicit `default` gets nothing from its groups at launch: it does not count.
+        let runs = |agent: Agent| members.iter().any(|member| member.agent == agent && registered.contains(&member.name));
         let dir = groups::group_dir(paths, &group.name);
         let reach = |claude: State, others: State| Reach {
             claude: runs(Agent::ClaudeCode).then_some(claude),
@@ -726,6 +727,11 @@ mod tests {
         assert!(matches!(&reach("old").codex, Some(State::Blocked(reason)) if reason.contains("SSE")));
         assert_eq!(reach("old").claude, Some(State::Given));
         assert!(matches!(&reach("theme").codex, Some(State::Blocked(_))));
+        groups::update(&paths, |groups| groups.create("solo", false)?.add("solo", registry::DEFAULT_ACCOUNT)).unwrap();
+        folder(&groups::group_dir(&paths, "solo").join("skills/lonely"));
+        let views = groups(&paths).unwrap();
+        let solo = views.iter().find(|view| view.name == "solo").unwrap();
+        assert_eq!(solo.items[0].reach, Reach { claude: None, codex: None, opencode: None }, "the implicit default gets nothing from its groups");
         fs::remove_dir_all(root).unwrap();
     }
 
