@@ -58,11 +58,19 @@ fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> R
         protected.push(paths.shared_root.join("projects"));
     }
     let mut warnings = Vec::new();
-    if let Some(root) = memory_root {
-        protected.extend(memory_paths(&root, name).unwrap_or_else(|error| {
-            warnings.push(format!("{}: all of it kept out of this session: {error}", root.display()));
-            vec![root.clone()]
-        }));
+    let projects = paths.projects_dir();
+    match memory_root {
+        Some(root) => {
+            protected.extend(memory_paths(&root, name).unwrap_or_else(|error| {
+                warnings.push(format!("{}: all of it kept out of this session: {error}", root.display()));
+                vec![root.clone()]
+            }));
+            protected.extend(project_paths(&root, &projects, name).unwrap_or_else(|error| {
+                warnings.push(format!("{}: all of it kept out of this session: {error}", projects.display()));
+                vec![projects.clone()]
+            }));
+        },
+        None => protected.push(projects),
     }
     protected.extend(paths.kindric_data_dir());
     // What the other groups share, their MCP servers and keys among it.
@@ -95,6 +103,21 @@ fn memory_paths(root: &Path, name: &str) -> io::Result<Vec<PathBuf>> {
         denied.extend(zones.into_iter().filter(|zone| !(zone.is_dir() && open.iter().any(|name| zone.file_name() == Some(name.as_ref())))));
     }
     Ok(denied)
+}
+
+/// What `name` may not read of what the projects give (`projects`): all of it but the projects
+/// whose zone, in the memory at `root`, names it.
+fn project_paths(root: &Path, projects: &Path, name: &str) -> io::Result<Vec<PathBuf>> {
+    let open = Memory::at(root.to_path_buf()).zones_for(name)?;
+    if open.is_empty() {
+        return Ok(vec![projects.to_path_buf()]);
+    }
+    let entries = match sorted_entries(projects) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![projects.to_path_buf()]),
+        Err(error) => return Err(error),
+    };
+    Ok(entries.into_iter().filter(|entry| !(entry.is_dir() && open.iter().any(|zone| entry.file_name() == Some(zone.as_ref())))).collect())
 }
 
 fn sorted_entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -326,6 +349,9 @@ mod tests {
         }
         fs::write(memory.join("projets/work/claude.md"), "---\ndirectory: ~/Pro\naccounts: work\n---\n").unwrap();
         fs::write(memory.join("projets/stray.md"), "x").unwrap();
+        for project in ["work", "kindric"] {
+            fs::create_dir_all(paths.projects_dir().join(project)).unwrap();
+        }
         let settings = settings_for(&paths, "work", Some(memory.clone())).unwrap().unwrap();
         assert!(settings.warnings.is_empty(), "{:?}", settings.warnings);
         let deny = deny_of(&settings.file);
@@ -334,6 +360,11 @@ mod tests {
                 assert!(deny.contains(&rule), "{rule} missing");
             }
         }
+        for rule in rules_for(&paths.projects_dir().join("kindric")) {
+            assert!(deny.contains(&rule), "{rule} missing");
+        }
+        let own_project = rule_path(&paths.projects_dir().join("work").to_string_lossy());
+        assert!(!deny.iter().any(|rule| rule.contains(&own_project)), "its own project stays open");
         let stray = rule_path(&memory.join("projets/stray.md").to_string_lossy());
         assert!(deny.contains(&format!("Read({stray})")), "a file is denied by its own path");
         let open = rule_path(&memory.join("projets/work").to_string_lossy());
@@ -357,6 +388,7 @@ mod tests {
             paths.data_root.join(".shared-settings"),
             paths.shared_root.join("projects"),
             memory,
+            paths.projects_dir(),
             paths.kindric_data_dir().unwrap(),
             groups::group_dir(&paths, groups::ALL),
         ];

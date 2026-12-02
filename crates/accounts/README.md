@@ -397,6 +397,14 @@ A zone can be reserved to some accounts with a second line of its header, for ex
 
 kindric-accounts warns when what a session opens at startup is above 30 KB. Nothing is cut. To change that size, write a number of KB from 1 to 1024 in `~/.config/kindric-accounts/memory-warning`, or use the settings of kindric. Subcommands of Claude Code that open no conversation (`claude mcp`, `claude agents`…) receive nothing.
 
+## Projects
+
+A project is a zone of kindric's memory (see above). What it gives its sessions, besides the memory, lives in `~/.config/kindric-accounts/projects/<zone>/`: skills in `skills/<skill>/`, MCP servers in `.mcp.json` (the format of a plugin, `${CLAUDE_PLUGIN_ROOT}` standing for that folder), mods in `plugins/<mod>/`. kindric-accounts does not create that folder.
+
+A conversation of Claude Code started in the folders of a zone receives what the project of that zone gives, and what the projects of the zones above it give: a session in a game of `~/Dev/Roblox` gets the game's and Roblox's. Skills and MCP servers come as one plugin named `project`, put together at each launch in kindric's data folder: the skills are linked, not copied, and appear as `project:<skill>`; the tools of a server appear as `mcp__plugin_project_<server>__<tool>`. Each mod is passed on its own. When two levels have a skill, a server or a mod of the same name, the deepest one wins and the session starts with a warning.
+
+An isolated account receives only the projects whose zone names it (`accounts:`), and its sessions may not read the folders of the others. Codex and OpenCode accounts do not receive the projects yet: one Codex daemon or OpenCode service serves all the sessions of an account, whatever their folder.
+
 ## Groups
 
 Accounts belong to groups (since 3.0.0). `all` always exists, and every new account joins it. An open group adds up with the other groups of its members. A closed group keeps its members apart: they can be in no other group.
@@ -416,7 +424,7 @@ all: default, personal
 work (closed): work
 ```
 
-The groups live in `~/.config/kindric-accounts/groups.json`. `default` is Claude Code's own configuration, `~/.claude`: it can be a member although it is not an account of the list. `memory` and `kindric` cannot name a group: kindric already gives plugins of these names to the sessions.
+The groups live in `~/.config/kindric-accounts/groups.json`. `default` is Claude Code's own configuration, `~/.claude`: it can be a member although it is not an account of the list. `memory`, `kindric` and `project` cannot name a group: kindric already gives plugins of these names to the sessions.
 
 ### What a group shares
 
@@ -457,7 +465,7 @@ An isolated account gives its MCP servers to no account outside its group and re
 
 Joining or leaving a closed group applies from the next launch. Sessions already running keep the servers they loaded: restart them, on the isolated account and on the others.
 
-Its sessions also get `permissions.deny` rules against reading and editing the folders of the accounts outside its group, the transcripts in `~/.claude/projects`, the folders of the groups it is not in, the data of kindric, and its memory except the zones reserved to that account. Claude Code lets no rule open a folder inside a denied one, so the memory is denied entry by entry: a zone created while a session runs is kept out of it from the next one. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
+Its sessions also get `permissions.deny` rules against reading and editing the folders of the accounts outside its group, the transcripts in `~/.claude/projects`, the folders of the groups it is not in, the data of kindric, its memory except the zones reserved to that account, and the folders of the projects whose zone does not name it. Claude Code lets no rule open a folder inside a denied one, so the memory is denied entry by entry: a zone created while a session runs is kept out of it from the next one. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
 
 Its sessions also receive the files of `~/.kindric/memory/global`, if there are any. In the folders of a zone reserved to that account (`accounts:`), they receive that zone too, as above but without `setup/`, and may read and write in it. Nothing else comes from that folder. They do not load `~/CLAUDE.md`, which Claude Code would otherwise read for any folder under your home.
 

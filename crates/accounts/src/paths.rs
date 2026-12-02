@@ -77,6 +77,11 @@ impl Paths {
         self.config_dir.join("groups")
     }
 
+    /// What each project gives its sessions, one folder per memory zone.
+    pub fn projects_dir(&self) -> PathBuf {
+        self.config_dir.join("projects")
+    }
+
     pub fn account_dir(&self, name: &str) -> PathBuf {
         self.data_root.join(name)
     }

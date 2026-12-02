@@ -195,6 +195,29 @@ impl Memory {
         Ok(lookup)
     }
 
+    /// The zones for `reader` whose folders hold `directory`, the deepest first (on a tie, by name):
+    /// the zone of the session, then those above it. A zone whose header cannot be read is a warning.
+    pub fn zones_holding(&self, directory: &Path, home: &Path, reader: Reader) -> io::Result<(Vec<String>, Vec<String>)> {
+        let mut holding: Vec<(usize, String)> = Vec::new();
+        let mut warnings = Vec::new();
+        for zone in self.zone_names()? {
+            let read = self.declared_folders(&zone, home).and_then(|folders| Ok((folders, self.declared_accounts(&zone)?)));
+            let (folders, accounts) = match read {
+                Ok(declared) => declared,
+                Err(error) => {
+                    warnings.push(format!("{PROJECTS}/{zone}/{INSTRUCTIONS}: {error}"));
+                    continue;
+                }
+            };
+            let deepest = folders.iter().filter(|folder| directory.starts_with(folder)).map(|folder| folder.components().count()).max();
+            if let Some(depth) = deepest.filter(|_| reader.admits(&accounts)) {
+                holding.push((depth, zone));
+            }
+        }
+        holding.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+        Ok((holding.into_iter().map(|(_, zone)| zone).collect(), warnings))
+    }
+
     /// The zones whose header names `account`. A zone whose header cannot be read names nobody.
     pub fn zones_for(&self, account: &str) -> io::Result<Vec<String>> {
         Ok(self
@@ -842,6 +865,25 @@ mod tests {
         assert_eq!(zone_of(&memory, &home, "Pro/x").as_deref(), Some("work"), "the zone of the folder, whoever opens it");
         assert_eq!(memory.zones_for("pro").unwrap(), vec!["work".to_string()]);
         assert!(memory.zones_for("lystriq").unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_zones_holding_a_directory_come_deepest_first_and_only_those_for_the_reader() {
+        let root = scratch("zones-holding");
+        let home = root.join("h");
+        zone_with(&root, "roblox", "---\ndirectory: ~/Roblox\n---\n");
+        zone_with(&root, "game", "---\ndirectory: ~/Roblox/games/game\n---\n");
+        zone_with(&root, "work", "---\ndirectory: ~/Roblox/games\naccounts: pro\n---\n");
+        zone_with(&root, "other", "---\ndirectory: ~/Other\n---\n");
+        let memory = Memory::at(root.clone());
+        let me = Reader { account: "me", closed: false };
+        let (zones, warnings) = memory.zones_holding(&home.join("Roblox/games/game/src"), &home, me).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(zones, vec!["game".to_string(), "roblox".to_string()]);
+        let pro = Reader { account: "pro", closed: true };
+        assert_eq!(memory.zones_holding(&home.join("Roblox/games/game"), &home, pro).unwrap().0, vec!["work".to_string()]);
+        assert!(memory.zones_holding(&home.join("Elsewhere"), &home, me).unwrap().0.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

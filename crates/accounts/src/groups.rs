@@ -21,9 +21,9 @@ use crate::registry;
 /// The group every new account joins.
 pub const ALL: &str = "all";
 
-/// Names of the plugins kindric already passes to Claude Code (the memory, kindric's own): a
-/// group folder is a plugin of the group's name, so these would clash.
-const RESERVED: [&str; 2] = ["memory", "kindric"];
+/// Names of the plugins kindric already passes to Claude Code (the memory, kindric's own, the
+/// projects'): a group folder is a plugin of the group's name, so these would clash.
+const RESERVED: [&str; 3] = ["memory", "kindric", crate::projects::PLUGIN_NAME];
 
 /// The plugin manifest that makes a group folder a plugin, in `.claude-plugin/`.
 const MANIFEST: &str = "plugin.json";
