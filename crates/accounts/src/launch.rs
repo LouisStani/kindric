@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::agent::Agent;
 use crate::codex;
 use crate::codex_project;
+use crate::project_skills;
 use crate::opencode;
 use crate::error::{Result, fail};
 use crate::groups;
@@ -240,6 +241,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
     warnings.extend(codex::prepare_kindric(paths, &codex, &dir, name, registry::is_isolated(paths, name)?));
     warnings.extend(agent_instructions(paths, name, Agent::Codex, user_args));
     warnings.extend(codex_project_servers(paths, name, &codex, &dir, user_args));
+    warnings.extend(project_skill_links(paths, user_args));
     let mut command = codex::command(&codex, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -253,6 +255,7 @@ pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Re
     let program = opencode::require_opencode()?;
     let mut warnings = opencode::prepare(paths, &dir)?;
     warnings.extend(agent_instructions(paths, name, Agent::OpenCode, user_args));
+    warnings.extend(project_skill_links(paths, user_args));
     let mut command = opencode::command(&program, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -282,6 +285,16 @@ fn codex_project_servers(paths: &Paths, name: &str, codex: &Path, dir: &Path, us
         warnings.extend(codex::project_trust_warning(codex, dir, name, &directory));
     }
     warnings
+}
+
+/// The skills of the projects of the current directory, linked where Codex and OpenCode read
+/// them, for a session that `user_args` open.
+fn project_skill_links(paths: &Paths, user_args: &[OsString]) -> Vec<String> {
+    match session_dir(user_args) {
+        Some(Ok(directory)) => project_skills::links(paths, &directory),
+        Some(Err(error)) => vec![format!("skills of the projects not given: current directory: {error}")],
+        None => Vec::new(),
+    }
 }
 
 /// The current directory, when every argument is an option: `codex` opens a session there.

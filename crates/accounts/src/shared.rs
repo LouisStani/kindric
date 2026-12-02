@@ -190,6 +190,14 @@ pub fn link_entries(shared_root: &Path, account_dir: &Path, entries: &[&str]) ->
     Ok(warnings)
 }
 
+/// Links the folder `source` from `destination`: a junction on Windows without the right to make
+/// a symbolic link.
+pub fn link_dir(source: &Path, destination: &Path) -> io::Result<()> {
+    let name = destination.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let parent = destination.parent().unwrap_or(destination);
+    platform::create(parent, &name, source, destination).map_err(with_path(destination))
+}
+
 /// Takes out `path` when it is a link (or a junction) and nothing else. Returns whether it did.
 pub fn remove_link(path: &Path) -> io::Result<bool> {
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
