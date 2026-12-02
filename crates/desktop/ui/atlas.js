@@ -43,9 +43,7 @@ import {
   againPaths,
   readerText,
   actionsFor,
-  zoneOf,
   linkTarget,
-  delegatePrompt,
 } from "./atlas-scene.js";
 import { Triage } from "./atlas-triage.js";
 
@@ -58,7 +56,7 @@ const DOUBT = "255,176,46";
 // How bright a sound note stays once the problems are read.
 const SOUND_DIM = 0.75;
 const LEVEL_NAMES = { broken: "broken", doubt: "to check" };
-const ACTION_NAMES = { archive: "put away", relink: "pick the right note", unlink: "remove the link", delegate: "give it to Claude", dismiss: "not a problem" };
+const ACTION_NAMES = { archive: "put away", relink: "pick the right note", unlink: "remove the link", dismiss: "not a problem" };
 
 const SEARCH_MS = 200;
 const FLIGHT_MS = 1600;
@@ -191,8 +189,8 @@ function shade(context, x, y, radius, ux, uy, planet) {
 // ----- The window -----
 
 export class AtlasWindow {
-  // `onDelegate({ directory, prompt })`: a new session in that folder, asked that (« give it to
-  // Claude »).
+  // `onDelegate({ directory, prompt })`: a new session in that folder, asked that (« fix them all
+  // with Claude », decision 596).
   constructor(dialog, { onError, onDelegate = () => {} }) {
     this.dialog = dialog;
     this.canvas = dialog.querySelector(".atlas-map");
@@ -914,12 +912,6 @@ export class AtlasWindow {
         said = `link removed: ${linkTarget(finding)}`;
       } else if (action === "relink") {
         await this.offerChoices(finding, note, row);
-        return;
-      } else if (action === "delegate") {
-        const directory = await invoke("memory_zone_directory", { zone: zoneOf(finding.path) });
-        if (!directory) throw new Error(`the zone ${zoneOf(finding.path)} declares no folder (directory: in its claude.md)`);
-        this.dialog.close();
-        this.onDelegate({ directory, prompt: delegatePrompt(finding, this.memoryRoot) });
         return;
       }
     } catch (error) {

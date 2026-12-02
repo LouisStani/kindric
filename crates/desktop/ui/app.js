@@ -882,14 +882,14 @@ async function startNewSession(event) {
   if (prompt) sayOnceDrawn(created, prompt).catch((error) => setStatus(`${error.message ?? error}`));
 }
 
-// « give it to Claude » from the atlas (decision 540): the form of a new session in the zone's
-// folder, and the message typed into it once it runs.
+// « fix them all with Claude » from the atlas (decision 596): the form of a new session in the
+// memory's folder, and the message typed into it once it runs.
 let pendingPrompt = null;
 
 function delegateToClaude({ directory, prompt }) {
   openNewSessionForm(directory);
   pendingPrompt = prompt;
-  document.getElementById("new-message").textContent = "once started, the session is asked to split the note";
+  document.getElementById("new-message").textContent = "once started, the session is asked to fix the problems of the memory";
 }
 
 // Types `text` into a session just started, once its pane shows it drawn: typed earlier, Claude

@@ -2113,7 +2113,24 @@ input:focus, select:focus {
 .atlas-triage-top, .atlas-triage-stack { width: min(860px, 100%); }
 .atlas-triage-where { display: flex; align-items: baseline; gap: 14px; margin: 0; color: var(--faint-text); letter-spacing: 0.02em; }
 .atlas-triage-where strong { color: var(--text-strong); }
-.atlas-triage-sky { margin-left: auto; font-size: 11.5px; }
+.atlas-triage-sky { font-size: 11.5px; }
+/* One session to fix them all (decision 596): quiet beside the place, until asked. */
+.atlas-triage-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: var(--atlas-glass);
+  border: 1px solid var(--atlas-edge);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.atlas-triage-all:hover, .atlas-triage-all:focus-visible { color: var(--text-strong); border-color: var(--active); outline: none; }
+.atlas-triage-question h2 { font-size: 20px; }
 .atlas-triage-progress { height: 2px; margin: 10px 0 16px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--faint) 30%, transparent); }
 .atlas-triage-progress i { display: block; height: 100%; background: var(--waiting); }
 .atlas-triage-kinds { display: flex; flex-wrap: wrap; gap: 6px; }

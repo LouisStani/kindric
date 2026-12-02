@@ -15,14 +15,13 @@ import {
   excerptOf,
   noteLines,
   linkTarget,
-  zoneOf,
-  delegatePrompt,
+  fixAllPrompt,
 } from "./atlas-scene.js";
 
 const { invoke } = window.__TAURI__.core;
 
-const KEYS = { archive: "P", delegate: "D", dismiss: "N", relink: "R", unlink: "U" };
-const NAMES = { archive: "put away", relink: "pick the right note", unlink: "remove the link", delegate: "give it to Claude", dismiss: "not a problem" };
+const KEYS = { archive: "P", dismiss: "N", relink: "R", unlink: "U" };
+const NAMES = { archive: "put away", relink: "pick the right note", unlink: "remove the link", dismiss: "not a problem" };
 // How many characters of a line a card shows around what is wrong in it.
 const EXCERPT_CHARS = 84;
 
@@ -39,8 +38,8 @@ function keyCap(key) {
 
 export class Triage {
   // `atlas`: the window it sorts for, which reads the problems (`findings`, `loadHealth`), aims the
-  // camera (`aimAt`), opens the whole note (`openProblem`), says what was done (`say`) and gives a
-  // note to Claude (`onDelegate`).
+  // camera (`aimAt`), opens the whole note (`openProblem`), says what was done (`say`) and starts
+  // the session that fixes them all (`onDelegate`).
   constructor(root, atlas) {
     this.root = root;
     this.atlas = atlas;
@@ -50,6 +49,8 @@ export class Triage {
     this.paused = false;
     this.busy = false;
     this.choices = null;
+    // Asking whether one session should fix them all (decision 596).
+    this.asking = false;
   }
 
   get shown() {
@@ -67,6 +68,9 @@ export class Triage {
     this.kind = null;
     this.path = cards.some((card) => card.path === path) ? path : cards[0].path;
     this.paused = false;
+    // The atlas may have been opened again on the question or the choices: none is left over.
+    this.asking = false;
+    this.choices = null;
     this.atlas.enterTriage();
     this.root.hidden = false;
     this.show();
@@ -76,6 +80,7 @@ export class Triage {
     this.root.hidden = true;
     this.paused = false;
     this.choices = null;
+    this.asking = false;
     this.atlas.leaveTriage();
   }
 
@@ -128,6 +133,11 @@ export class Triage {
       return;
     }
     this.atlas.aimAt(card.path);
+    if (this.asking) {
+      this.root.replaceChildren(this.top(at, cards.length), this.question());
+      this.root.querySelector(".atlas-triage-actions button")?.focus();
+      return;
+    }
     this.root.replaceChildren(this.top(at, cards.length), this.stack(card, cards.length - at - 1));
     // The keys reach the atlas only from inside it: the focus goes to the advised action.
     this.root.querySelector(".atlas-triage-actions button")?.focus();
@@ -138,9 +148,13 @@ export class Triage {
     const top = element("header", "atlas-triage-top");
     const where = element("p", "atlas-triage-where");
     where.append(element("strong", "", "triage"), element("span", "", `note ${at + 1} of ${count} · ${this.atlas.findings.length} problems`));
+    const all = element("button", "atlas-triage-all");
+    all.type = "button";
+    all.append("fix them all with Claude", keyCap("A"));
+    all.addEventListener("click", () => this.ask());
     const sky = element("span", "atlas-triage-sky");
     sky.append(keyCap("esc"), " back to the sky");
-    where.append(sky);
+    where.append(all, sky);
     const progress = element("div", "atlas-triage-progress");
     const done = element("i");
     done.style.width = `${((at + 1) / Math.max(1, count)) * 100}%`;
@@ -226,8 +240,7 @@ export class Triage {
     const said = {
       archive: ["put it away", `. It moves to status/archive/, and ${count > 1 ? `its ${count} problems go` : "its problem goes"} with it.`],
       relink: ["pick the right note", link ? ` for ${link.reason}, or remove the link.` : "."],
-      delegate: ["give it to Claude", ", who splits it into smaller notes and keeps every fact."],
-      dismiss: ["set it aside", " if it is fine as it is: nothing here kindric can repair."],
+      dismiss: ["set it aside", " if it is fine as it is; else « fix them all with Claude » (A) gives it to a session."],
     }[main];
     advice.append("Suggested: ", element("strong", "", said[0]), said[1]);
     return advice;
@@ -275,6 +288,56 @@ export class Triage {
     return row;
   }
 
+  // The problems the session would get: those of the filter, or all of them.
+  toFix() {
+    return this.kind === null ? this.atlas.findings : this.atlas.findings.filter((finding) => finding.kind === this.kind);
+  }
+
+  ask() {
+    // Not while an action is under way: its result would land on the question.
+    if (this.busy) return;
+    this.asking = true;
+    this.choices = null;
+    this.show();
+  }
+
+  // Whether one session should fix them all: what it would get and do, launch or cancel.
+  question() {
+    const count = this.toFix().length;
+    const card = element("article", "atlas-triage-card atlas-triage-question");
+    card.append(
+      element("h2", "", `Launch a Claude session to fix the ${count} problem${count > 1 ? "s" : ""}?`),
+      element("p", "atlas-triage-advice", `It opens in ${this.atlas.memoryRoot} with the list. It puts away the status notes that are over, splits the long notes keeping every fact, repairs or removes the dead links and paths, never changes a decision nor a note of yours, and tells you what it did.`),
+    );
+    const row = element("div", "atlas-triage-actions");
+    const launch = element("button", "main");
+    launch.type = "button";
+    launch.append("launch", keyCap("⏎"));
+    launch.addEventListener("click", () => this.launch());
+    const cancel = element("button", "skip");
+    cancel.type = "button";
+    cancel.append("cancel", keyCap("esc"));
+    cancel.addEventListener("click", () => this.cancelAsking());
+    row.append(launch, cancel);
+    card.append(row);
+    const stack = element("div", "atlas-triage-stack");
+    stack.append(card);
+    return stack;
+  }
+
+  cancelAsking() {
+    this.asking = false;
+    this.show();
+  }
+
+  launch() {
+    const prompt = fixAllPrompt(this.toFix(), this.atlas.memoryRoot);
+    const directory = this.atlas.memoryRoot;
+    this.close();
+    this.atlas.dialog.close();
+    this.atlas.onDelegate({ directory, prompt });
+  }
+
   // ----- Acting -----
 
   async act(action, card) {
@@ -302,14 +365,6 @@ export class Triage {
         const row = this.actions(card);
         this.root.querySelector(".atlas-triage-actions").replaceWith(row);
         row.querySelector("button")?.focus();
-        return;
-      } else if (action === "delegate") {
-        const finding = card.findings.find((each) => each.kind === "big-note");
-        const directory = await invoke("memory_zone_directory", { zone: zoneOf(card.path) });
-        if (!directory) throw new Error(`the zone ${zoneOf(card.path)} declares no folder (directory: in its claude.md)`);
-        this.close();
-        this.atlas.dialog.close();
-        this.atlas.onDelegate({ directory, prompt: delegatePrompt(finding, this.atlas.memoryRoot) });
         return;
       }
     } catch (error) {
@@ -360,6 +415,12 @@ export class Triage {
   onKey(event) {
     const { key } = event;
     if (event.ctrlKey || event.metaKey || event.altKey) return false;
+    if (this.asking) {
+      if (key === "Escape") this.cancelAsking();
+      else if (key === "Enter" && !(this.root.contains(document.activeElement) && document.activeElement.tagName === "BUTTON")) this.launch();
+      else return false;
+      return true;
+    }
     if (key === "Escape") {
       if (this.choices) {
         this.choices = null;
@@ -387,6 +448,10 @@ export class Triage {
       return true;
     }
     const letter = key.toUpperCase();
+    if (letter === "A") {
+      this.ask();
+      return true;
+    }
     if (letter === "O") {
       this.readWhole();
       return true;

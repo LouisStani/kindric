@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, zoneOf, linkTarget, delegatePrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, zoneOf, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -187,18 +187,28 @@ test("each problem gets the buttons that fit it, and can always be set aside", (
   assert.deepEqual(of("job-folder-gone", "projets/api/status/old.md", 4), ["archive", "dismiss"]);
   assert.deepEqual(of("cited-path-gone", "projets/api/status/archive/old.md", 4), ["dismiss"]);
   assert.deepEqual(of("dead-link", "projets/api/knowledge/a.md", 3, "[[gone]]"), ["relink", "unlink", "dismiss"]);
-  assert.deepEqual(of("big-note", "projets/api/knowledge/fiche.md", null, "126 KB"), ["delegate", "dismiss"]);
-  assert.deepEqual(of("big-note", "skills/roblox/SKILL.md", null, "32 KB"), ["dismiss"]);
+  // A long note is for the session that fixes them all: here it can only be set aside.
+  assert.deepEqual(of("big-note", "projets/api/knowledge/fiche.md", null, "126 KB"), ["dismiss"]);
   assert.deepEqual(of("not-indexed", "projets/api/knowledge/b.md"), ["dismiss"]);
 });
 
-test("the zone, the link and the message come from the finding", () => {
+test("the zone and the link come from a finding, and one session is asked to fix them all", () => {
   assert.equal(zoneOf("projets/frieren-rpg/knowledge/fiche.md"), "frieren-rpg");
   assert.equal(zoneOf("global/regles.md"), null);
   assert.equal(linkTarget({ reason: "[[roblox/README]]" }), "roblox/README");
-  const prompt = delegatePrompt({ path: "projets/api/knowledge/fiche.md", reason: "126 KB: long for an agent to read" }, "/home/u/.kindric/memory");
-  assert.match(prompt, /^The memory note \/home\/u\/\.kindric\/memory\/projets\/api\/knowledge\/fiche\.md is 126 KB: every agent/);
-  assert.match(prompt, /Do not change notes written by the user\.$/);
+  const findings = [
+    { path: "projets/api/knowledge/fiche.md", line: null, kind: "big-note", reason: "126 KB", level: "doubt" },
+    { path: "projets/api/INDEX.md", line: 4, kind: "indexed-missing", reason: "status/gone.md", level: "broken" },
+  ];
+  const prompt = fixAllPrompt(findings, "/home/u/.kindric/memory").split("\n");
+  assert.equal(prompt[0], "The memory of kindric, in /home/u/.kindric/memory, has 2 problems found by its health check:");
+  // The broken ones first, each with its file, its line and what is wrong.
+  assert.deepEqual(prompt.slice(1, 3), ["- projets/api/INDEX.md:4 : INDEX.md names a missing file: status/gone.md", "- projets/api/knowledge/fiche.md : 126 KB: long for an agent to read"]);
+  assert.ok(prompt.some((line) => line.startsWith("Never change a decision (decisions/), nor a note written by the user") && line.includes("INDEX.md files are the exception")));
+  // A skill is not split: it only loads its own file. A supersedes is in a decision: left alone.
+  assert.ok(prompt.some((line) => line.includes("outside projets/ (a skill, a global note), leave it as it is")));
+  assert.ok(prompt.includes("- a supersedes naming no file: it is in a decision, leave it;"));
+  assert.match(prompt[prompt.length - 1], /^When you are done, tell me what you changed/);
 });
 
 // ----- Sorting, a note at a time (decision 574) -----
@@ -271,7 +281,7 @@ test("a card says each kind once and offers what repairs it first", () => {
   assert.deepEqual(cardProblems(links).map((line) => line.text), ["2 dead links"]);
 
   assert.equal(mainAction(cardActions({ path: "g.md", findings: [finding("projets/a/lessons/lecons.md", "doubt", "lesson-again", "2026-11-05 a lesson", 10)] }).actions), "dismiss");
-  assert.equal(mainAction(cardActions({ path: "k.md", findings: [finding("projets/a/knowledge/k.md", "doubt", "big-note", "30 KB")] }).actions), "delegate");
+  assert.equal(mainAction(cardActions({ path: "k.md", findings: [finding("projets/a/knowledge/k.md", "doubt", "big-note", "30 KB")] }).actions), "dismiss");
 });
 
 test("a line is cut around what is wrong in it, which stays whole", () => {
