@@ -170,6 +170,8 @@ A file can also be dragged onto the head of a group.
 
 An HTML page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed. `Esc` in the page goes back to the list, unless the page uses that key itself; a click on the name under it does too.
 
+In the list, an HTML page's thumbnail is the page itself, shrunk, without its scripts: a page drawn only by its scripts shows little there.
+
 ## Usage
 
 `F3`, or **open usage** in the accounts section of the settings, shows what the accounts use. `←` `→` choose the last 7 or 30 days.

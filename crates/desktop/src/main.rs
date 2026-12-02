@@ -103,7 +103,7 @@ struct Shared {
     outbox: outbox::Outbox,
     /// The searches of Ctrl+Shift+F: a newer one makes the older stop.
     searches: history::Searches,
-    /// The HTML artifact shown in the artifacts window, the only folder its protocol reads.
+    /// The folders of the HTML artifacts shown or previewed, the only ones their protocol reads.
     artifact_page: artifact_page::Opened,
 }
 
@@ -1525,12 +1525,12 @@ fn open_artifact(project: Option<String>, group: Option<String>, name: String) -
     Ok(())
 }
 
-/// Shows the kept HTML file in the artifacts window: from now on the `kdpage` protocol serves its
-/// folder, and only that. Gives the name to load it by.
+/// The number of the folder of a kept HTML file: the `kdpage` protocol serves the page at
+/// `<number>/<name>`, to open it or to preview it, and nothing outside that folder.
 #[tauri::command(async)]
-fn show_artifact_page(shared: State<'_, Shared>, project: Option<String>, group: Option<String>, name: String) -> Result<String, String> {
+fn artifact_page_folder(shared: State<'_, Shared>, project: Option<String>, group: Option<String>, name: String) -> Result<usize, String> {
     let path = artifacts::file_path(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name)?;
-    shared.artifact_page.show(&path)
+    shared.artifact_page.folder_of(&path)
 }
 
 /// The images the last turn of `session` proposed; none when the files cannot be found.
@@ -2206,7 +2206,7 @@ fn main() -> ExitCode {
             delete_artifact,
             artifact_bytes,
             open_artifact,
-            show_artifact_page,
+            artifact_page_folder,
             open_trust,
             open_login,
             account_statuses,

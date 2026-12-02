@@ -1146,6 +1146,25 @@ input:focus, select:focus {
   border-radius: var(--radius);
 }
 
+/* A page's preview: drawn at 1280x960, shrunk to the 48x36 of the thumbnail, out of reach. */
+.artifact-thumb.page-preview {
+  position: relative;
+  background: #ffffff;
+}
+
+.artifact-thumb iframe.artifact-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1280px;
+  height: 960px;
+  border: 0;
+  transform: scale(0.0375);
+  transform-origin: 0 0;
+  pointer-events: none;
+  background: #ffffff;
+}
+
 .artifact-thumb img {
   width: 100%;
   height: 100%;

@@ -1,7 +1,7 @@
-//! An HTML artifact shown inside kindric. The page runs in a sandboxed frame of the artifacts
-//! window and is served by the `kdpage` protocol, which reads only the folder of the page opened
-//! last and forbids the network. Tauri gives its commands to the main frame only, so the page
-//! reaches none of kindric's.
+//! HTML artifacts shown inside kindric, opened or as a preview in the list. Each page runs in a
+//! sandboxed frame of the artifacts window and is served by the `kdpage` protocol at
+//! `/<folder number>/<path>`: a page reads only its own folder, and never the network. Tauri gives
+//! its commands to the main frame only, so a page reaches none of kindric's.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,14 +24,16 @@ const POLICY: &str = "default-src kdpage: http://kdpage.localhost; \
     script-src kdpage: http://kdpage.localhost 'unsafe-inline'; \
     connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'";
 
-/// Served at this path in place of any file: tells kindric that Escape was pressed in the page.
-const ESCAPE_PATH: &str = "/.kindric/escape.js";
+/// Served at this path of every folder in place of any file: tells kindric that Escape was pressed
+/// in the page.
+const ESCAPE_PATH: &str = ".kindric/escape.js";
 const ESCAPE_SCRIPT: &str = r#"addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented) parent.postMessage("kindric:back", "*");
 });
 "#;
 /// Added after the end of every HTML file served: after `</html>`, the page stays in its mode.
-const ESCAPE_TAG: &[u8] = b"\n<script src=\"/.kindric/escape.js\"></script>\n";
+/// Relative: a page is at the top of its folder's address.
+const ESCAPE_TAG: &[u8] = b"\n<script src=\".kindric/escape.js\"></script>\n";
 
 /// Whether kindric shows the file `name` itself, as a page.
 pub fn is_page_name(name: &str) -> bool {
@@ -39,35 +41,43 @@ pub fn is_page_name(name: &str) -> bool {
     lower.ends_with(".html") || lower.ends_with(".htm")
 }
 
-/// The folder of the page shown, the only one the protocol reads.
+/// The folders of the pages shown so far, numbered in the order they came: the protocol reads
+/// only these. A folder keeps its number while kindric runs.
 #[derive(Default)]
 pub struct Opened {
-    folder: Mutex<Option<PathBuf>>,
+    folders: Mutex<Vec<PathBuf>>,
 }
 
 impl Opened {
-    /// Shows the page at `path` from now on; gives the name to load it by.
-    pub fn show(&self, path: &Path) -> Result<String, String> {
+    /// The number of the folder of the page at `path`, to load it by from now on.
+    pub fn folder_of(&self, path: &Path) -> Result<usize, String> {
         let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("{}: not a file name", path.display()))?;
         if !is_page_name(name) {
             return Err(format!("{name}: kindric shows only .html files"));
         }
         let folder = path.parent().ok_or_else(|| format!("{name}: no folder"))?;
         let folder = fs::canonicalize(folder).map_err(|error| format!("cannot read the folder of {name}: {error}"))?;
-        *self.folder.lock().unwrap_or_else(PoisonError::into_inner) = Some(folder);
-        Ok(name.to_string())
+        let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(number) = folders.iter().position(|known| *known == folder) {
+            return Ok(number);
+        }
+        folders.push(folder);
+        Ok(folders.len() - 1)
     }
 
-    /// The answer to a request for `uri_path`, a path of the protocol such as `/kit.js`.
+    /// The answer to a request for `uri_path`, a path of the protocol such as `/0/kit.js`.
     pub fn respond(&self, uri_path: &str) -> Response<Vec<u8>> {
-        if uri_path == ESCAPE_PATH {
+        let Some((number, inside)) = uri_path.trim_start_matches('/').split_once('/') else {
+            return refusal(StatusCode::NOT_FOUND, &format!("{uri_path}: no folder in this address"));
+        };
+        let folder = number.parse::<usize>().ok().and_then(|number| self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(number).cloned());
+        let Some(folder) = folder else {
+            return refusal(StatusCode::NOT_FOUND, &format!("{uri_path}: no page of kindric has this folder"));
+        };
+        if inside == ESCAPE_PATH {
             return answer(StatusCode::OK, "text/javascript; charset=utf-8", ESCAPE_SCRIPT.as_bytes().to_vec());
         }
-        let folder = self.folder.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let Some(folder) = folder else {
-            return refusal(StatusCode::NOT_FOUND, "no page is open in kindric");
-        };
-        match read_under(&folder, uri_path) {
+        match read_under(&folder, inside) {
             Ok((path, mut bytes)) => {
                 let kind = content_type(&path);
                 if kind.starts_with("text/html") {
@@ -80,9 +90,9 @@ impl Opened {
     }
 }
 
-/// The file `uri_path` names under `folder`, never one outside it, even through a link.
-fn read_under(folder: &Path, uri_path: &str) -> Result<(PathBuf, Vec<u8>), (StatusCode, String)> {
-    let relative = decode(uri_path.trim_start_matches('/')).ok_or((StatusCode::BAD_REQUEST, format!("{uri_path}: not a path")))?;
+/// The file `inside` names under `folder`, never one outside it, even through a link.
+fn read_under(folder: &Path, inside: &str) -> Result<(PathBuf, Vec<u8>), (StatusCode, String)> {
+    let relative = decode(inside).ok_or((StatusCode::BAD_REQUEST, format!("{inside}: not a path")))?;
     let wanted = folder.join(&relative);
     let path = fs::canonicalize(&wanted).map_err(|_| (StatusCode::NOT_FOUND, format!("{relative}: no such file next to the page")))?;
     if !path.starts_with(folder) {
@@ -184,15 +194,15 @@ mod tests {
     fn a_page_is_served_with_the_escape_script_and_no_network() {
         let temporary = folder_with("page", &[("page.html", "<!DOCTYPE html><p>hello</p>")]);
         let opened = Opened::default();
-        assert_eq!(opened.show(&temporary.join("page.html")).unwrap(), "page.html");
-        let response = opened.respond("/page.html");
+        assert_eq!(opened.folder_of(&temporary.join("page.html")).unwrap(), 0);
+        let response = opened.respond("/0/page.html");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(header_of(&response, header::CONTENT_TYPE), "text/html; charset=utf-8");
         assert!(header_of(&response, header::CONTENT_SECURITY_POLICY).contains("connect-src 'none'"));
         let body = String::from_utf8(response.body().clone()).unwrap();
         assert!(body.starts_with("<!DOCTYPE html><p>hello</p>"), "{body}");
-        assert!(body.ends_with("<script src=\"/.kindric/escape.js\"></script>\n"), "{body}");
-        let script = opened.respond(ESCAPE_PATH);
+        assert!(body.ends_with("<script src=\".kindric/escape.js\"></script>\n"), "{body}");
+        let script = opened.respond("/0/.kindric/escape.js");
         assert!(String::from_utf8(script.body().clone()).unwrap().contains("kindric:back"));
     }
 
@@ -200,11 +210,11 @@ mod tests {
     fn the_files_next_to_the_page_keep_their_type_and_bytes() {
         let temporary = folder_with("beside", &[("page.html", ""), ("kit.js", "export {};"), ("pictures/a b.svg", "<svg/>")]);
         let opened = Opened::default();
-        opened.show(&temporary.join("page.html")).unwrap();
-        let script = opened.respond("/kit.js");
+        opened.folder_of(&temporary.join("page.html")).unwrap();
+        let script = opened.respond("/0/kit.js");
         assert_eq!(header_of(&script, header::CONTENT_TYPE), "text/javascript; charset=utf-8");
         assert_eq!(script.body(), b"export {};");
-        let picture = opened.respond("/pictures/a%20b.svg");
+        let picture = opened.respond("/0/pictures/a%20b.svg");
         assert_eq!(picture.status(), StatusCode::OK);
         assert_eq!(header_of(&picture, header::CONTENT_TYPE), "image/svg+xml");
         assert_eq!(picture.body(), b"<svg/>");
@@ -214,16 +224,16 @@ mod tests {
     fn nothing_outside_the_page_folder_is_served() {
         let temporary = folder_with("inside", &[("group/page.html", "")]);
         let opened = Opened::default();
-        opened.show(&temporary.join("group/page.html")).unwrap();
+        opened.folder_of(&temporary.join("group/page.html")).unwrap();
         fs::write(temporary.join("beside.txt"), "no").unwrap();
-        assert_eq!(opened.respond("/../beside.txt").status(), StatusCode::FORBIDDEN);
-        assert_eq!(opened.respond("/%2E%2E/beside.txt").status(), StatusCode::FORBIDDEN);
-        assert_eq!(opened.respond("/missing.css").status(), StatusCode::NOT_FOUND);
+        assert_eq!(opened.respond("/0/../beside.txt").status(), StatusCode::FORBIDDEN);
+        assert_eq!(opened.respond("/0/%2E%2E/beside.txt").status(), StatusCode::FORBIDDEN);
+        assert_eq!(opened.respond("/0/missing.css").status(), StatusCode::NOT_FOUND);
         #[cfg(unix)]
         {
             let outside = folder_with("outside", &[("secret.txt", "no")]);
             std::os::unix::fs::symlink(outside.join("secret.txt"), temporary.join("group/link.txt")).unwrap();
-            assert_eq!(opened.respond("/link.txt").status(), StatusCode::FORBIDDEN);
+            assert_eq!(opened.respond("/0/link.txt").status(), StatusCode::FORBIDDEN);
         }
     }
 
@@ -231,8 +241,9 @@ mod tests {
     fn nothing_is_served_before_a_page_is_shown_and_only_pages_are_shown() {
         let temporary = folder_with("notes", &[("notes.txt", "")]);
         let opened = Opened::default();
+        assert_eq!(opened.respond("/0/notes.txt").status(), StatusCode::NOT_FOUND);
         assert_eq!(opened.respond("/notes.txt").status(), StatusCode::NOT_FOUND);
-        assert!(opened.show(&temporary.join("notes.txt")).unwrap_err().contains("only .html"));
+        assert!(opened.folder_of(&temporary.join("notes.txt")).unwrap_err().contains("only .html"));
         assert!(is_page_name("Report.HTM"));
         assert!(!is_page_name("page.html.txt"));
     }
@@ -243,8 +254,22 @@ mod tests {
         let big = fs::File::create(temporary.join("big.bin")).unwrap();
         big.set_len(LARGEST_FILE + 1).unwrap();
         let opened = Opened::default();
-        opened.show(&temporary.join("page.html")).unwrap();
-        assert_eq!(opened.respond("/big.bin").status(), StatusCode::PAYLOAD_TOO_LARGE);
+        opened.folder_of(&temporary.join("page.html")).unwrap();
+        assert_eq!(opened.respond("/0/big.bin").status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn each_folder_has_its_number_and_no_page_reads_another_folder() {
+        let temporary = folder_with("two", &[("one/a.html", ""), ("one/b.html", ""), ("one/kit.js", "one"), ("two/c.html", ""), ("two/kit.js", "two")]);
+        let opened = Opened::default();
+        assert_eq!(opened.folder_of(&temporary.join("one/a.html")).unwrap(), 0);
+        assert_eq!(opened.folder_of(&temporary.join("two/c.html")).unwrap(), 1);
+        assert_eq!(opened.folder_of(&temporary.join("one/b.html")).unwrap(), 0, "the same folder keeps its number");
+        assert_eq!(opened.respond("/0/kit.js").body(), b"one");
+        assert_eq!(opened.respond("/1/kit.js").body(), b"two");
+        assert_eq!(opened.respond("/1/../one/kit.js").status(), StatusCode::FORBIDDEN);
+        assert_eq!(opened.respond("/2/kit.js").status(), StatusCode::NOT_FOUND);
+        assert_eq!(opened.respond("/x/kit.js").status(), StatusCode::NOT_FOUND);
     }
 
     #[test]

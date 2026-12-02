@@ -15,7 +15,7 @@ import time
 import unittest
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, SHIFT, TAB, Driver, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -1204,7 +1204,8 @@ document.getElementById("reach").textContent = JSON.stringify(reach);
 
 
 class ArtifactPageInKindric(Journey):
-    """A kept HTML file opens inside the artifacts window (decision 608): its style and its module
+    """A kept HTML file has a preview in the list, without its scripts (decision 614), and opens
+    inside the artifacts window (decision 608): its style and its module
     load from its folder, it reaches neither kindric's commands nor the network and keeps nothing, and Escape pressed
     in the page goes back to the list."""
 
@@ -1227,6 +1228,22 @@ class ArtifactPageInKindric(Journey):
         driver.press(CONTROL, SHIFT, "a")
         wait_until("the artifacts window", lambda: dialog_open(driver, "artifacts"))
         wait_until("the three files", lambda: artifact_heads(driver) == ["unsorted · 3"])
+
+        # The preview in the list: the page with its style, none of its scripts, kept while the
+        # selection moves.
+        preview = wait_until("the page's preview", lambda: driver.find_all("#artifacts li.artifact .artifact-thumb iframe.artifact-preview") or None)[0]
+        self.assertEqual(driver.attribute(preview, "sandbox"), "")
+        driver.script("window.previewBefore = arguments[0];", {ELEMENT_KEY: preview})
+        driver.press(ARROW_DOWN)
+        driver.press(ARROW_UP)
+        self.assertTrue(driver.script("return document.querySelector('#artifacts iframe.artifact-preview') === window.previewBefore;"), "moving the selection keeps the preview")
+        driver.frame(preview)
+        hello = wait_until("the preview's page", lambda: driver.find_all("#hello") or None)[0]
+        self.assertEqual(driver.script("return getComputedStyle(arguments[0]).color;", {ELEMENT_KEY: hello}), "rgb(1, 2, 3)")
+        time.sleep(1)
+        self.assertEqual(driver.text(driver.find("#reach")), "", "no script runs in a preview")
+        driver.parent_frame()
+
         driver.click(artifact_row(driver, "page.html"))
         frame = wait_until("the page's frame", lambda: driver.find_all("#artifacts iframe.artifact-page") or None)[0]
         self.assertEqual(driver.attribute(frame, "sandbox"), "allow-scripts allow-forms")
