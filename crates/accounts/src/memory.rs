@@ -250,7 +250,7 @@ impl Memory {
     }
 
     /// The zones, in name order.
-    fn zone_names(&self) -> io::Result<Vec<String>> {
+    pub(crate) fn zone_names(&self) -> io::Result<Vec<String>> {
         let entries = match fs::read_dir(self.root.join(PROJECTS)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -291,7 +291,7 @@ impl Memory {
     }
 
     /// The `accounts:` of a zone's header: the accounts it is reserved to, none when it is not.
-    fn declared_accounts(&self, zone: &str) -> io::Result<Vec<String>> {
+    pub(crate) fn declared_accounts(&self, zone: &str) -> io::Result<Vec<String>> {
         let source = self.instructions_source(zone)?.replace("\r\n", "\n");
         let (header, _) = split_header(&source)?;
         Ok(header_values(header, ACCOUNTS_KEY).map(String::from).collect())

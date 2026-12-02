@@ -137,9 +137,9 @@ class PurgeSection {
 export class SettingsWindow {
   // `onAccounts(accounts)`: the accounts each time they are read, for the rest of the app.
   // `onAtlas()`: opens the memory atlas, once the settings are closed.
-  // `onUsage()` and `onStats()`: open the usage and the stats windows, likewise.
+  // `onUsage()`, `onStats()` and `onGroups()`: open the usage, the stats and the groups windows, likewise.
   // `onTabs(tabs)`: the tabs after a purge, whose panes may have emptied.
-  constructor(dialog, { outbox, shortcuts, onAccounts, onAtlas, onUsage, onStats, onTabs }) {
+  constructor(dialog, { outbox, shortcuts, onAccounts, onAtlas, onUsage, onStats, onGroups, onTabs }) {
     this.dialog = dialog;
     this.outbox = outbox;
     this.onAccounts = onAccounts;
@@ -156,6 +156,10 @@ export class SettingsWindow {
     dialog.querySelector(".stats-open").addEventListener("click", () => {
       dialog.close();
       onStats();
+    });
+    dialog.querySelector(".groups-open").addEventListener("click", () => {
+      dialog.close();
+      onGroups();
     });
     this.search = dialog.querySelector(".settings-search");
     this.content = dialog.querySelector(".settings-content");

@@ -134,6 +134,10 @@
         <button type="button" class="usage-open">open usage</button>
         <span class="muted">weekly limits, tokens by project and session</span>
       </p>
+      <p class="memory-atlas" data-search="groups projects skills mcp mods session what a session gets">
+        <button type="button" class="groups-open">open groups and projects</button>
+        <span class="muted">what kindric gives a session: its groups, projects and memory</span>
+      </p>
       <p class="memory-atlas" data-search="stats statistics graph records activity recap tokens">
         <button type="button" class="stats-open">open stats</button>
         <span class="muted">big numbers, the tokens day by day, records and habits</span>
@@ -203,6 +207,41 @@
     </div>
     <div class="usage-body"></div>
     <p class="usage-hint muted"></p>
+  </dialog>
+  <dialog id="groups" tabindex="-1" aria-label="groups and projects">
+    <div class="usage-head">
+      <h1>groups and projects</h1>
+      <div class="groups-views" role="tablist" aria-label="view">
+        <button type="button" role="tab" class="groups-view" data-view="groups" aria-selected="true">groups</button>
+        <button type="button" role="tab" class="groups-view" data-view="projects" aria-selected="false">projects</button>
+        <button type="button" role="tab" class="groups-view" data-view="session" aria-selected="false">a session</button>
+      </div>
+    </div>
+    <section class="groups-groups" aria-label="groups" hidden>
+      <p class="groups-projects-intro muted">A group shares what it holds with every account in it. An open group adds up with the other groups of its accounts; a closed one keeps its accounts apart.</p>
+      <div class="groups-columns groups-group-columns"></div>
+    </section>
+    <section class="groups-projects" aria-label="projects" hidden>
+      <p class="groups-projects-intro muted">A project is a zone of your memory. What it gives goes to every session started in its folder or below, whatever the account; a project inside another gets both.</p>
+      <div class="groups-columns"></div>
+      <p class="groups-legend muted"></p>
+    </section>
+    <div class="groups-session">
+    <form class="groups-pick">
+      <span class="muted">account</span>
+      <div class="groups-accounts"></div>
+      <label class="groups-folder"><span class="muted">in</span> <input name="directory" placeholder="~/a/folder" spellcheck="false" autocomplete="off"></label>
+      <select class="groups-sessions" aria-label="from an open session"></select>
+      <ol class="suggestions" hidden></ol>
+    </form>
+    <p class="groups-summary"></p>
+    <div class="groups-body">
+      <div class="groups-table" role="table" aria-label="what the session gets"></div>
+      <aside class="groups-others" aria-label="the same folder for the other agents"></aside>
+    </div>
+    <p class="groups-warnings"></p>
+    </div>
+    <p class="groups-hint usage-hint muted"></p>
   </dialog>
   <dialog id="stats" tabindex="-1">
     <div class="usage-head">
