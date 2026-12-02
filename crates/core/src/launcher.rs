@@ -9,7 +9,7 @@ use kindric_accounts::agent::Agent;
 use kindric_accounts::injection;
 use kindric_accounts::memory::Memory;
 use kindric_accounts::paths::expand_home;
-use kindric_accounts::{Paths, codex, codex_project, isolation, launch, mcp, opencode as opencode_account, project_skills, projects, registry};
+use kindric_accounts::{Paths, codex, codex_project, isolation, launch, mcp, opencode as opencode_account, opencode_project, project_skills, projects, registry};
 
 use crate::accounts;
 use crate::opencode;
@@ -140,6 +140,7 @@ fn launch_opencode(paths: &Paths, request: &Request) -> Result<Launched, String>
     let mut warnings = opencode_account::prepare(paths, &dir).map_err(library_error)?;
     warnings.extend(injection::write_for_agent(paths, &request.account, Agent::OpenCode, &request.directory));
     warnings.extend(project_skills::links(paths, &request.directory));
+    warnings.extend(opencode_project::links(paths, &request.directory));
     let service = opencode::ensure_service(&dir).map_err(failed)?;
     let short_id = service.create(&request.directory, &request.name).map_err(failed)?;
     Ok(Launched { short_id, warnings })

@@ -48,7 +48,8 @@ pub fn links(paths: &Paths, directory: &Path) -> (bool, Vec<String>) {
     let mut laid = false;
     for holder in &holders {
         let servers = servers_for_codex(paths, holder, &codex_accounts, &mut warnings);
-        match place(holder, servers.as_ref(), &built) {
+        let built_file = built.join(format!("{}.toml", holder.zone));
+        match place_link(&holder.folder, CODEX_DIR, CONFIG_FILE, &built_file, servers.as_deref()) {
             Ok(Placed::Laid(problems)) => {
                 laid = true;
                 warnings.extend(problems);
@@ -107,39 +108,40 @@ fn servers_for_codex(paths: &Paths, holder: &Holder, codex_accounts: &[(String, 
     (!text.is_empty()).then_some(text)
 }
 
-enum Placed {
+pub(crate) enum Placed {
     Laid(Vec<String>),
     Absent,
     NotOurs(PathBuf),
 }
 
-/// Writes `servers` for the zone and links them from its folder, or takes back kindric's link when
-/// there are none. A file or link kindric did not lay is never touched.
-fn place(holder: &Holder, servers: Option<&String>, built: &Path) -> io::Result<Placed> {
-    let link = holder.folder.join(CODEX_DIR).join(CONFIG_FILE);
+/// Writes `content` in `built_file` and links it from `<folder>/<dir_name>/<file_name>`, kept out
+/// of git; without content, takes back kindric's link and the folder when it is left empty. A file
+/// or link kindric did not lay is never touched.
+pub(crate) fn place_link(folder: &Path, dir_name: &str, file_name: &str, built_file: &Path, content: Option<&str>) -> io::Result<Placed> {
+    let built = built_file.parent().unwrap_or(built_file);
+    let link = folder.join(dir_name).join(file_name);
     let ours = match fs::symlink_metadata(&link) {
         Ok(_) if is_our_link(&link, built) => true,
         Ok(_) => return Ok(Placed::NotOurs(link)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
     };
-    let Some(text) = servers else {
+    let Some(text) = content else {
         if ours {
             fs::remove_file(&link)?;
             // Only when empty: whatever else is in it stays.
-            let _ = fs::remove_dir(holder.folder.join(CODEX_DIR));
+            let _ = fs::remove_dir(folder.join(dir_name));
         }
         return Ok(Placed::Absent);
     };
     files::create_private_dir(built)?;
-    let target = built.join(format!("{}.toml", holder.zone));
-    files::write_atomic(&target, text)?;
+    files::write_atomic(built_file, text)?;
     if !ours {
-        fs::create_dir_all(holder.folder.join(CODEX_DIR))?;
-        symlink_file(&target, &link)?;
+        fs::create_dir_all(folder.join(dir_name))?;
+        symlink_file(built_file, &link)?;
     }
     let mut problems = Vec::new();
-    if let Err(error) = exclude(&holder.folder, &format!("{CODEX_DIR}/{CONFIG_FILE}")) {
+    if let Err(error) = exclude(folder, &format!("{dir_name}/{file_name}")) {
         problems.push(format!("{} left visible to git: {error}", link.display()));
     }
     Ok(Placed::Laid(problems))
