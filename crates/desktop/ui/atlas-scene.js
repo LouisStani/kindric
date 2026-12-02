@@ -244,6 +244,7 @@ export function buildScene(atlas) {
     projects.push(project);
   });
   spread(projects);
+  for (const project of projects) project.puffs = gasPuffs(project, seeded(Math.round(project.hue * 7) + 3));
   return { projects, systems: projects.flatMap((project) => project.systems), core: center };
 }
 
@@ -359,14 +360,65 @@ export function gasSvg(hue, seed, saturation = 95, heart = 0.6) {
 <g mask="url(#k)"><rect width="512" height="512" filter="url(#n)"/><rect width="512" height="512" filter="url(#f)"/><rect width="512" height="512" fill="url(#heart)"/></g></svg>`;
 }
 
-// Dark lanes of dust across a galaxy: they cut its gas and the sky behind it, so that it stands
-// apart from its neighbours.
-export function dustSvg(seed) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><defs>
-<filter id="d" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.011 0.02" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 0.01  0 0 0 0 0.008  0 0 0 0 0.02  3 0 0 0 -1.5"/></filter>
-<radialGradient id="fall">${gaussianStops(0.4)}</radialGradient>
-<mask id="k"><rect width="512" height="512" fill="url(#fall)"/></mask></defs>
-<g mask="url(#k)"><rect width="512" height="512" filter="url(#d)"/></g></svg>`;
+// A puff of gas, small and soft: a galaxy's gas is many of them, placed in 3D.
+export function puffSvg(hue, seed) {
+  const [r, g, b] = hslToRgb(hue, 85, 55);
+  const [r1, g1, b1] = hslToRgb(hue + 20, 80, 78);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs>
+<filter id="n" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  2.4 0 0 0 -0.85"/></filter>
+<filter id="f" x="0" y="0" width="100%" height="100%"><feTurbulence type="turbulence" baseFrequency="0.024" numOctaves="3" seed="${seed + 7}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r1}  0 0 0 0 ${g1}  0 0 0 0 ${b1}  0 2.6 0 0 -0.95"/></filter>
+<radialGradient id="fall">${gaussianStops(0.5)}</radialGradient>
+<mask id="k"><rect width="256" height="256" fill="url(#fall)"/></mask></defs>
+<g mask="url(#k)"><rect width="256" height="256" filter="url(#n)"/><rect width="256" height="256" filter="url(#f)"/></g></svg>`;
+}
+
+// A puff of dark dust, cutting the gas behind it.
+export function dustPuffSvg(seed) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs>
+<filter id="d" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.02 0.035" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 0.01  0 0 0 0 0.008  0 0 0 0 0.02  2.6 0 0 0 -1.1"/></filter>
+<radialGradient id="fall">${gaussianStops(0.45)}</radialGradient>
+<mask id="k"><rect width="256" height="256" fill="url(#fall)"/></mask></defs>
+<g mask="url(#k)"><rect width="256" height="256" filter="url(#d)"/></g></svg>`;
+}
+
+// How many puffs make a galaxy's gas, and a small project's.
+const GALAXY_PUFFS = 64;
+const SMALL_PUFFS = 16;
+
+// A project's gas as puffs in its own plane (decision 586): most of a galaxy's around its systems,
+// the rest about its middle; a small project's around its sun. One in seven is dark dust. Each
+// keeps its place, its size and its turn; `puffPoint` puts it in the sky.
+export function gasPuffs(project, random) {
+  const homes = project.systems.filter((system) => system.home);
+  const reach = Math.max(project.radius, 40);
+  const count = homes.length > 0 ? GALAXY_PUFFS : SMALL_PUFFS;
+  return Array.from({ length: count }, (_, index) => {
+    let place;
+    if (homes.length > 0 && random() < 0.75) {
+      const system = homes[Math.floor(random() * homes.length)];
+      place = {
+        angle: system.home.angle + (random() - 0.5) * 0.6,
+        radius: Math.max(0, system.home.radius + (random() - 0.5) * 3 * system.radius),
+        height: system.home.height * 3 + system.home.thick + (random() - 0.5) * system.radius,
+        size: system.radius * (1 + random() * 1.2),
+      };
+    } else {
+      place = {
+        angle: random() * TAU,
+        radius: Math.sqrt(random()) * reach * (homes.length > 0 ? 0.45 : 0.9),
+        height: (random() - 0.5) * reach * 0.25,
+        size: reach * (homes.length > 0 ? 0.16 : 0.38) * (0.7 + random() * 0.6),
+      };
+    }
+    return { ...place, variant: index % 4, rot: random() * TAU, dark: index % 7 === 6 };
+  });
+}
+
+// Where a puff is at `clock`: it turns with its galaxy's systems.
+export function puffPoint(project, puff, clock) {
+  const angle = puff.angle + (project.isCore ? 1 : project.turn) * clock * 0.05;
+  const local = tilt(project, { x: Math.cos(angle) * puff.radius, y: puff.height, z: Math.sin(angle) * puff.radius });
+  return { x: project.center.x + local.x, y: project.center.y + local.y, z: project.center.z + local.z };
 }
 
 export function textureSvg(type, hue) {

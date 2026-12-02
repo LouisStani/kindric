@@ -35,7 +35,9 @@ import {
   sunPaths,
   problemGroups,
   gasSvg,
-  dustSvg,
+  puffSvg,
+  dustPuffSvg,
+  puffPoint,
   nextProblem,
   againPaths,
   readerText,
@@ -400,22 +402,18 @@ export class AtlasWindow {
     const problems = groups.map((group) => `${group.items.length} ${LEVEL_NAMES[group.level]}`).join(" · ");
     const aside = this.setAside > 0 ? ` · ${this.setAside} set aside` : "";
     this.title.textContent = `${this.counted}${problems ? ` · ${problems}` : ""}${aside}${this.notRead}`;
+    this.placeProblems();
   }
 
-  // The list beside the map: the broken notes, then those to check. A click, or Enter, opens the
-  // card of the note to sort it (decision 574), a heading the first card; the arrows go up and down.
+  // The list beside the map: the broken notes, then those to check, each with a dot of its color.
+  // The button on top sorts them a note at a time (decision 574); a click on a line, or Enter,
+  // opens the card of its note; the arrows go up and down.
   showProblems() {
-    const sections = problemGroups(this.findings).map((group) => {
+    const groups = problemGroups(this.findings);
+    const sections = groups.map((group) => {
       const section = document.createElement("section");
       section.className = `atlas-problems-${group.level}`;
-      const heading = document.createElement("h3");
-      const sort = document.createElement("button");
-      sort.type = "button";
-      sort.className = "atlas-problems-sort";
-      sort.textContent = `${LEVEL_NAMES[group.level]} · ${group.items.length}`;
-      sort.title = "sort them, a note at a time";
-      sort.addEventListener("click", () => this.triage.start(group.items[0].path));
-      heading.append(sort);
+      section.setAttribute("aria-label", `${LEVEL_NAMES[group.level]} · ${group.items.length}`);
       const list = document.createElement("ol");
       for (const finding of group.items) {
         const button = document.createElement("button");
@@ -435,13 +433,31 @@ export class AtlasWindow {
         item.append(button);
         list.append(item);
       }
-      section.append(heading, list);
+      section.append(list);
       return section;
     });
+    if (sections.length > 0) {
+      const sort = document.createElement("button");
+      sort.type = "button";
+      sort.className = "atlas-problems-sort";
+      const count = document.createElement("span");
+      count.textContent = `${this.findings.length}`;
+      sort.append("sort them, a note at a time", count);
+      sort.addEventListener("click", () => this.triage.start(groups[0].items[0].path));
+      sections.unshift(sort);
+    }
     this.problems.replaceChildren(...sections);
+    this.placeProblems();
     this.problems.hidden = sections.length === 0 || this.triage.shown;
     this.fitCanvas();
     this.markCurrent();
+  }
+
+  // The list starts under the cartouche, however many lines its count takes.
+  placeProblems() {
+    const cartouche = this.dialog.querySelector(".atlas-cartouche").getBoundingClientRect();
+    const top = cartouche.bottom - this.dialog.getBoundingClientRect().top;
+    this.problems.style.top = `${Math.round(top + 14)}px`;
   }
 
   // The problem the reader shows stays marked in the list, whatever has the focus.
@@ -1185,14 +1201,19 @@ export class AtlasWindow {
     return this.sprite(`gas-${bucket}-${seed}-${saturation}-${heart}`, () => gasSvg(bucket, seed, saturation, heart));
   }
 
-  dust(seed) {
-    return this.sprite(`dust-${seed}`, () => dustSvg(seed));
+  puff(hue, variant) {
+    const bucket = Math.round(hue / 10) * 10;
+    return this.sprite(`puff-${bucket}-${variant}`, () => puffSvg(bucket, 5 + variant * 13), 256);
   }
 
-  sprite(key, svg) {
+  dustPuff(variant) {
+    return this.sprite(`dust-puff-${variant}`, () => dustPuffSvg(31 + variant * 11), 256);
+  }
+
+  sprite(key, svg, size = 512) {
     if (!this.gases.has(key)) {
       this.gases.set(key, null);
-      svgCanvas(svg(), 512, 512, (canvas) => this.gases.set(key, canvas));
+      svgCanvas(svg(), size, size, (canvas) => this.gases.set(key, canvas));
     }
     return this.gases.get(key);
   }
@@ -1250,47 +1271,32 @@ export class AtlasWindow {
   }
 
   // A faint glow under each galaxy, in its plane; its form comes from where its systems are.
+  // Each project's gas, puff by puff (decision 586): a puff grows as the camera nears it, and
+  // only one about to fill the screen, or passing by the camera, fades out.
   drawHalos() {
     const context = this.context;
-    context.globalCompositeOperation = "lighter";
-    this.scene.projects.forEach((project, index) => {
-      const p = this.project(project.center);
-      if (!p) return;
-      const reach = project.radius;
-      const r = (this.lens * reach) / p.z;
-      if (r < 3) return;
-      // Gone before it fills the screen: seen from inside, a halo is only a tint.
-      const fade = Math.min(1, Math.max(0, 1.3 - r / (this.width * 0.4)));
-      const sprite = this.gas(project.hue, 11 + index);
-      const dust = this.dust(31 + index);
-      if (fade <= 0 || !sprite || !dust) return;
-      const turn = project.isCore ? this.clock * 0.05 : project.turn * this.clock * 0.05;
-      const u = tilt(project, { x: Math.cos(turn) * reach, y: 0, z: Math.sin(turn) * reach });
-      const w = tilt(project, { x: -Math.sin(turn) * reach, y: 0, z: Math.cos(turn) * reach });
-      const ex = this.project({ x: project.center.x + u.x, y: project.center.y + u.y, z: project.center.z + u.z });
-      const ez = this.project({ x: project.center.x + w.x, y: project.center.y + w.y, z: project.center.z + w.z });
-      if (!ex || !ez) return;
-      // Seen edge on, the disc would draw a line: it thins out instead.
-      const a = { x: ex.x - p.x, y: ex.y - p.y };
-      const b = { x: ez.x - p.x, y: ez.y - p.y };
-      const open = Math.abs(a.x * b.y - a.y * b.x) / Math.max(1e-6, a.x * a.x + a.y * a.y, b.x * b.x + b.y * b.y);
-      const shown = fade * open ** 0.8;
-      context.globalAlpha = shown * (this.focus.project === project ? 0.3 : 1);
-      context.setTransform(
-        (this.ratio * (ex.x - p.x)) / 256,
-        (this.ratio * (ex.y - p.y)) / 256,
-        (this.ratio * (ez.x - p.x)) / 256,
-        (this.ratio * (ez.y - p.y)) / 256,
-        this.ratio * p.x,
-        this.ratio * p.y,
-      );
-      context.drawImage(sprite, -256, -256);
-      context.globalCompositeOperation = "source-over";
-      context.globalAlpha = 0.8 * shown;
-      context.drawImage(dust, -256, -256);
-      context.globalCompositeOperation = "lighter";
-      context.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
-    });
+    const screen = Math.min(this.width, this.height);
+    for (const project of this.scene.projects) {
+      const focused = this.focus.project === project;
+      for (const puff of project.puffs) {
+        const p = this.project(puffPoint(project, puff, this.clock));
+        if (!p) continue;
+        const r = (this.lens * puff.size) / p.z;
+        if (r < 2) continue;
+        const near = Math.min(1, Math.max(0, (p.z - puff.size) / (puff.size * 1.5)));
+        const big = Math.min(1, Math.max(0, 1.6 - r / screen));
+        const alpha = (puff.dark ? 0.45 : 0.13) * near * big * (focused ? 0.75 : 1);
+        const sprite = puff.dark ? this.dustPuff(puff.variant) : this.puff(project.hue, puff.variant);
+        if (alpha <= 0.01 || !sprite) continue;
+        context.globalCompositeOperation = puff.dark ? "source-over" : "lighter";
+        context.globalAlpha = alpha;
+        const c = (Math.cos(puff.rot) * r) / 128;
+        const s = (Math.sin(puff.rot) * r) / 128;
+        context.setTransform(this.ratio * c, this.ratio * s, -this.ratio * s, this.ratio * c, this.ratio * p.x, this.ratio * p.y);
+        context.drawImage(sprite, -128, -128);
+      }
+    }
+    context.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
     context.globalAlpha = 1;
     context.globalCompositeOperation = "source-over";
   }
