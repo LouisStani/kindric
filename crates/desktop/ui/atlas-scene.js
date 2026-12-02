@@ -629,12 +629,11 @@ const STATUS_NOTE = /^projets\/[^/]+\/status\/[^/]+\.md$/;
 const ABOUT_STATUS = new Set(["old-status", "job-folder-gone", "cited-path-gone"]);
 
 // What can be done about a finding, in the order shown: put a status note away, unlink or relink a
-// dead link, give a big note to Claude, and always set it aside.
+// dead link, and always set it aside. The rest is for the session that fixes them all.
 export function actionsFor(finding) {
   const actions = [];
   if (ABOUT_STATUS.has(finding.kind) && STATUS_NOTE.test(finding.path)) actions.push("archive");
   if (finding.kind === "dead-link" && finding.line) actions.push("relink", "unlink");
-  if (finding.kind === "big-note" && zoneOf(finding.path)) actions.push("delegate");
   actions.push("dismiss");
   return actions;
 }
@@ -649,11 +648,23 @@ export function linkTarget(finding) {
   return finding.reason.replace(/^\[\[/, "").replace(/\]\]$/, "");
 }
 
-// What a new session is asked about a big note, `root` being the memory's folder.
-export function delegatePrompt(finding, root) {
-  return `The memory note ${root}/${finding.path} is ${finding.reason.split(":")[0]}: every agent that opens it reads all of it. `
-    + "Split it by subject into smaller notes in the same folder, keep every fact, give each new note its line in the zone's INDEX.md, and tell me what moved where. "
-    + "Do not change notes written by the user.";
+// What one session is asked to fix them all (decision 596), `root` being the memory's folder: the
+// problems, then how to fix each kind, what never to change, and what to say at the end.
+export function fixAllPrompt(findings, root) {
+  const problems = ordered(findings).map((finding) => `- ${finding.path}${finding.line ? `:${finding.line}` : ""} : ${problemLabel(finding)}`);
+  return [
+    `The memory of kindric, in ${root}, has ${findings.length} problems found by its health check:`,
+    ...problems,
+    "",
+    "Fix them, note by note:",
+    "- a status note left alone, or pointing to paths or session folders that are gone: if its work is over, move it to the status/archive/ folder of its project, take the lines naming it out of the project's INDEX.md and make sure INDEX.md has one line for the archive folder; if the work goes on, bring the note up to date;",
+    "- a note too long for an agent: split it by subject into smaller notes in the same folder, keep every fact, give each new note its line in the zone's INDEX.md;",
+    "- a dead link, a missing file named in INDEX.md, a supersedes naming no file: point it to the right note, or turn it into plain text;",
+    "- a note INDEX.md does not name: add its line to INDEX.md;",
+    "- a lesson given again: leave it as it is, it records a mistake made twice.",
+    "Never change a decision (decisions/), nor a note written by the user (no header, or author: human).",
+    "When you are done, tell me what you changed, note by note, and what you left and why.",
+  ].join("\n");
 }
 
 // ----- Sorting the problems, a note at a time (decision 574) -----
@@ -732,8 +743,8 @@ export function cardProblems(card) {
   }));
 }
 
-const ACTION_ORDER = ["archive", "relink", "unlink", "delegate", "dismiss"];
-const REPAIRS = ["archive", "relink", "delegate"];
+const ACTION_ORDER = ["archive", "relink", "unlink", "dismiss"];
+const REPAIRS = ["archive", "relink"];
 
 // What can be done about the whole card, in the order shown; relinking and unlinking go to its
 // first dead link, `link`.
