@@ -244,6 +244,10 @@ export function buildScene(atlas) {
     projects.push(project);
   });
   spread(projects);
+  projects.filter((project) => !project.isCore).forEach((project, index) => {
+    project.nebula = NEBULAE[index % NEBULAE.length];
+  });
+  center.nebula = CORE_NEBULA;
   for (const project of projects) project.puffs = gasPuffs(project, seeded(Math.round(project.hue * 7) + 3));
   return { projects, systems: projects.flatMap((project) => project.systems), core: center };
 }
@@ -360,17 +364,36 @@ export function gasSvg(hue, seed, saturation = 95, heart = 0.6) {
 <g mask="url(#k)"><rect width="512" height="512" filter="url(#n)"/><rect width="512" height="512" filter="url(#f)"/><rect width="512" height="512" fill="url(#heart)"/></g></svg>`;
 }
 
-// A puff of gas, small and soft: a galaxy's gas is many of them, placed in 3D.
-export function puffSvg(hue, seed) {
-  const [r, g, b] = hslToRgb(hue, 85, 55);
-  const [r1, g1, b1] = hslToRgb(hue + 20, 80, 78);
+// A puff of gas, small and soft, in white: a galaxy's gas is many of them, placed in 3D and each
+// tinted with a colour of its nebula. Torn noise, brighter filaments through it, no edge.
+export function puffSvg(seed) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs>
-<filter id="n" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r}  0 0 0 0 ${g}  0 0 0 0 ${b}  2.4 0 0 0 -0.85"/></filter>
-<filter id="f" x="0" y="0" width="100%" height="100%"><feTurbulence type="turbulence" baseFrequency="0.024" numOctaves="3" seed="${seed + 7}"/><feColorMatrix type="matrix" values="0 0 0 0 ${r1}  0 0 0 0 ${g1}  0 0 0 0 ${b1}  0 2.6 0 0 -0.95"/></filter>
+<filter id="n" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.016" numOctaves="4" seed="${seed}"/><feColorMatrix type="matrix" values="0 0 0 0 0.8  0 0 0 0 0.8  0 0 0 0 0.8  2.4 0 0 0 -0.85"/></filter>
+<filter id="f" x="0" y="0" width="100%" height="100%"><feTurbulence type="turbulence" baseFrequency="0.024" numOctaves="3" seed="${seed + 7}"/><feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 2.6 0 0 -0.95"/></filter>
 <radialGradient id="fall">${gaussianStops(0.5)}</radialGradient>
 <mask id="k"><rect width="256" height="256" fill="url(#fall)"/></mask></defs>
 <g mask="url(#k)"><rect width="256" height="256" filter="url(#n)"/><rect width="256" height="256" filter="url(#f)"/></g></svg>`;
 }
+
+// The colours of a nebula, as [hue, saturation, lightness]: its heart, its main gas, its edge and
+// a rare accent, after photographs of real nebulae. Each project gets one, in turn.
+export const NEBULAE = [
+  [[28, 95, 72], [345, 80, 62], [262, 70, 62], [175, 70, 55]], // rose and violet, an orange heart
+  [[42, 90, 70], [178, 70, 50], [20, 75, 52], [200, 80, 62]], // teal and rust, a golden heart
+  [[195, 90, 72], [225, 85, 62], [305, 70, 60], [170, 80, 60]], // blue and magenta, a cyan heart
+  [[18, 95, 70], [330, 75, 62], [235, 75, 64], [40, 90, 65]], // magenta and blue, a salmon heart
+  [[45, 95, 68], [355, 72, 55], [185, 70, 52], [25, 90, 62]], // crimson and cyan, an amber heart
+  [[8, 90, 66], [182, 75, 52], [228, 75, 58], [300, 70, 62]], // cyan and deep blue, a red heart
+  [[30, 95, 66], [265, 70, 64], [160, 65, 50], [345, 80, 62]], // violet and green, an orange heart
+  [[40, 95, 76], [340, 85, 64], [5, 75, 52], [205, 75, 62]], // pink and red, a white-gold heart
+];
+// The memory, at the middle: warm gold.
+export const CORE_NEBULA = [[45, 95, 74], [32, 85, 60], [15, 70, 50], [200, 60, 62]];
+// The parts of a nebula a puff takes its colour from.
+const HEART = 0;
+const MAIN = 1;
+const EDGE = 2;
+const ACCENT = 3;
 
 // A puff of dark dust, cutting the gas behind it.
 export function dustPuffSvg(seed) {
@@ -387,7 +410,8 @@ const SMALL_PUFFS = 16;
 
 // A project's gas as puffs in its own plane (decision 586): most of a galaxy's around its systems,
 // the rest about its middle; a small project's around its sun. One in seven is dark dust. Each
-// keeps its place, its size and its turn; `puffPoint` puts it in the sky.
+// keeps its place, its size, its turn and its part of the project's nebula (`NEBULAE`);
+// `puffPoint` puts it in the sky.
 export function gasPuffs(project, random) {
   const homes = project.systems.filter((system) => system.home);
   const reach = Math.max(project.radius, 40);
@@ -410,7 +434,11 @@ export function gasPuffs(project, random) {
         size: reach * (homes.length > 0 ? 0.16 : 0.38) * (0.7 + random() * 0.6),
       };
     }
-    return { ...place, variant: index % 4, rot: random() * TAU, dark: index % 7 === 6 };
+    // Its colour: the heart near the middle, the edge far out, the main gas between, now and then
+    // an accent.
+    const out = place.radius / reach;
+    const tone = random() < 0.12 ? ACCENT : out < 0.25 ? HEART : out > 0.65 ? EDGE : MAIN;
+    return { ...place, variant: index % 4, rot: random() * TAU, dark: index % 7 === 6, tone };
   });
 }
 

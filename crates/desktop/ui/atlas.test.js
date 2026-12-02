@@ -334,3 +334,13 @@ test("a galaxy's gas is puffs around its systems, a small project's fewer around
   assert.notDeepEqual(puffPoint(galaxy, first, 0), puffPoint(galaxy, first, 40));
   assert.equal(gasPuffs(small, seeded(1)).length, 16);
 });
+
+test("a project's gas has several colours of its own nebula, and two projects side by side have different ones", () => {
+  const scene = buildScene(memory());
+  const galaxy = scene.projects.find((project) => project.name === "big");
+  const tones = new Set(galaxy.puffs.filter((puff) => !puff.dark).map((puff) => puff.tone));
+  assert.ok(tones.size >= 3, `only ${[...tones]}`);
+  for (const puff of galaxy.puffs) assert.ok(galaxy.nebula[puff.tone], `tone ${puff.tone}`);
+  const around = scene.projects.filter((project) => !project.isCore);
+  for (let index = 1; index < around.length; index += 1) assert.notDeepEqual(around[index].nebula, around[index - 1].nebula);
+});
