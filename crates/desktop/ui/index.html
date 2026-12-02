@@ -134,6 +134,10 @@
         <button type="button" class="usage-open">open usage</button>
         <span class="muted">weekly limits, tokens by project and session</span>
       </p>
+      <p class="memory-atlas" data-search="groups projects skills mcp mods session what a session gets">
+        <button type="button" class="groups-open">open groups and projects</button>
+        <span class="muted">what kindric gives a session: its groups, projects and memory</span>
+      </p>
       <p class="memory-atlas" data-search="stats statistics graph records activity recap tokens">
         <button type="button" class="stats-open">open stats</button>
         <span class="muted">big numbers, the tokens day by day, records and habits</span>
@@ -203,6 +207,26 @@
     </div>
     <div class="usage-body"></div>
     <p class="usage-hint muted"></p>
+  </dialog>
+  <dialog id="groups" tabindex="-1" aria-label="groups and projects">
+    <div class="usage-head">
+      <h1>groups and projects</h1>
+      <span class="groups-view">a session</span>
+    </div>
+    <form class="groups-pick">
+      <span class="muted">account</span>
+      <div class="groups-accounts"></div>
+      <label class="groups-folder"><span class="muted">in</span> <input name="directory" placeholder="~/a/folder" spellcheck="false" autocomplete="off"></label>
+      <select class="groups-sessions" aria-label="from an open session"></select>
+      <ol class="suggestions" hidden></ol>
+    </form>
+    <p class="groups-summary"></p>
+    <div class="groups-body">
+      <div class="groups-table" role="table" aria-label="what the session gets"></div>
+      <aside class="groups-others" aria-label="the same folder for the other agents"></aside>
+    </div>
+    <p class="groups-warnings"></p>
+    <p class="groups-hint usage-hint muted"></p>
   </dialog>
   <dialog id="stats" tabindex="-1">
     <div class="usage-head">

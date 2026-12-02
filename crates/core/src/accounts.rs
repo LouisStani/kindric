@@ -646,9 +646,23 @@ pub fn is_opencode(paths: &Paths, name: &str) -> bool {
     agent::read(&paths.account_dir(name)).is_ok_and(|agent| agent == Agent::OpenCode)
 }
 
+pub use kindric_accounts::effective::Effective;
+
+/// What `name` runs: Claude Code for the implicit `default`, and for an account whose agent cannot
+/// be read.
+pub fn agent_of(name: &str) -> Agent {
+    let Ok(paths) = Paths::from_env() else {
+        return Agent::ClaudeCode;
+    };
+    if is_implicit(&paths, name).unwrap_or(false) {
+        return Agent::ClaudeCode;
+    }
+    agent::read(&paths.account_dir(name)).unwrap_or_default()
+}
+
 /// What a session of `account` started in `directory` receives from kindric, item by item with
 /// its origin, as the launch gives it: what the page of the groups shows.
-pub fn effective(account: &str, directory: &Path) -> io::Result<kindric_accounts::effective::Effective> {
+pub fn effective(account: &str, directory: &Path) -> io::Result<Effective> {
     let paths = Paths::from_env().map_err(library_error)?;
     Ok(kindric_accounts::effective::effective(&paths, account, directory))
 }

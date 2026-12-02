@@ -192,6 +192,12 @@ kindric reads the transcripts of Claude Code and of Codex, formats they do not d
 
 The figures are those of [Usage](#usage). Tokens of Claude Code count as its `/stats` counts them: a reply split in several lines of the transcript counts its usage on each line, as Claude Code writes it there. Claude Code removes its transcripts after about a month (`cleanupPeriodDays` of its settings): kindric keeps their figures (tokens by hour, account and project, when a session was active, never what was said) in `stats-gone.json`, and reads them once a day while it is open. Those of an account removed, or of an isolated one whose **show in stats** is not ticked, are dropped. Those of `default` (`~/.claude`) stay, even once it is logged out: a logout cannot be told from a failure to read its login.
 
+## Groups and projects
+
+`F5`, or **open groups and projects** in the accounts section of the settings, shows what kindric gives a session. Pick an account and a folder (`Tab` completes it, as in a new session), or an open session, and press `Enter`.
+
+The table lists each skill, MCP server and mod kindric adds, where it comes from (a group, an account of the same group that shares a server, a project, the memory zone) and whether the session gets it: yes, covered by the same name from somewhere that comes first, only if the folder is trusted in Codex, or no and why. The line above names the memory zone, the projects (the deepest first) and the groups. Beside it, the same folder for the first account of each other agent: what it would not get, and whether it goes without mods. Only what kindric adds is listed: the plugins installed in an account come on top. kindric works it out the same way as when it starts the session.
+
 ## Shortcuts
 
 | Key | Effect |
@@ -225,6 +231,7 @@ The figures are those of [Usage](#usage). Tokens of Claude Code count as its `/s
 | `Ctrl+Shift+O` | Atlas of the memory |
 | `F3` | Usage: weekly limits, tokens by project and session |
 | `F4` | Stats: big numbers, graphs, records |
+| `F5` | Groups and projects: what kindric gives a session |
 | `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts |
 | `Ctrl+Shift+E` | Next theme |
 | `Ctrl+Alt+E` | Next theme of this project, then kindric's again |

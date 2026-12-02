@@ -19,6 +19,7 @@ import { HistoryWindow } from "./history.js";
 import { Typing } from "./typing.js";
 import { UsageWindow } from "./usage.js";
 import { StatsWindow } from "./stats-window.js";
+import { GroupsPage } from "./groups-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
 
@@ -596,6 +597,11 @@ function openUsage() {
 // F4: the figures of every account, for the pleasure of it.
 function openStats() {
   return statsWindow.open();
+}
+
+// F5: what kindric gives a session, by its groups, projects and memory.
+function openGroups() {
+  return groupsPage.open();
 }
 
 // Ctrl+Shift+B: the worktrees of the project of the visible tab.
@@ -1190,6 +1196,7 @@ const SHORTCUTS = [
   { group: "app", id: "settings", keys: "ctrl+comma", help: "settings: accounts, memory, sessions, shortcuts", run: openSettings },
   { group: "app", id: "usage", keys: "f3", help: "usage: weekly limits, tokens by project and session", run: openUsage },
   { group: "app", id: "stats", keys: "f4", help: "stats: big numbers, graphs, records", run: openStats },
+  { group: "app", id: "groups", keys: "f5", help: "groups and projects: what kindric gives a session", run: openGroups },
   { group: "app", id: "next-theme", keys: "ctrl+shift+e", help: "next theme", run: cycleTheme },
   { group: "app", id: "project-theme", keys: "ctrl+alt+e", help: "theme of this project: the next, then kindric's", run: cycleProjectTheme },
   { group: "app", id: "help", keys: "f1", help: "what is left to set up, and these shortcuts", run: openHelp },
@@ -1394,6 +1401,7 @@ const historyWindow = new HistoryWindow(document.getElementById("history"), {
 const labelOf = (account, session) => lastView.sessions.find((row) => row.account === account && row.session_id === session)?.label ?? null;
 const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf });
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
+const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   outbox,
   shortcuts: shortcutSettings,
@@ -1401,6 +1409,7 @@ const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   onAtlas: () => atlasWindow.open((account, id) => lastView.sessions.find((row) => row.account === account && row.session_id === id)?.title ?? null),
   onUsage: openUsage,
   onStats: openStats,
+  onGroups: openGroups,
   onTabs: (tabs) => panes.render(tabs),
 });
 

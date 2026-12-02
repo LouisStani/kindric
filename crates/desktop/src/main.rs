@@ -572,6 +572,30 @@ fn complete_directory(shared: State<'_, Shared>, text: String) -> Vec<String> {
     std::env::home_dir().map(|home| launcher::complete_directory(&text, &home)).unwrap_or_default()
 }
 
+/// An account and the program it runs, for the letters of the page of the groups.
+#[derive(Serialize)]
+struct AccountAgent {
+    name: String,
+    agent: Agent,
+}
+
+/// What each of `names` runs: Claude Code for the implicit `default`.
+#[tauri::command(async)]
+fn account_agents(shared: State<'_, Shared>, names: Vec<String>) -> Vec<AccountAgent> {
+    let _span = shared.trace.span("account_agents");
+    names.into_iter().map(|name| AccountAgent { agent: accounts::agent_of(&name), name }).collect()
+}
+
+/// What a session of `account` started in `directory` receives from kindric, item by item with
+/// where it comes from (page of the groups, view « a session »). `~` is the home directory.
+#[tauri::command(async)]
+fn session_effective(shared: State<'_, Shared>, account: String, directory: String) -> Result<accounts::Effective, String> {
+    let _span = shared.trace.span("session_effective");
+    let home = std::env::home_dir().ok_or("the home directory is not known")?;
+    let directory = resolve_directory(&directory, &home)?;
+    accounts::effective(&account, &directory).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Serialize)]
 struct Ended {
     pane: PaneId,
@@ -2073,6 +2097,8 @@ fn main() -> ExitCode {
             add_messages_server,
             known_directories,
             complete_directory,
+            account_agents,
+            session_effective,
             memory_zone,
             tabs,
             split_pane,
