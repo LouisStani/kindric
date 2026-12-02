@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::agent::Agent;
 use crate::codex;
 use crate::opencode;
 use crate::error::{Result, fail};
@@ -236,6 +237,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
         None => Vec::new(),
     };
     warnings.extend(codex::prepare_kindric(paths, &codex, &dir, name, registry::is_isolated(paths, name)?));
+    warnings.extend(agent_instructions(paths, name, Agent::Codex, user_args));
     let mut command = codex::command(&codex, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -247,10 +249,24 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
 pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Result<Launch> {
     let dir = require_account(paths, name)?;
     let program = opencode::require_opencode()?;
-    let warnings = opencode::prepare(paths, &dir)?;
+    let mut warnings = opencode::prepare(paths, &dir)?;
+    warnings.extend(agent_instructions(paths, name, Agent::OpenCode, user_args));
     let mut command = opencode::command(&program, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
+}
+
+/// The instructions of the zone of the current directory, written for a session of `agent` that
+/// `user_args` open. Only when every argument is an option: a subcommand (`login`, `resume`) opens
+/// no new session, and a prompt is not told apart from one.
+fn agent_instructions(paths: &Paths, name: &str, agent: Agent, user_args: &[OsString]) -> Vec<String> {
+    if user_args.iter().any(|arg| !arg.to_string_lossy().starts_with('-')) {
+        return Vec::new();
+    }
+    match std::env::current_dir() {
+        Ok(directory) => injection::write_for_agent(paths, name, agent, &directory),
+        Err(error) => vec![format!("instructions not written: current directory: {error}")],
+    }
 }
 
 /// The name of the program `command` starts, for its error messages.

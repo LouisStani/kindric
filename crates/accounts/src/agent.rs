@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Paths;
 use crate::error::{Error, Result};
 use crate::files;
+use crate::registry;
 
 const AGENT_FILE: &str = "kindric-agent.json";
 
@@ -68,6 +70,37 @@ pub fn read(dir: &Path) -> Result<Agent> {
         .map_err(|error| Error(format!("{} is not valid: {error}; remove the account and add it again", file.display())))
 }
 
+/// Which agents have an account: kindric writes the files of an agent (`CLAUDE.md`,
+/// `AGENTS.md`) only when one of its accounts exists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AgentSet {
+    pub claude: bool,
+    pub codex_or_opencode: bool,
+}
+
+impl AgentSet {
+    pub const ALL: Self = Self { claude: true, codex_or_opencode: true };
+
+    #[must_use]
+    pub fn with(mut self, agent: Agent) -> Self {
+        match agent {
+            Agent::ClaudeCode => self.claude = true,
+            Agent::Codex | Agent::OpenCode => self.codex_or_opencode = true,
+        }
+        self
+    }
+}
+
+/// The agents of the accounts of kindric-accounts, and Claude Code when `~/.claude` exists: the
+/// implicit `default`. An account whose file cannot be read counts as Claude Code, as everywhere.
+pub fn with_accounts(paths: &Paths) -> Result<AgentSet> {
+    let found = AgentSet { claude: paths.shared_root.is_dir(), codex_or_opencode: false };
+    Ok(registry::list_accounts(paths)?
+        .iter()
+        .map(|name| read(&paths.account_dir(name)).unwrap_or_default())
+        .fold(found, AgentSet::with))
+}
+
 /// Writes the file only for an agent other than Claude Code, which needs none.
 pub fn write(dir: &Path, agent: Agent) -> Result<()> {
     if agent == Agent::ClaudeCode {
@@ -117,6 +150,43 @@ mod tests {
         let error = read(&dir).unwrap_err();
         assert!(error.0.contains("remove the account and add it again"), "{error}");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Accounts `(name, agent)` under a fresh root, with `~/.claude` when `default` is true.
+    fn accounts(label: &str, list: &[(&str, Agent)], default: bool) -> (PathBuf, Paths) {
+        let root = test_dir::fresh(label);
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        for (name, agent) in list {
+            fs::create_dir_all(paths.account_dir(name)).unwrap();
+            write(&paths.account_dir(name), *agent).unwrap();
+            files::append_line(&paths.registry_file(), name).unwrap();
+        }
+        if default {
+            fs::create_dir_all(&paths.shared_root).unwrap();
+        }
+        (root, paths)
+    }
+
+    #[test]
+    fn a_codex_account_alone_has_no_claude() {
+        let (root, paths) = accounts("agents-codex", &[("cx", Agent::Codex)], false);
+        assert_eq!(with_accounts(&paths).unwrap(), AgentSet { claude: false, codex_or_opencode: true });
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_claude_folder_counts_as_a_claude_account() {
+        let (root, paths) = accounts("agents-default", &[("oc", Agent::OpenCode)], true);
+        assert_eq!(with_accounts(&paths).unwrap(), AgentSet::ALL);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_account_without_its_file_is_a_claude_account() {
+        let (root, paths) = accounts("agents-claude", &[("me", Agent::ClaudeCode)], false);
+        assert_eq!(with_accounts(&paths).unwrap(), AgentSet { claude: true, codex_or_opencode: false });
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
