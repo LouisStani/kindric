@@ -16,6 +16,9 @@ cat >"$root/bin/claude" <<'EOF'
 printf 'CONFIG=%s\nAPIKEY=%s\nARGS=%s\n' "$CLAUDE_CONFIG_DIR" "${ANTHROPIC_API_KEY:-unset}" "$*"
 EOF
 chmod +x "$root/bin/claude"
+# A kindric too old to run the messages server, in front of any real one: no --mcp-config.
+printf '#!/bin/sh\nexit 2\n' >"$root/bin/kindric"
+chmod +x "$root/bin/kindric"
 export PATH="$root/bin:$PATH"
 
 fail() {
@@ -31,13 +34,13 @@ dir="$HOME/.local/share/kindric-accounts/ci1"
 out=$(ANTHROPIC_API_KEY=secret "$bin" run ci1 --resume)
 printf '%s\n' "$out" | grep -qx "CONFIG=$dir" || fail "wrong CLAUDE_CONFIG_DIR: $out"
 printf '%s\n' "$out" | grep -qx 'APIKEY=unset' || fail "ANTHROPIC_API_KEY not removed: $out"
-printf '%s\n' "$out" | grep -qxF "ARGS=--settings $HOME/.local/share/kindric-accounts/.shared-settings/ci1.json --plugin-dir $HOME/.config/kindric-accounts/groups/all --resume" || fail "arguments not passed: $out"
+printf '%s\n' "$out" | grep -qxF "ARGS=--settings $HOME/.local/share/kindric-accounts/.shared-settings/ci1.json --resume" || fail "arguments not passed: $out"
 "$bin" group remove all ci1 >/dev/null
 "$bin" group create work --closed >/dev/null
 "$bin" group add work ci1 >/dev/null
 groups=$("$bin" groups --json)
 case $groups in
-'[{"name":"all","closed":false,"members":["default"],"dir":'*'},{"name":"work","closed":true,"members":["ci1"],"dir":'*'}]') ;;
+'[{"name":"all","closed":false,"members":["default"]},{"name":"work","closed":true,"members":["ci1"]}]') ;;
 *) fail "groups --json: $groups" ;;
 esac
 printf 'smoke test OK\n'

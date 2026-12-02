@@ -10,9 +10,7 @@ const claude = {
   agent: "claude-code",
   zone: "obby",
   items: [
-    item("mod", "theme", { group: "all" }),
-    item("skill", "graphify", { group: "all" }),
-    item("mcp", "db", { neighbor: "lystriq" }),
+    item("skill", "graphify", { project: "obby" }),
     item("skill", "rust", { memory: "obby" }),
     item("skill", "luau-style", { project: "obby" }),
     item("skill", "luau-style", { project: "Roblox" }, { shadowed: { project: "obby" } }),
@@ -23,8 +21,7 @@ const claude = {
 };
 
 test("each origin and state reads as a few words", () => {
-  assert.equal(originText({ group: "all" }), "group all");
-  assert.equal(originText({ neighbor: "lystriq" }), "shared by lystriq");
+  assert.equal(originText({ project: "obby" }), "project obby");
   assert.equal(originText({ memory: "obby" }), "memory obby");
   assert.deepEqual(stateText("given"), { text: "yes", tone: "given" });
   assert.deepEqual(stateText({ shadowed: { project: "obby" } }), { text: "covered by project obby", tone: "covered" });
@@ -37,13 +34,13 @@ test("each origin and state reads as a few words", () => {
 test("rows come skills first, then servers, then mods, in the order kindric gives them", () => {
   assert.deepEqual(
     rows(claude).map((row) => `${row.kind} ${row.name}`),
-    ["skill graphify", "skill rust", "skill luau-style", "skill luau-style", "mcp db", "mcp studio", "mod theme", "mod tools"],
+    ["skill graphify", "skill rust", "skill luau-style", "skill luau-style", "mcp studio", "mod tools"],
   );
   assert.deepEqual(rows({ agent: "codex", zone: null, items: [], warnings: [] }), []);
 });
 
-test("the summary names the zone, the projects the deepest first and the groups", () => {
-  assert.deepEqual(summary(claude), { zone: "obby", projects: ["obby", "Roblox"], groups: ["all"] });
+test("the summary names the zone and the projects the deepest first", () => {
+  assert.deepEqual(summary(claude), { zone: "obby", projects: ["obby", "Roblox"] });
 });
 
 test("another agent shows what it does not get, and what it has not at all", () => {
@@ -59,7 +56,7 @@ test("another agent shows what it does not get, and what it has not at all", () 
   };
   const found = differences(claude, codex);
   assert.deepEqual(found.notGiven.map((row) => row.name), ["studio", "old"]);
-  assert.deepEqual(found.missing.map((row) => `${row.kind} ${row.name}`), ["mod theme", "skill graphify", "mcp db", "skill rust", "mod tools"]);
+  assert.deepEqual(found.missing.map((row) => `${row.kind} ${row.name}`), ["skill graphify", "skill rust", "mod tools"]);
   assert.deepEqual(differences(claude, claude), { notGiven: [], missing: [] });
 });
 
@@ -101,9 +98,9 @@ test("a project tells the project it is in, whom it is for, and why it is not li
 const groupsOf = (...groups) => ({ groups: groups.map(([name, closed, members]) => ({ name, closed, members })) });
 
 test("a new group says what it does to the accounts picked, open or closed", () => {
-  assert.equal(consequence(false, ["lystriq", "louiscod"]), "open: lystriq and louiscod would keep the groups they are in, and also get what you add here.");
-  assert.equal(consequence(true, ["a", "b", "c"]), "closed: a, b and c would leave every other group, all included, and share only within this one.");
-  assert.equal(consequence(true, ["pro"]), "closed: pro would leave every other group, all included, and share only within this one.");
+  assert.equal(consequence(false, ["lystriq", "louiscod"]), "open: lystriq and louiscod would keep the groups they are in.");
+  assert.equal(consequence(true, ["a", "b", "c"]), "closed: a, b and c would leave every other group, all included, and be kept apart from the other accounts.");
+  assert.equal(consequence(true, ["pro"]), "closed: pro would leave every other group, all included, and be kept apart from the other accounts.");
 });
 
 test("the accounts changed are those whose groups differ, closing a group counting for its members", () => {

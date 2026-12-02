@@ -11,7 +11,6 @@ use crate::project_skills;
 use crate::opencode;
 use crate::opencode_project;
 use crate::error::{Result, fail};
-use crate::groups;
 use crate::injection;
 use crate::isolation::{self, IsolatedSettings};
 use crate::paths::Paths;
@@ -193,6 +192,7 @@ pub fn prepare(
     theme: Option<&str>,
 ) -> Result<Launch> {
     let dir = require_account(paths, name)?;
+    crate::groups::take_back_empty_folders(paths);
     let claude = require_claude()?;
     let mut warnings = shared::link_shared(&paths.shared_root, &dir)?;
     let mut isolated = isolation::prepare_settings(paths, name)?;
@@ -215,15 +215,13 @@ pub fn prepare(
     let global_rules = conversation_dir.is_some() && !injection::gives_startup_file(&memory);
     let args = claude_args(paths, isolated.as_ref(), settings.as_deref(), mcp_config, global_rules);
     warnings.extend(memory.warnings);
-    let (group_plugins, group_warnings) = if conversation_dir.is_some() { groups::plugin_args(paths, name) } else { Default::default() };
-    warnings.extend(group_warnings);
     let (project_plugins, project_warnings) = conversation_dir.map(|directory| projects::plugin_args(paths, name, directory)).unwrap_or_default();
     warnings.extend(project_warnings);
     let mut command = Command::new(claude);
     for variable in STRIPPED_ENV {
         command.env_remove(variable);
     }
-    command.env("CLAUDE_CONFIG_DIR", &dir).args(args).args(memory.args).args(group_plugins).args(project_plugins).args(user_args);
+    command.env("CLAUDE_CONFIG_DIR", &dir).args(args).args(memory.args).args(project_plugins).args(user_args);
     Ok(Launch { command, warnings })
 }
 
@@ -234,6 +232,7 @@ pub fn prepare(
 /// to `codex` as they are (`login`, `resume`…).
 pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Result<Launch> {
     let dir = require_account(paths, name)?;
+    crate::groups::take_back_empty_folders(paths);
     let codex = codex::require_codex()?;
     let mut warnings = match paths.codex_root() {
         Some(codex_root) => shared::link_entries(&codex_root, &dir, &shared::CODEX_SHARED_ENTRIES)?,
@@ -253,6 +252,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
 /// environment. `user_args` go to `opencode` as they are (`auth login`, `run`…).
 pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Result<Launch> {
     let dir = require_account(paths, name)?;
+    crate::groups::take_back_empty_folders(paths);
     let program = opencode::require_opencode()?;
     let mut warnings = opencode::prepare(paths, &dir)?;
     warnings.extend(agent_instructions(paths, name, Agent::OpenCode, user_args));

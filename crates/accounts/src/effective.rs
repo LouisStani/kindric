@@ -1,6 +1,5 @@
 //! What kindric adds to a session of an account started in a folder, item by item, with where
-//! each comes from and whether the session gets it: the skills, MCP servers and mods of its
-//! groups, the MCP servers its group neighbours share, the skills of its memory zone, and what its
+//! each comes from and whether the session gets it: the skills of its memory zone, and what its
 //! projects give. What the agent reads by itself (plugins the user installed, `~/.codex/skills`…)
 //! is not described. It reads the same choices as the launch, through the same functions: the
 //! page that shows it cannot tell another story than the session lives.
@@ -15,7 +14,6 @@ use serde_json::{Map, Value};
 use crate::agent::{self, Agent};
 use crate::codex_project::{self, Spot, agent_accounts, refused, spot};
 use crate::groups;
-use crate::mcp;
 use crate::memory::{Holder, Memory, Reader};
 use crate::opencode_project;
 use crate::paths::Paths;
@@ -38,9 +36,6 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Origin {
-    Group(String),
-    /// An MCP server another account of a shared group gives (Claude Code only).
-    Neighbor(String),
     Project(String),
     /// The memory zone, through its `skills.md` (Claude Code only).
     Memory(String),
@@ -84,18 +79,12 @@ pub fn effective(paths: &Paths, account: &str, directory: &Path) -> Effective {
     let memory = Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists);
     match agent {
         Agent::ClaudeCode => {
-            // The implicit `default` gets neither groups nor shared servers, as its launch.
-            if registered {
-                claude_groups(paths, account, &mut out);
-                neighbors(paths, account, &mut out);
-            }
             if let (Some(memory), Some(home)) = (&memory, paths.home()) {
                 memory_skills(memory, home, directory, Reader { account, closed }, &mut out);
             }
             claude_projects(paths, account, directory, &mut out);
         },
         Agent::Codex | Agent::OpenCode => {
-            agent_groups(paths, account, &mut out);
             if let (Some(memory), Some(home)) = (&memory, paths.home()) {
                 if let Ok(lookup) = memory.zone_for(directory, home, Reader { account, closed }) {
                     out.zone = lookup.zone.map(|zone| zone.name);
@@ -110,17 +99,6 @@ pub fn effective(paths: &Paths, account: &str, directory: &Path) -> Effective {
 impl Effective {
     fn push(&mut self, kind: Kind, name: impl Into<String>, origin: Origin, state: State) {
         self.items.push(Item { kind, name: name.into(), origin, state });
-    }
-
-    /// Given, or shadowed by the first item of that kind and name already given.
-    fn push_first(&mut self, kind: Kind, name: &str, origin: Origin) {
-        let first = self
-            .items
-            .iter()
-            .find(|item| item.kind == kind && item.name == name && item.state == State::Given)
-            .map(|item| item.origin.clone());
-        let state = first.map_or(State::Given, State::Shadowed);
-        self.push(kind, name, origin, state);
     }
 }
 
@@ -137,87 +115,6 @@ fn servers_in(dir: &Path) -> io::Result<Map<String, Value>> {
     };
     let parsed: Value = serde_json::from_str(&text).map_err(io::Error::other)?;
     Ok(parsed.get("mcpServers").unwrap_or(&parsed).as_object().cloned().unwrap_or_default())
-}
-
-/// Each group is a plugin of its own: its skills and servers carry its name and never clash.
-fn claude_groups(paths: &Paths, account: &str, out: &mut Effective) {
-    let groups = match groups::load(paths) {
-        Ok(groups) => groups,
-        Err(error) => return out.warnings.push(format!("groups not read: {error}")),
-    };
-    for group in groups.groups_of(account) {
-        let dir = groups::group_dir(paths, &group.name);
-        let origin = || Origin::Group(group.name.clone());
-        for skill in folder_names(&dir.join("skills")) {
-            out.push(Kind::Skill, skill, origin(), State::Given);
-        }
-        match servers_in(&dir) {
-            Ok(servers) => servers.keys().for_each(|server| out.push(Kind::Mcp, server.clone(), origin(), State::Given)),
-            Err(error) => out.warnings.push(format!("MCP servers of the group {} left out: {error}", group.name)),
-        }
-        for name in folder_names(&dir.join(groups::MODS)) {
-            out.push(Kind::Mod, name, origin(), State::Given);
-        }
-    }
-}
-
-/// Codex links the skills of `~/.codex/skills` before those of the groups: one of the same name
-/// leaves the group's out. The reason, when so.
-fn codex_own_skill(paths: &Paths, agent: Agent, skill: &str) -> Option<String> {
-    let own = paths.codex_root()?.join("skills").join(skill);
-    (agent == Agent::Codex && own.exists()).then(|| format!("~/.codex/skills has a skill named {skill}, which comes first"))
-}
-
-/// Codex and OpenCode get the skills of the groups as links, the first of a name winning, and
-/// their servers named `<group>-<server>`, without those they cannot run.
-fn agent_groups(paths: &Paths, account: &str, out: &mut Effective) {
-    let groups = match groups::load(paths) {
-        Ok(groups) => groups,
-        Err(error) => return out.warnings.push(format!("groups not read: {error}")),
-    };
-    for group in groups.groups_of(account) {
-        let dir = groups::group_dir(paths, &group.name);
-        for skill in folder_names(&dir.join("skills")) {
-            match codex_own_skill(paths, out.agent, &skill) {
-                Some(reason) => out.push(Kind::Skill, skill, Origin::Group(group.name.clone()), State::Blocked(reason)),
-                None => out.push_first(Kind::Skill, &skill, Origin::Group(group.name.clone())),
-            }
-        }
-        let servers = match servers_in(&dir) {
-            Ok(servers) => servers,
-            Err(error) => {
-                out.warnings.push(format!("MCP servers of the group {} left out: {error}", group.name));
-                continue;
-            },
-        };
-        for (name, config) in &servers {
-            let state = match groups::server(&group.name, name, config, &dir.to_string_lossy()) {
-                Ok(_) => State::Given,
-                Err(reason) => State::Blocked(reason),
-            };
-            out.push(Kind::Mcp, name.clone(), Origin::Group(group.name.clone()), state);
-        }
-    }
-}
-
-fn neighbors(paths: &Paths, account: &str, out: &mut Effective) {
-    match mcp::neighbor_servers(paths, account) {
-        Ok(Some((found, warnings))) => {
-            out.warnings.extend(warnings);
-            // A group's servers live in its plugin, under its name: only another neighbour's server
-            // of the same name comes first.
-            for neighbor in found {
-                let first = out
-                    .items
-                    .iter()
-                    .find(|item| item.kind == Kind::Mcp && item.name == neighbor.server && item.state == State::Given && matches!(item.origin, Origin::Neighbor(_)))
-                    .map(|item| item.origin.clone());
-                out.push(Kind::Mcp, neighbor.server, Origin::Neighbor(neighbor.account), first.map_or(State::Given, State::Shadowed));
-            }
-        },
-        Ok(None) => out.warnings.push(format!("MCP servers of the other accounts not shared: the .claude.json of {account} cannot be read")),
-        Err(error) => out.warnings.push(format!("MCP servers of the other accounts not read: {error}")),
-    }
 }
 
 fn memory_skills(memory: &Memory, home: &Path, directory: &Path, reader: Reader, out: &mut Effective) {
@@ -255,7 +152,7 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
         }
     }
     for (zone, dir) in &sources {
-        for name in folder_names(&dir.join(groups::MODS)) {
+        for name in folder_names(&dir.join(projects::MODS)) {
             push_project(out, Kind::Mod, &name, zone);
         }
     }
@@ -360,73 +257,33 @@ pub struct Member {
     pub agent: Agent,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct GroupItem {
-    pub kind: Kind,
-    pub name: String,
-    pub reach: Reach,
-}
-
-/// A group for the page: open or closed, its members, and what it gives each agent among them.
+/// A group for the page: open or closed, and its members. A group gives nothing (since 4.0.0).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GroupView {
     pub name: String,
     pub closed: bool,
     pub members: Vec<Member>,
-    pub items: Vec<GroupItem>,
-    pub warnings: Vec<String>,
 }
 
-/// Every group, in its order, with what it gives the agents its members run. Claude Code gets the
-/// group folder as a plugin; Codex and OpenCode get its skills and the servers they can run, never
-/// its mods. The implicit `default` gets nothing from its groups yet, as its launch.
+/// Every group, in its order, with its members and the program each runs.
 pub fn groups(paths: &Paths) -> io::Result<Vec<GroupView>> {
     let loaded = groups::load(paths).map_err(|error| io::Error::other(error.to_string()))?;
     let registered = registry::list_accounts(paths).unwrap_or_default();
-    let mut views = Vec::new();
-    for group in &loaded.groups {
-        let members: Vec<Member> = group
-            .members
-            .iter()
-            .map(|name| {
-                let agent = if registered.contains(name) { agent::read(&paths.account_dir(name)).unwrap_or_default() } else { Agent::ClaudeCode };
-                Member { name: name.clone(), agent }
-            })
-            .collect();
-        // The implicit `default` gets nothing from its groups at launch: it does not count.
-        let runs = |agent: Agent| members.iter().any(|member| member.agent == agent && registered.contains(&member.name));
-        let dir = groups::group_dir(paths, &group.name);
-        let reach = |claude: State, others: State| Reach {
-            claude: runs(Agent::ClaudeCode).then_some(claude),
-            codex: runs(Agent::Codex).then(|| others.clone()),
-            opencode: runs(Agent::OpenCode).then(|| others.clone()),
-        };
-        let mut items = Vec::new();
-        let mut warnings = Vec::new();
-        for skill in folder_names(&dir.join("skills")) {
-            let mut item_reach = reach(State::Given, State::Given);
-            if let (Some(_), Some(reason)) = (&item_reach.codex, codex_own_skill(paths, Agent::Codex, &skill)) {
-                item_reach.codex = Some(State::Blocked(reason));
-            }
-            items.push(GroupItem { kind: Kind::Skill, name: skill, reach: item_reach });
-        }
-        match servers_in(&dir) {
-            Ok(servers) => {
-                for (name, config) in &servers {
-                    let others = match groups::server(&group.name, name, config, &dir.to_string_lossy()) {
-                        Ok(_) => State::Given,
-                        Err(reason) => State::Blocked(reason),
-                    };
-                    items.push(GroupItem { kind: Kind::Mcp, name: name.clone(), reach: reach(State::Given, others) });
-                }
-            },
-            Err(error) => warnings.push(format!("MCP servers left out: {error}")),
-        }
-        for name in folder_names(&dir.join(groups::MODS)) {
-            items.push(GroupItem { kind: Kind::Mod, name, reach: reach(State::Given, State::Blocked("a group gives no mod to this agent".into())) });
-        }
-        views.push(GroupView { name: group.name.clone(), closed: group.closed, members, items, warnings });
-    }
+    let views = loaded
+        .groups
+        .iter()
+        .map(|group| {
+            let members = group
+                .members
+                .iter()
+                .map(|name| {
+                    let agent = if registered.contains(name) { agent::read(&paths.account_dir(name)).unwrap_or_default() } else { Agent::ClaudeCode };
+                    Member { name: name.clone(), agent }
+                })
+                .collect();
+            GroupView { name: group.name.clone(), closed: group.closed, members }
+        })
+        .collect();
     Ok(views)
 }
 
@@ -493,7 +350,7 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
             Ok(servers) => items.extend(servers.keys().map(|name| ProjectItem { kind: Kind::Mcp, name: name.clone(), covers: None, reach: claude_reach() })),
             Err(error) => warnings.push(format!("MCP servers left out: {error}")),
         }
-        for name in folder_names(&source.join(groups::MODS)) {
+        for name in folder_names(&source.join(projects::MODS)) {
             let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));
             items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(claude_state.clone()), codex: blocked(), opencode: blocked() } });
         }
@@ -605,13 +462,12 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_session_gets_its_groups_neighbours_zone_and_projects_with_their_origin() {
+    fn a_claude_session_gets_its_zone_and_projects_with_their_origin_and_nothing_from_its_groups() {
         let (root, paths) = setup("claude", &[("me", Agent::ClaudeCode), ("friend", Agent::ClaudeCode)]);
         let all = groups::group_dir(&paths, groups::ALL);
         folder(&all.join("skills/review"));
         write(&all.join(MCP_FILE), r#"{"mcpServers": {"docs": {"type": "http", "url": "https://a"}}}"#);
         fs::create_dir_all(all.join("plugins/theme")).unwrap();
-        write(&paths.account_dir("friend").join(".claude.json"), r#"{"mcpServers": {"db": {"command": "db"}}}"#);
         write(&root.join("home/.kindric/memory/projets/game/skills.md"), "rust\nmissing\n");
         folder(&root.join("home/.kindric/memory/skills/rust"));
         folder(&project_dir(&paths, "roblox").join("skills/luau"));
@@ -623,11 +479,7 @@ mod tests {
 
         assert_eq!(got.agent, Agent::ClaudeCode);
         assert_eq!(got.zone.as_deref(), Some("game"));
-        let all_group = Origin::Group(groups::ALL.into());
-        assert_eq!(find(&got, Kind::Skill, "review", &all_group), &State::Given);
-        assert_eq!(find(&got, Kind::Mcp, "docs", &all_group), &State::Given);
-        assert_eq!(find(&got, Kind::Mod, "theme", &all_group), &State::Given);
-        assert_eq!(find(&got, Kind::Mcp, "db", &Origin::Neighbor("friend".into())), &State::Given);
+        assert!(got.items.iter().all(|item| !["review", "docs", "theme"].contains(&item.name.as_str())), "{:?}", got.items);
         assert_eq!(find(&got, Kind::Skill, "rust", &Origin::Memory("game".into())), &State::Given);
         assert!(matches!(find(&got, Kind::Skill, "missing", &Origin::Memory("game".into())), State::Blocked(_)));
         assert_eq!(find(&got, Kind::Skill, "shared", &project("game")), &State::Given);
@@ -709,10 +561,9 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_account_gets_only_the_zone_that_names_it_and_no_neighbour_outside_its_group() {
+    fn a_closed_account_gets_only_the_zone_that_names_it() {
         let (root, paths) = setup("closed", &[("pro", Agent::ClaudeCode), ("me", Agent::ClaudeCode)]);
         groups::update(&paths, |groups| groups.remove(groups::ALL, "pro")?.create("work", true)?.add("work", "pro")).unwrap();
-        write(&paths.account_dir("me").join(".claude.json"), r#"{"mcpServers": {"db": {"command": "db"}}}"#);
         zone(&root, "job", "directory: ~/Pro\naccounts: pro");
         folder(&project_dir(&paths, "job").join("skills/work"));
         folder(&project_dir(&paths, "roblox").join("skills/luau"));
@@ -721,7 +572,6 @@ mod tests {
         let got = effective(&paths, "pro", &root.join("home/Pro"));
         assert_eq!(got.zone.as_deref(), Some("job"));
         assert_eq!(find(&got, Kind::Skill, "work", &project("job")), &State::Given);
-        assert!(got.items.iter().all(|item| !matches!(item.origin, Origin::Neighbor(_))));
         let elsewhere = effective(&paths, "pro", &root.join("home/Roblox"));
         assert!(elsewhere.items.iter().all(|item| !matches!(item.origin, Origin::Project(_))), "{:?}", elsewhere.items);
         fs::remove_dir_all(root).unwrap();
@@ -757,55 +607,20 @@ mod tests {
     }
 
     #[test]
-    fn each_group_tells_its_members_and_what_each_of_their_agents_gets() {
+    fn each_group_tells_its_members_and_the_program_each_runs() {
         let (root, paths) = setup("groups-view", &[("me", Agent::ClaudeCode), ("cx", Agent::Codex)]);
-        let all = groups::group_dir(&paths, groups::ALL);
-        folder(&all.join("skills/review"));
-        write(&all.join(MCP_FILE), r#"{"docs": {"type": "http", "url": "u"}, "old": {"type": "sse", "url": "u"}}"#);
-        fs::create_dir_all(all.join("plugins/theme")).unwrap();
-
+        groups::update(&paths, |groups| groups.remove(groups::ALL, registry::DEFAULT_ACCOUNT)?.create("solo", true)?.add("solo", registry::DEFAULT_ACCOUNT)).unwrap();
         let views = groups(&paths).unwrap();
-
         let all_view = views.iter().find(|view| view.name == groups::ALL).unwrap();
         assert!(!all_view.closed);
         assert!(all_view.members.contains(&Member { name: "cx".into(), agent: Agent::Codex }));
-        let reach = |name: &str| &all_view.items.iter().find(|item| item.name == name).unwrap().reach;
-        assert_eq!(reach("review"), &Reach { claude: Some(State::Given), codex: Some(State::Given), opencode: None });
-        assert_eq!(reach("docs").codex, Some(State::Given));
-        assert!(matches!(&reach("old").codex, Some(State::Blocked(reason)) if reason.contains("SSE")));
-        assert_eq!(reach("old").claude, Some(State::Given));
-        assert!(matches!(&reach("theme").codex, Some(State::Blocked(_))));
-        groups::update(&paths, |groups| groups.create("solo", false)?.add("solo", registry::DEFAULT_ACCOUNT)).unwrap();
-        folder(&groups::group_dir(&paths, "solo").join("skills/lonely"));
-        let views = groups(&paths).unwrap();
         let solo = views.iter().find(|view| view.name == "solo").unwrap();
-        assert_eq!(solo.items[0].reach, Reach { claude: None, codex: None, opencode: None }, "the implicit default gets nothing from its groups");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_neighbour_s_server_is_given_beside_a_group_s_of_the_same_name() {
-        let (root, paths) = setup("neighbour-group", &[("me", Agent::ClaudeCode), ("friend", Agent::ClaudeCode)]);
-        write(&groups::group_dir(&paths, groups::ALL).join(MCP_FILE), r#"{"docs": {"command": "d"}}"#);
-        write(&paths.account_dir("friend").join(".claude.json"), r#"{"mcpServers": {"docs": {"command": "d2"}}}"#);
-        let got = effective(&paths, "me", &root.join("home"));
-        assert_eq!(find(&got, Kind::Mcp, "docs", &Origin::Neighbor("friend".into())), &State::Given);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_codex_skill_of_its_own_leaves_out_the_group_s_of_the_same_name() {
-        let (root, paths) = setup("codex-own-skill", &[("cx", Agent::Codex)]);
-        folder(&groups::group_dir(&paths, groups::ALL).join("skills/review"));
-        folder(&groups::group_dir(&paths, groups::ALL).join("skills/other"));
-        folder(&root.join("home/.codex/skills/review"));
-        let got = effective(&paths, "cx", &root.join("home"));
-        let all = Origin::Group(groups::ALL.into());
-        assert!(matches!(find(&got, Kind::Skill, "review", &all), State::Blocked(reason) if reason.contains(".codex/skills")));
-        assert_eq!(find(&got, Kind::Skill, "other", &all), &State::Given);
-        let views = groups(&paths).unwrap();
-        let review = views[0].items.iter().find(|item| item.name == "review").unwrap();
-        assert!(matches!(&review.reach.codex, Some(State::Blocked(_))));
+        assert!(solo.closed);
+        assert_eq!(solo.members, [Member { name: registry::DEFAULT_ACCOUNT.into(), agent: Agent::ClaudeCode }]);
+        assert_eq!(
+            serde_json::to_value(solo).unwrap(),
+            json!({ "name": "solo", "closed": true, "members": [{ "name": "default", "agent": "claude-code" }] })
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -839,8 +654,8 @@ mod tests {
 
     #[test]
     fn the_shape_given_to_the_page_is_fixed() {
-        let item = Item { kind: Kind::Mcp, name: "docs".into(), origin: Origin::Group("all".into()), state: State::Shadowed(Origin::Project("game".into())) };
-        assert_eq!(serde_json::to_value(&item).unwrap(), json!({ "kind": "mcp", "name": "docs", "origin": { "group": "all" }, "state": { "shadowed": { "project": "game" } } }));
+        let item = Item { kind: Kind::Mcp, name: "docs".into(), origin: Origin::Memory("all".into()), state: State::Shadowed(Origin::Project("game".into())) };
+        assert_eq!(serde_json::to_value(&item).unwrap(), json!({ "kind": "mcp", "name": "docs", "origin": { "memory": "all" }, "state": { "shadowed": { "project": "game" } } }));
         let effective = Effective { agent: Agent::Codex, zone: None, items: Vec::new(), warnings: Vec::new() };
         assert_eq!(serde_json::to_value(&effective).unwrap(), json!({ "agent": "codex", "zone": null, "items": [], "warnings": [] }));
         assert_eq!(serde_json::to_value(State::NeedsTrust).unwrap(), json!("needs-trust"));

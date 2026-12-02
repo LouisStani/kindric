@@ -81,6 +81,11 @@ def stop_every_session() -> None:
 def forget_everything() -> None:
     for path in STATE:
         shutil.rmtree(os.path.join(HOME, path), ignore_errors=True)
+    # Where Claude Code keeps the state of ~/.claude, its MCP servers among it: a file, beside it.
+    try:
+        os.remove(os.path.join(HOME, ".claude.json"))
+    except FileNotFoundError:
+        pass
 
 
 def page_ready() -> bool:
@@ -527,12 +532,25 @@ def add_project(driver: Driver) -> None:
     wait_until("the project tab, active", lambda: ("project", True) in tabs(driver))
 
 
+def welcome_hidden(driver: Driver) -> bool:
+    return bool(driver.script("return document.getElementById('welcome').hidden"))
+
+
+def log_in_default() -> None:
+    """~/.claude logged in, without the messages server: the one side kindric-accounts does not give
+    it to, so the welcome list keeps its "add"."""
+    os.makedirs(os.path.join(CLAUDE_HOME, "fake"), exist_ok=True)
+    write(os.path.join(CLAUDE_HOME, "fake/logged-in"), "")
+
+
 def carry_messages(driver: Driver) -> None:
-    """The "add" of the welcome list: the messages server for the account and for ~/.claude, the
-    last thing left to do, after which the welcome list no longer covers the page."""
-    wait_until("the add of the welcome list", lambda: "add" in texts(driver, "#welcome button"))
-    click_text(driver, "#welcome button", "add")
-    wait_until("the welcome list gone", lambda: bool(driver.script("return document.getElementById('welcome').hidden")))
+    """The messages server, the last thing left to set up: kindric-accounts gives it to the account
+    itself (4.0.0), the "add" of the welcome list adds it to ~/.claude when logged in. The welcome
+    list then no longer covers the page."""
+    wait_until("the add of the welcome list, or the list gone", lambda: welcome_hidden(driver) or "add" in texts(driver, "#welcome button"))
+    if not welcome_hidden(driver):
+        click_text(driver, "#welcome button", "add")
+    wait_until("the welcome list gone", lambda: welcome_hidden(driver))
 
 
 class WhatASessionDoes(Journey):
@@ -815,10 +833,15 @@ class AskLeavesWhenHidden(Journey):
 
 
 class SetupLeftWithSessions(Journey):
-    """The messages server is missing but sessions exist: the welcome list no longer covers the
-    control center, one line on it says what is left and opens F1, whose "add" makes it go (452)."""
+    """The messages server is missing for ~/.claude, logged in, but sessions exist: the welcome list
+    no longer covers the control center, one line on it says what is left and opens F1, whose "add"
+    makes it go (452). kindric-accounts gives its accounts the server itself."""
 
     started = [("already-here", "a task work:0")]
+
+    @classmethod
+    def prepare(cls) -> None:
+        log_in_default()
 
     def test_the_control_center_stays_with_a_line(self) -> None:
         driver = self.driver
@@ -3566,6 +3589,7 @@ class TabStepAcrossEmptyTabs(Journey):
     def prepare(cls) -> None:
         os.makedirs(SECOND_PROJECT, exist_ok=True)
         os.makedirs(THIRD_PROJECT, exist_ok=True)
+        log_in_default()
 
     def step(self, key: str, expected: str) -> None:
         self.driver.press(CONTROL, SHIFT, key)

@@ -41,15 +41,13 @@ pub struct ClaudeCheck {
     pub error: Option<String>,
 }
 
-/// Where the messages server is configured: kindric-accounts shares it between its accounts,
-/// but never with `default`, which needs its own.
+/// Where the messages server comes from: kindric-accounts gives it to each of its accounts that is
+/// not isolated, `default` needs its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessagesCheck {
     /// An account of kindric-accounts that is not isolated, to add the server in; None when
     /// there is none.
     pub account: Option<String>,
-    /// One of those accounts has it in its user scope.
-    pub accounts: bool,
     /// `default` is Claude Code's own configuration, not an account of that name, and is not
     /// isolated: it carries messages once logged in.
     pub default_carries: bool,
@@ -114,45 +112,30 @@ impl Line {
     }
 }
 
-/// Where the messages server is missing: an account of kindric-accounts, which shares it with
-/// its other accounts, or `default`.
+/// Where the messages server is missing: `default`, the only side kindric-accounts does not give it
+/// to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Side {
-    Account(String),
     Default,
 }
 
 const ADD_ARGS: [&str; 8] = ["mcp", "add", "-s", "user", MESSAGES_SERVER, "--", "kindric", "mcp"];
 
 impl Side {
-    /// `kindric-accounts run <account> mcp add …`, or `claude mcp add …` without
-    /// `CLAUDE_CONFIG_DIR` on `default`, as its sessions run. Claude Code writes its own file.
+    /// `claude mcp add …` without `CLAUDE_CONFIG_DIR` on `default`, as its sessions run. Claude
+    /// Code writes its own file.
     pub fn command(&self) -> Command {
-        let mut command = match self {
-            Side::Account(account) => {
-                let mut command = Command::new(LAUNCHER);
-                command.args(["run", account]);
-                command
-            },
-            Side::Default => {
-                let mut command = Command::new("claude");
-                for variable in accounts::default_removed_env() {
-                    command.env_remove(variable);
-                }
-                command
-            },
-        };
+        let mut command = Command::new("claude");
+        for variable in accounts::default_removed_env() {
+            command.env_remove(variable);
+        }
         command.args(ADD_ARGS).stdin(Stdio::null());
         command
     }
 
     /// The command as typed in a terminal.
     pub fn shown(&self) -> String {
-        let program = match self {
-            Side::Account(account) => format!("{LAUNCHER} run {account}"),
-            Side::Default => "claude".into(),
-        };
-        format!("{program} {}", ADD_ARGS.join(" "))
+        format!("claude {}", ADD_ARGS.join(" "))
     }
 }
 
@@ -298,11 +281,9 @@ pub fn check_messages(paths: &Paths) -> Result<MessagesCheck, String> {
         .iter()
         .filter(|account| !isolated.contains(account) && accounts::is_claude_code(paths, account))
         .collect();
-    let accounts = carriers.iter().any(|account| has_messages_server(&paths.account_dir(account).join(".claude.json")));
     let named_default = |accounts: &[String]| accounts.iter().any(|account| account == DEFAULT_ACCOUNT);
     Ok(MessagesCheck {
         account: carriers.first().map(|account| account.to_string()),
-        accounts,
         default_carries: !named_default(&registered) && !named_default(&isolated),
         default: default_state_file(paths).is_some_and(|file| has_messages_server(&file)),
     })
@@ -355,11 +336,6 @@ fn default_side(messages: &MessagesCheck, accounts: &[String]) -> bool {
 /// The sides that lack the server, among those that carry messages.
 pub fn missing_sides(messages: &MessagesCheck, accounts: &[String]) -> Vec<Side> {
     let mut sides = Vec::new();
-    if let Some(account) = &messages.account
-        && !messages.accounts
-    {
-        sides.push(Side::Account(account.clone()));
-    }
     if default_side(messages, accounts) && !messages.default {
         sides.push(Side::Default);
     }
@@ -496,8 +472,8 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    fn messages(account: Option<&str>, accounts: bool, default_carries: bool, default: bool) -> MessagesCheck {
-        MessagesCheck { account: account.map(String::from), accounts, default_carries, default }
+    fn messages(account: Option<&str>, default_carries: bool, default: bool) -> MessagesCheck {
+        MessagesCheck { account: account.map(String::from), default_carries, default }
     }
 
     #[test]
@@ -509,22 +485,19 @@ mod tests {
         fs::create_dir_all(paths.account_dir("perso")).unwrap();
         fs::create_dir_all(&paths.shared_root).unwrap();
         fs::write(paths.registry_file(), "work\nperso\n").unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("work"), false, true, false));
+        assert_eq!(check_messages(&paths).unwrap(), messages(Some("work"), true, false));
 
         // A Codex account carries no messages: the server is offered to the next account.
         kindric_accounts::agent::write(&paths.account_dir("work"), kindric_accounts::agent::Agent::Codex).unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), false, true, false), "codex");
+        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, false), "codex");
         fs::remove_file(kindric_accounts::agent::agent_file(&paths.account_dir("work"))).unwrap();
 
         fs::write(paths.account_dir("work").join(".claude.json"), WITH_SERVER).unwrap();
         fs::write(paths.isolated_file(), "work\n").unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), false, true, false), "isolated");
-
-        fs::write(paths.account_dir("perso").join(".claude.json"), WITH_SERVER).unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, true, false));
+        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, false), "isolated");
 
         fs::write(root.join("home").join(".claude.json"), WITH_SERVER).unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, true, true));
+        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, true));
 
         fs::write(paths.isolated_file(), "work\ndefault\n").unwrap();
         assert!(!check_messages(&paths).unwrap().default_carries, "default isolated");
@@ -539,7 +512,7 @@ mod tests {
             claude: claude_check("2.1.316 (Claude Code)"),
             subcommands: Ok(Vec::new()),
             launcher: Ok("kindric-accounts 2.0.0".into()),
-            messages: messages(Some("louis"), true, true, true),
+            messages: messages(Some("louis"), true, true),
             registry: true,
             accounts: vec!["default".into(), "louis".into()],
             codex: Vec::new(),
@@ -553,7 +526,7 @@ mod tests {
         let codex = Found {
             claude: missing.clone(),
             subcommands: Err("claude not found in PATH".into()),
-            messages: messages(None, false, false, false),
+            messages: messages(None, false, false),
             accounts: vec!["cx".into()],
             codex: vec!["cx".into()],
             ..found()
@@ -588,7 +561,7 @@ mod tests {
             claude: ClaudeCheck { version: None, tested: false, error: Some("claude not found".into()) },
             subcommands: Err("claude not found in PATH".into()),
             launcher: Err("kindric-accounts is not installed".into()),
-            messages: messages(None, false, true, false),
+            messages: messages(None, true, false),
             registry: false,
             accounts: Vec::new(),
             codex: Vec::new(),
@@ -666,26 +639,26 @@ Commands:
     }
 
     #[test]
-    fn each_side_without_the_server_gets_its_command() {
+    fn only_default_without_the_server_gets_a_command() {
         let add = "mcp add -s user kindric -- kindric mcp";
-        let both = Found { messages: messages(Some("louis"), false, true, false), ..found() };
+        let both = Found { messages: messages(Some("louis"), true, false), ..found() };
         let line = &lines(&both)[3];
         assert_eq!(line.state, State::ToDo);
-        assert_eq!(line.copy, [format!("kindric-accounts run louis {add}"), format!("claude {add}")]);
+        assert_eq!(line.copy, [format!("claude {add}")], "kindric-accounts gives louis the server");
         assert!(line.add);
         assert!(lines(&found()).iter().all(|line| !line.add), "nothing to add");
-        assert!(!lines(&Found { accounts: Vec::new(), messages: messages(None, false, true, false), ..found() })[3].add, "no account yet");
+        assert!(!lines(&Found { accounts: Vec::new(), messages: messages(None, true, false), ..found() })[3].add, "no account yet");
 
-        let default_only = Found { messages: messages(None, false, true, false), accounts: vec!["default".into()], ..found() };
+        let default_only = Found { messages: messages(None, true, false), accounts: vec!["default".into()], ..found() };
         assert_eq!(lines(&default_only)[3].copy, [format!("claude {add}")]);
 
-        let logged_out = Found { messages: messages(Some("louis"), true, true, false), accounts: vec!["louis".into()], ..found() };
+        let logged_out = Found { messages: messages(Some("louis"), true, false), accounts: vec!["louis".into()], ..found() };
         assert_eq!(states(&logged_out)[3], State::Ok, "default not logged in needs nothing");
 
-        let isolated = Found { messages: messages(Some("louis"), true, false, false), ..found() };
+        let isolated = Found { messages: messages(Some("louis"), false, false), ..found() };
         assert_eq!(states(&isolated)[3], State::Ok, "default isolated needs nothing");
 
-        let none = Found { messages: messages(None, false, false, false), accounts: vec!["work".into()], ..found() };
+        let none = Found { messages: messages(None, false, false), accounts: vec!["work".into()], ..found() };
         assert_eq!(states(&none)[3], State::Optional);
     }
 
@@ -695,11 +668,6 @@ Commands:
 
     #[test]
     fn the_command_run_is_the_one_shown() {
-        let account = Side::Account("louis".into());
-        assert_eq!(parts(&account.command()).join(" "), account.shown());
-        assert_eq!(parts(&account.command())[..3], ["kindric-accounts", "run", "louis"]);
-        assert!(account.command().get_envs().next().is_none(), "kindric-accounts sets the account up");
-
         let default = Side::Default.command();
         assert_eq!(parts(&default).join(" "), Side::Default.shown());
         assert_eq!(Side::Default.shown(), "claude mcp add -s user kindric -- kindric mcp");
@@ -711,12 +679,11 @@ Commands:
     #[test]
     fn only_the_sides_without_the_server_are_added() {
         let accounts = ["default".to_string(), "louis".to_string()];
-        let sides = |account, has_it, default| missing_sides(&messages(account, has_it, true, default), &accounts);
-        assert_eq!(sides(Some("louis"), false, false), [Side::Account("louis".into()), Side::Default]);
-        assert_eq!(sides(Some("louis"), true, false), [Side::Default]);
-        assert_eq!(sides(Some("louis"), false, true), [Side::Account("louis".into())]);
-        assert_eq!(sides(None, false, true), []);
-        assert_eq!(missing_sides(&messages(None, false, true, false), &["louis".to_string()]), [], "default logged out");
+        let sides = |account, default| missing_sides(&messages(account, true, default), &accounts);
+        assert_eq!(sides(Some("louis"), false), [Side::Default]);
+        assert_eq!(sides(Some("louis"), true), []);
+        assert_eq!(sides(None, true), []);
+        assert_eq!(missing_sides(&messages(None, true, false), &["louis".to_string()]), [], "default logged out");
     }
 
     #[test]

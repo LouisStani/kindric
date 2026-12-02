@@ -9,10 +9,9 @@ export function agentLetter(agent) {
   return LETTERS[agent] ?? "?";
 }
 
-// `{ group: "all" }` → "group all"; a server another account shares → "shared by <account>".
+// `{ project: "game" }` → "project game".
 export function originText(origin) {
   const [kind, name] = Object.entries(origin)[0] ?? ["", ""];
-  if (kind === "neighbor") return `shared by ${name}`;
   return `${kind} ${name}`;
 }
 
@@ -39,9 +38,9 @@ function namesOf(effective, kind) {
   return names;
 }
 
-// The zone of the session, its projects the deepest first, and the groups that give something.
+// The zone of the session, and its projects the deepest first.
 export function summary(effective) {
-  return { zone: effective.zone, projects: namesOf(effective, "project"), groups: namesOf(effective, "group") };
+  return { zone: effective.zone, projects: namesOf(effective, "project") };
 }
 
 // What `other`, a session of another agent in the same folder, does not get as `mine` does: its
@@ -107,8 +106,8 @@ export function listed(names) {
 // What a new group made of `names` would do to them, said before it is made.
 export function consequence(closed, names) {
   const who = listed(names);
-  if (closed) return `closed: ${who} would leave every other group, all included, and share only within this one.`;
-  return `open: ${who} would keep the groups they are in, and also get what you add here.`;
+  if (closed) return `closed: ${who} would leave every other group, all included, and be kept apart from the other accounts.`;
+  return `open: ${who} would keep the groups they are in.`;
 }
 
 // The groups of each account, closed ones marked, as one text per account.

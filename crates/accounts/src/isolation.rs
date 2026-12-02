@@ -12,7 +12,6 @@ use serde_json::{Map, Value};
 
 use crate::error::{Result, fail};
 use crate::files;
-use crate::groups;
 use crate::memory::Memory;
 use crate::paths::{MEMORY_ROOT_VARIABLE, Paths};
 use crate::registry;
@@ -43,13 +42,12 @@ impl IsolatedSettings {
     }
 }
 
-/// What `name` may not read: the other accounts, whatever carries their settings or MCP servers,
+/// What `name` may not read: the other accounts, its group's included, whatever carries their settings or MCP servers,
 /// kindric's memory but the zones that name it, kindric's data, and the user's own list.
 fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> Result<(Vec<PathBuf>, Vec<String>)> {
-    let groups = groups::load(paths)?;
     let mut protected: Vec<PathBuf> = registry::list_accounts(paths)?
         .iter()
-        .filter(|account| account.as_str() != name && !groups.share_group(name, account))
+        .filter(|account| account.as_str() != name)
         .map(|account| paths.account_dir(account))
         .collect();
     protected.push(paths.data_root.join(".shared-mcp"));
@@ -73,10 +71,6 @@ fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> R
         None => protected.push(projects),
     }
     protected.extend(paths.kindric_data_dir());
-    // What the other groups share, their MCP servers and keys among it.
-    protected.extend(
-        groups.groups.iter().filter(|group| !group.members.iter().any(|member| member == name)).map(|group| groups::group_dir(paths, &group.name)),
-    );
     let (listed, unlisted) = listed_paths(paths)?;
     protected.extend(listed);
     warnings.extend(unlisted);
@@ -390,7 +384,6 @@ mod tests {
             memory,
             paths.projects_dir(),
             paths.kindric_data_dir().unwrap(),
-            groups::group_dir(&paths, groups::ALL),
         ];
         for path in &expected {
             for rule in rules_for(path) {
@@ -398,14 +391,14 @@ mod tests {
             }
         }
         assert_eq!(deny.len(), expected.len() * 2);
-        for rule in rules_for(&paths.account_dir("work")).into_iter().chain(rules_for(&groups::group_dir(&paths, "work"))) {
+        for rule in rules_for(&paths.account_dir("work")) {
             assert!(!deny.contains(&rule), "its own folder is denied: {rule}");
         }
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn an_isolated_account_may_read_the_folders_of_its_group() {
+    fn an_isolated_account_may_not_read_the_folders_of_its_group() {
         let (root, paths) = setup("protected-mates", &["work1", "work2", "personal"]);
         fs::write(
             paths.groups_file(),
@@ -414,10 +407,7 @@ mod tests {
         .unwrap();
         let settings = settings_for(&paths, "work1", None).unwrap().unwrap();
         let deny = deny_of(&settings.file);
-        for rule in rules_for(&paths.account_dir("work2")) {
-            assert!(!deny.contains(&rule), "the folder of a member of its group is denied: {rule}");
-        }
-        for rule in rules_for(&paths.account_dir("personal")) {
+        for rule in rules_for(&paths.account_dir("work2")).into_iter().chain(rules_for(&paths.account_dir("personal"))) {
             assert!(deny.contains(&rule), "{rule} missing from {deny:?}");
         }
         fs::remove_dir_all(root).unwrap();

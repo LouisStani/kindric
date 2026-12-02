@@ -18,7 +18,7 @@ kindric never reads the credentials of Claude Code, Codex or OpenCode: each keep
 
 ## New sessions
 
-`Ctrl+N` starts `claude --bg` the way `kindric-accounts run` does (shared MCP servers, shared settings, billing variables removed), then opens the new session.
+`Ctrl+N` starts `claude --bg` the way `kindric-accounts run` does (kindric's messages server, shared settings, billing variables removed), then opens the new session.
 
 Before it starts, kindric writes down the state of the session's repository (`starts/` in its data folder), from which [Changed files](desktop.md#changed-files) compares.
 

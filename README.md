@@ -57,11 +57,10 @@ kindric-desktop
 
 On first launch, the app lists what is left to set up, with the command to copy for each step. Press `F1` to see that list again. Once you have sessions, the list no longer covers the control center: a line at its top says how many steps are left and opens it.
 
-To let sessions send messages, add the MCP server once (the app has a button that does it for you):
+Sessions of your kindric-accounts accounts can send each other messages: kindric gives them its MCP server. For plain `~/.claude`, add the server once (the app has a button that does it for you):
 
 ```sh
-kindric-accounts run <account> mcp add -s user kindric -- kindric mcp   # shared with all your accounts
-claude mcp add -s user kindric -- kindric mcp                           # for plain ~/.claude
+claude mcp add -s user kindric -- kindric mcp
 ```
 
 Only sessions started after this get it.

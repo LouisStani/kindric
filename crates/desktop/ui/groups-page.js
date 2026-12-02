@@ -248,9 +248,6 @@ export class GroupsPage {
     head.append(title, members);
     if (this.menu?.group === group.name) head.append(this.menuOf(group));
     column.append(head);
-    if (group.items.length === 0) column.append(element("p", "muted groups-project-note", "Shares nothing yet but its accounts' MCP servers."));
-    this.appendKinds(column, group.items);
-    for (const text of group.warnings) column.append(element("p", "groups-project-warning", text));
     return column;
   }
 
@@ -290,7 +287,7 @@ export class GroupsPage {
       for (const other of others) item(`also add to ${other.name}`, { action: "also-add", account, to: other.name });
       item(`remove from ${group.name}`, { action: "remove", account, from: group.name });
     } else {
-      item(group.closed ? "open it: its accounts share with the others again" : "close it: its accounts share with no other group", { action: "set-closed", name: group.name, closed: !group.closed });
+      item(group.closed ? "open it: its accounts are no longer kept apart" : "close it: its accounts are kept apart from the other accounts", { action: "set-closed", name: group.name, closed: !group.closed });
       if (group.members.length === 0 && group.name !== "all") item("delete it", { action: "delete", name: group.name });
     }
     return menu;
@@ -615,10 +612,9 @@ export class GroupsPage {
   }
 
   render(mine, directory) {
-    const { zone, projects, groups } = summary(mine);
+    const { zone, projects } = summary(mine);
     const parts = [`${this.account} in ${directory}`, zone ? `memory zone ${zone}` : "no memory zone"];
     if (projects.length) parts.push(`projects ${projects.join(" then ")}`);
-    if (groups.length) parts.push(`groups ${groups.join(", ")}`);
     this.summaryLine.textContent = parts.join(" · ");
     const found = rows(mine);
     if (found.length === 0) {

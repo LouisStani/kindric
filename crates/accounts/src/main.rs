@@ -311,7 +311,6 @@ struct ListedGroup<'a> {
     name: &'a str,
     closed: bool,
     members: &'a [String],
-    dir: PathBuf,
 }
 
 fn cmd_groups(paths: &Paths, args: &[String]) -> Result<Exit> {
@@ -323,7 +322,7 @@ fn cmd_groups(paths: &Paths, args: &[String]) -> Result<Exit> {
         let listed: Vec<ListedGroup> = groups
             .groups
             .iter()
-            .map(|group| ListedGroup { name: &group.name, closed: group.closed, members: &group.members, dir: groups::group_dir(paths, &group.name) })
+            .map(|group| ListedGroup { name: &group.name, closed: group.closed, members: &group.members })
             .collect();
         println!("{}", to_json(&listed)?);
     } else {
@@ -342,10 +341,9 @@ fn cmd_group(paths: &Paths, args: &[String]) -> Result<Exit> {
     match words.as_slice() {
         ["create", name] | ["create", name, "--closed"] => {
             let closed = words.len() == 3;
-            let dir = groups::create_group(paths, name, closed)?;
-            let kind = if closed { "closed: its members will give and receive no MCP servers" } else { "open" };
+            groups::create_group(paths, name, closed)?;
+            let kind = if closed { "closed: its members are kept apart from the other accounts" } else { "open" };
             println!("Group \"{name}\" created, {kind}.");
-            println!("What it shares with its members goes in {}: skills/, .mcp.json, plugins/.", dir.display());
         },
         ["delete", name] => {
             match groups::delete_group(paths, name)? {
@@ -359,7 +357,7 @@ fn cmd_group(paths: &Paths, args: &[String]) -> Result<Exit> {
             if before == after {
                 println!("Account \"{account}\" is already in group \"{name}\".");
             } else if after.is_closed_member(account) {
-                println!("Account \"{account}\" joined the closed group \"{name}\": it no longer gives or receives MCP servers.");
+                println!("Account \"{account}\" joined the closed group \"{name}\": it is kept apart from the other accounts.");
                 println!("{APPLY}");
             } else {
                 println!("Account \"{account}\" joined group \"{name}\".");
@@ -370,7 +368,7 @@ fn cmd_group(paths: &Paths, args: &[String]) -> Result<Exit> {
             if before == after {
                 println!("Account \"{account}\" is not in group \"{name}\".");
             } else if before.is_closed_member(account) && !after.is_closed_member(account) {
-                println!("Account \"{account}\" left the closed group \"{name}\": it gives and receives MCP servers again from its next launch.");
+                println!("Account \"{account}\" left the closed group \"{name}\": it is no longer kept apart from its next launch.");
                 println!("{APPLY}");
             } else {
                 println!("Account \"{account}\" left group \"{name}\".");
@@ -382,10 +380,10 @@ fn cmd_group(paths: &Paths, args: &[String]) -> Result<Exit> {
             if before == after {
                 println!("Group \"{name}\" is already {}.", words[0].replace("close", "closed"));
             } else if closed {
-                println!("Group \"{name}\" closed: its members no longer give or receive MCP servers.");
+                println!("Group \"{name}\" closed: its members are kept apart from the other accounts.");
                 println!("{APPLY}");
             } else {
-                println!("Group \"{name}\" opened: its members give and receive MCP servers again from their next launch.");
+                println!("Group \"{name}\" opened: its members are no longer kept apart from their next launch.");
                 println!("{APPLY}");
             }
         },
@@ -432,7 +430,7 @@ fn cmd_run(paths: &Paths, name: &str, claude_args: &[OsString]) -> Result<Exit> 
     {
         return Err(Error(format!("{name} has no {} key yet: kindric-accounts token {name}", provider.provider.name())));
     }
-    let shared_mcp = mcp::prepare(paths, name)?;
+    let shared_mcp = mcp::prepare(paths, name, mcp::messages_program(name).as_deref())?;
     print_warnings(&shared_mcp.warnings);
     let conversation_dir = conversation_dir(claude_args);
     let prepared = launch::prepare(paths, name, shared_mcp.file.as_deref(), claude_args, conversation_dir.as_deref(), None)?;
