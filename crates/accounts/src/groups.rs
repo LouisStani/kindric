@@ -1,12 +1,12 @@
 //! Groups of accounts (since 3.0.0), kept in `groups.json`. An open group adds up with the other
 //! groups of its members. A closed group keeps its members out of every other group: they are
 //! what the isolated accounts of 2.x were. `all` always exists and every new account joins it.
+//! Groups decide which accounts take part in messages together; they give the sessions nothing
+//! (since 4.0.0): no skills, MCP servers or mods.
 //!
 //! Without `groups.json`, the groups are worked out from the account list and the old `isolated`
 //! list, and nothing is written: only a command that changes a group writes the file.
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -21,11 +21,8 @@ use crate::registry;
 /// The group every new account joins.
 pub const ALL: &str = "all";
 
-/// Names of the plugins kindric already passes to Claude Code (the memory, kindric's own, the
-/// projects'): a group folder is a plugin of the group's name, so these would clash.
-const RESERVED: [&str; 3] = ["memory", "kindric", crate::projects::PLUGIN_NAME];
-
-/// The plugin manifest that makes a group folder a plugin, in `.claude-plugin/`.
+/// The plugin manifest that made a group folder a plugin, in `.claude-plugin/`, before 4.0.0. The
+/// marketplace still adds plugins to a group folder.
 const MANIFEST: &str = "plugin.json";
 
 /// Inside a group folder, one plugin per folder: the mods of the group.
@@ -120,9 +117,6 @@ impl Groups {
 
     pub fn create(&self, name: &str, closed: bool) -> Result<Self> {
         registry::validate_new_name(name)?;
-        if RESERVED.contains(&name) {
-            return fail(format!("'{name}' is the name of a plugin of kindric: choose another name for the group"));
-        }
         if self.find(name).is_some() {
             return fail(format!("group already exists: {name}"));
         }
@@ -260,20 +254,12 @@ pub fn ensure_dir(paths: &Paths, name: &str) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Creates the group and its folder. Returns the folder.
-pub fn create_group(paths: &Paths, name: &str, closed: bool) -> Result<PathBuf> {
-    update(paths, |groups| groups.create(name, closed))?;
-    folder_of_new_group(paths, name)
+/// Creates the group. It has no folder (since 4.0.0).
+pub fn create_group(paths: &Paths, name: &str, closed: bool) -> Result<()> {
+    update(paths, |groups| groups.create(name, closed)).map(|_| ())
 }
 
-fn folder_of_new_group(paths: &Paths, name: &str) -> Result<PathBuf> {
-    match ensure_dir(paths, name) {
-        Ok(dir) => Ok(dir),
-        Err(error) => fail(format!("group {name} created, but not its folder {}: {error}", group_dir(paths, name).display())),
-    }
-}
-
-/// Deletes the group, and its folder when it holds nothing but what kindric-accounts wrote.
+/// Deletes the group, and its folder of 3.x when it holds nothing but what kindric-accounts wrote.
 /// Returns the folder when it was kept.
 pub fn delete_group(paths: &Paths, name: &str) -> Result<Option<PathBuf>> {
     update(paths, |groups| groups.delete(name))?;
@@ -281,7 +267,7 @@ pub fn delete_group(paths: &Paths, name: &str) -> Result<Option<PathBuf>> {
 }
 
 /// Takes back the folder of a deleted group when it holds nothing but its manifest. Returns the
-/// folder when something of the user's keeps it: the group is no longer a plugin, its files stay.
+/// folder when something of the user's keeps it: its files stay.
 fn remove_dir_if_ours(paths: &Paths, name: &str) -> Option<PathBuf> {
     let dir = group_dir(paths, name);
     let manifest = manifest_of(&dir);
@@ -291,6 +277,27 @@ fn remove_dir_if_ours(paths: &Paths, name: &str) -> Option<PathBuf> {
         Ok(()) => None,
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(_) => Some(dir),
+    }
+}
+
+/// Takes back the folders of 3.x that hold nothing but the manifest kindric-accounts wrote, now that
+/// groups give nothing. A folder with anything else in it is left as it is.
+pub fn take_back_empty_folders(paths: &Paths) {
+    let Ok(entries) = fs::read_dir(paths.groups_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let only_manifest = |dir: &std::path::Path| {
+            let names = |dir: &std::path::Path| fs::read_dir(dir).map(|entries| entries.flatten().map(|entry| entry.file_name()).collect::<Vec<_>>());
+            matches!(names(dir).as_deref(), Ok([name]) if name == ".claude-plugin")
+                && matches!(names(&dir.join(".claude-plugin")).as_deref(), Ok([name]) if name == MANIFEST)
+        };
+        if only_manifest(&dir) {
+            let _ = fs::remove_file(manifest_of(&dir));
+            let _ = fs::remove_dir(dir.join(".claude-plugin"));
+            let _ = fs::remove_dir(&dir);
+        }
     }
 }
 
@@ -361,8 +368,7 @@ pub struct Changed {
     pub notes: Vec<String>,
 }
 
-/// Applies `change` and writes the groups once, then makes the folder of a new group and takes
-/// back that of a deleted one.
+/// Applies `change` and writes the groups once, then takes back the folder of 3.x of a deleted group.
 pub fn change(paths: &Paths, change: &Change) -> Result<Changed> {
     for account in change.accounts() {
         require_member(paths, account)?;
@@ -386,145 +392,12 @@ pub fn restore(paths: &Paths, expected: &Groups, previous: &Groups) -> Result<Ch
 
 fn tidy_folders(paths: &Paths, before: Groups, after: Groups) -> Result<Changed> {
     let mut notes = Vec::new();
-    for group in after.groups.iter().filter(|group| before.find(&group.name).is_none()) {
-        folder_of_new_group(paths, &group.name)?;
-    }
     for group in before.groups.iter().filter(|group| after.find(&group.name).is_none()) {
         if let Some(dir) = remove_dir_if_ours(paths, &group.name) {
             notes.push(format!("the files of {} stay in {}: delete them yourself if you no longer need them", group.name, dir.display()));
         }
     }
     Ok(Changed { before, after, notes })
-}
-
-/// `--plugin-dir` for the folder of each group of `account`, and for the mods of the group when
-/// it has some, so that its sessions get the skills, MCP servers and mods of their groups.
-/// A problem costs the plugins and is a warning: the session still starts.
-pub fn plugin_args(paths: &Paths, account: &str) -> (Vec<OsString>, Vec<String>) {
-    let groups = match load(paths) {
-        Ok(groups) => groups,
-        Err(error) => return (Vec::new(), vec![format!("plugins of the groups not loaded: {error}")]),
-    };
-    let mut args = Vec::new();
-    let mut warnings = Vec::new();
-    for group in groups.groups_of(account) {
-        let dir = match ensure_dir(paths, &group.name) {
-            Ok(dir) => dir,
-            Err(error) => {
-                warnings.push(format!("plugin of the group {} not loaded: {}: {error}", group.name, group_dir(paths, &group.name).display()));
-                continue;
-            },
-        };
-        args.push(OsString::from("--plugin-dir"));
-        args.push(dir.clone().into_os_string());
-        let mods = dir.join(MODS);
-        let has_mods = fs::read_dir(&mods).is_ok_and(|mut entries| entries.any(|entry| entry.is_ok_and(|entry| entry.path().is_dir())));
-        if has_mods {
-            args.push(OsString::from("--plugin-dir"));
-            args.push(mods.into_os_string());
-        }
-    }
-    (args, warnings)
-}
-
-/// How a server of a group is reached, as its `.mcp.json` says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Transport {
-    Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String> },
-    Http { url: String, headers: BTreeMap<String, String> },
-}
-
-/// An MCP server of a group, for an agent that does not read the group's folder as a plugin
-/// (Codex, OpenCode). `name` is `<group>-<server>`, so that two groups never clash.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GroupServer {
-    pub name: String,
-    pub transport: Transport,
-}
-
-/// Where Claude Code puts the folder of the plugin, in a `.mcp.json` of a plugin.
-const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
-
-fn strings(value: Option<&serde_json::Value>, root: &str) -> Vec<String> {
-    let items = value.and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    items.iter().filter_map(serde_json::Value::as_str).map(|text| text.replace(PLUGIN_ROOT, root)).collect()
-}
-
-fn string_map(value: Option<&serde_json::Value>, root: &str) -> BTreeMap<String, String> {
-    let Some(entries) = value.and_then(serde_json::Value::as_object) else {
-        return BTreeMap::new();
-    };
-    entries.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.replace(PLUGIN_ROOT, root)))).collect()
-}
-
-/// One server of a `.mcp.json`, or why it is left out.
-pub(crate) fn server(group: &str, name: &str, config: &serde_json::Value, root: &str) -> std::result::Result<GroupServer, String> {
-    let kind = config.get("type").and_then(serde_json::Value::as_str).unwrap_or("stdio");
-    let text = |key: &str| config.get(key).and_then(serde_json::Value::as_str).map(|text| text.replace(PLUGIN_ROOT, root));
-    let transport = match (kind, text("command"), text("url")) {
-        ("stdio", Some(command), _) => Transport::Stdio { command, args: strings(config.get("args"), root), env: string_map(config.get("env"), root) },
-        ("http", _, Some(url)) => Transport::Http { url, headers: string_map(config.get("headers"), root) },
-        ("sse", _, _) => return Err(format!("server {name} of the group {group} uses SSE, which Codex and OpenCode do not take from a group: left out")),
-        _ => return Err(format!("server {name} of the group {group} has no command or url: left out")),
-    };
-    Ok(GroupServer { name: format!("{group}-{name}"), transport })
-}
-
-/// The servers of `text`, the `.mcp.json` of `group` in `root`: `{"mcpServers": {...}}`, or the
-/// servers themselves at the top, as Claude Code takes both.
-fn parse_servers(group: &str, text: &str, root: &str) -> (Vec<GroupServer>, Vec<String>) {
-    let parsed: serde_json::Value = match serde_json::from_str(text) {
-        Ok(parsed) => parsed,
-        Err(error) => return (Vec::new(), vec![format!("MCP servers of the group {group} left out: .mcp.json: {error}")]),
-    };
-    let servers = parsed.get("mcpServers").unwrap_or(&parsed);
-    let Some(servers) = servers.as_object() else {
-        return (Vec::new(), vec![format!("MCP servers of the group {group} left out: .mcp.json holds no servers")]);
-    };
-    let mut found = Vec::new();
-    let mut warnings = Vec::new();
-    for (name, config) in servers {
-        match server(group, name, config, root) {
-            Ok(server) => found.push(server),
-            Err(warning) => warnings.push(warning),
-        }
-    }
-    (found, warnings)
-}
-
-/// The MCP servers of the groups of `account`, from the `.mcp.json` of each group folder, for
-/// Codex and OpenCode. A group without one has none; a problem is a warning.
-pub fn mcp_servers(paths: &Paths, account: &str) -> (Vec<GroupServer>, Vec<String>) {
-    let groups = match load(paths) {
-        Ok(groups) => groups,
-        Err(error) => return (Vec::new(), vec![format!("MCP servers of the groups not loaded: {error}")]),
-    };
-    let mut servers = Vec::new();
-    let mut warnings = Vec::new();
-    for group in groups.groups_of(account) {
-        let dir = group_dir(paths, &group.name);
-        let text = match fs::read_to_string(dir.join(".mcp.json")) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                warnings.push(format!("MCP servers of the group {} left out: {error}", group.name));
-                continue;
-            },
-        };
-        let (found, problems) = parse_servers(&group.name, &text, &dir.to_string_lossy());
-        servers.extend(found);
-        warnings.extend(problems);
-    }
-    (servers, warnings)
-}
-
-/// The skill folders of the groups of `account`, `<group>/skills/<skill>`, for Codex and OpenCode,
-/// in the order of the groups.
-pub fn skill_dirs(paths: &Paths, account: &str) -> Vec<PathBuf> {
-    let Ok(groups) = load(paths) else {
-        return Vec::new();
-    };
-    groups.groups_of(account).iter().flat_map(|group| crate::shared::skills_in(&group_dir(paths, &group.name).join("skills"))).collect()
 }
 
 /// Refuses a member that is neither an account of the list nor `default`.
@@ -667,48 +540,10 @@ mod tests {
     }
 
     #[test]
-    fn the_names_of_kindrics_plugins_are_refused() {
-        let groups = Groups::from_legacy(&[], &[]);
-        for name in RESERVED {
-            assert!(groups.create(name, false).unwrap_err().0.contains("plugin of kindric"), "{name}");
-        }
-    }
-
-    #[test]
     fn accounts_share_through_any_group_in_common() {
         let groups = Groups { groups: vec![group(ALL, false, &["a", "b"]), group("duo", false, &["a", "c"]), group("work", true, &["d", "e"])] };
         assert!(groups.share_group("a", "b") && groups.share_group("c", "a") && groups.share_group("d", "e"));
         assert!(!groups.share_group("b", "c") && !groups.share_group("a", "d"));
-    }
-
-    fn plugin_dirs(args: &[OsString]) -> Vec<PathBuf> {
-        args.chunks(2)
-            .map(|pair| {
-                assert_eq!(pair[0], "--plugin-dir");
-                PathBuf::from(&pair[1])
-            })
-            .collect()
-    }
-
-    #[test]
-    fn each_group_of_the_account_is_a_plugin_and_its_mods_come_when_it_has_some() {
-        let (root, paths) = setup("groups-plugins", &["louis", "pro"], &["pro"]);
-        create_group(&paths, "bench", false).unwrap();
-        update(&paths, |groups| groups.add("bench", "louis")).unwrap();
-        let (args, warnings) = plugin_args(&paths, "louis");
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(plugin_dirs(&args), [group_dir(&paths, ALL), group_dir(&paths, "bench")]);
-        let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(manifest_of(&group_dir(&paths, ALL))).unwrap()).unwrap();
-        assert_eq!(manifest, serde_json::json!({ "name": "all", "version": "0.0.0" }));
-
-        fs::create_dir_all(group_dir(&paths, "bench").join("plugins/moda")).unwrap();
-        let (args, _) = plugin_args(&paths, "louis");
-        assert_eq!(plugin_dirs(&args)[2], group_dir(&paths, "bench").join("plugins"));
-
-        let (args, _) = plugin_args(&paths, "pro");
-        assert_eq!(plugin_dirs(&args), [group_dir(&paths, "pro")], "a closed group shares with its members");
-        assert!(plugin_args(&paths, "nobody").0.is_empty());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -725,16 +560,31 @@ mod tests {
     #[test]
     fn deleting_a_group_keeps_its_folder_when_the_user_put_something_in_it() {
         let (root, paths) = setup("groups-delete", &[], &[]);
-        assert_eq!(create_group(&paths, "empty", false).unwrap(), group_dir(&paths, "empty"));
+        create_group(&paths, "empty", false).unwrap();
+        assert!(!group_dir(&paths, "empty").exists(), "a group has no folder");
+        ensure_dir(&paths, "empty").unwrap();
         assert_eq!(delete_group(&paths, "empty").unwrap(), None);
         assert!(!group_dir(&paths, "empty").exists());
-        let dir = create_group(&paths, "full", false).unwrap();
+        create_group(&paths, "full", false).unwrap();
+        let dir = ensure_dir(&paths, "full").unwrap();
         fs::create_dir_all(dir.join("skills/x")).unwrap();
         fs::write(dir.join("skills/x/SKILL.md"), "mine").unwrap();
         assert_eq!(delete_group(&paths, "full").unwrap(), Some(dir.clone()));
         assert_eq!(fs::read_to_string(dir.join("skills/x/SKILL.md")).unwrap(), "mine");
         assert!(!manifest_of(&dir).exists(), "no longer a plugin");
         assert!(load(&paths).unwrap().find("full").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_folders_of_3x_holding_nothing_but_the_manifest_are_taken_back() {
+        let (root, paths) = setup("groups-take-back", &[], &[]);
+        let empty = ensure_dir(&paths, ALL).unwrap();
+        let used = ensure_dir(&paths, "pro").unwrap();
+        fs::create_dir_all(used.join("plugins/theme")).unwrap();
+        take_back_empty_folders(&paths);
+        assert!(!empty.exists());
+        assert!(manifest_of(&used).exists() && used.join("plugins/theme").exists(), "a folder with something else stays whole");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -765,10 +615,10 @@ mod tests {
     }
 
     #[test]
-    fn a_change_writes_once_makes_the_folder_and_undo_restores_unless_the_groups_changed_since() {
+    fn a_change_writes_once_and_undo_restores_unless_the_groups_changed_since() {
         let (root, paths) = setup("groups-change", &["a", "b"], &[]);
         let made = change(&paths, &change_of(r#"{"action": "create", "name": "duo", "closed": true, "members": ["a"]}"#)).unwrap();
-        assert!(manifest_of(&group_dir(&paths, "duo")).exists());
+        assert!(!group_dir(&paths, "duo").exists(), "a group has no folder");
         assert_eq!(load(&paths).unwrap(), made.after);
         let unknown = change(&paths, &change_of(r#"{"action": "also-add", "account": "ghost", "to": "all"}"#));
         assert!(unknown.is_err(), "an account that does not exist is refused");
@@ -776,7 +626,6 @@ mod tests {
         let undone = restore(&paths, &made.after, &made.before).unwrap();
         assert_eq!(load(&paths).unwrap(), made.before);
         assert_eq!(undone.after, made.before);
-        assert!(!group_dir(&paths, "duo").exists(), "the folder of the undone group goes with it");
 
         let moved = change(&paths, &change_of(r#"{"action": "move", "account": "a", "from": "all", "to": "all"}"#)).unwrap();
         update(&paths, |groups| groups.remove(ALL, "b")).unwrap();
@@ -787,67 +636,16 @@ mod tests {
     }
 
     #[test]
-    fn undoing_a_deletion_brings_the_folder_back_and_a_kept_folder_is_told() {
+    fn deleting_a_group_whose_folder_of_3x_holds_files_tells_where_they_stay() {
         let (root, paths) = setup("groups-undo-delete", &[], &[]);
-        let dir = create_group(&paths, "full", false).unwrap();
+        create_group(&paths, "full", false).unwrap();
+        let dir = ensure_dir(&paths, "full").unwrap();
         fs::create_dir_all(dir.join("skills/x")).unwrap();
         let deleted = change(&paths, &change_of(r#"{"action": "delete", "name": "full"}"#)).unwrap();
         assert_eq!(deleted.notes.len(), 1);
         assert!(deleted.notes[0].contains("stay in"), "{:?}", deleted.notes);
         restore(&paths, &deleted.after, &deleted.before).unwrap();
-        assert!(manifest_of(&dir).exists(), "a plugin again");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect()
-    }
-
-    #[test]
-    fn the_servers_of_a_group_are_read_with_their_transport_and_its_folder() {
-        let text = r#"{"mcpServers": {
-            "echo": {"command": "${CLAUDE_PLUGIN_ROOT}/srv", "args": ["--dir", "${CLAUDE_PLUGIN_ROOT}"], "env": {"TOKEN": "t"}},
-            "web": {"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer y"}},
-            "old": {"type": "sse", "url": "https://x/sse"},
-            "empty": {}
-        }}"#;
-        let (servers, warnings) = parse_servers("bench", text, "/g/bench");
-        assert_eq!(servers, vec![
-            GroupServer {
-                name: "bench-echo".into(),
-                transport: Transport::Stdio { command: "/g/bench/srv".into(), args: vec!["--dir".into(), "/g/bench".into()], env: map(&[("TOKEN", "t")]) },
-            },
-            GroupServer { name: "bench-web".into(), transport: Transport::Http { url: "https://x/mcp".into(), headers: map(&[("Authorization", "Bearer y")]) } },
-        ]);
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert!(warnings.iter().any(|warning| warning.contains("old") && warning.contains("SSE")));
-        assert!(warnings.iter().any(|warning| warning.contains("empty") && warning.contains("no command")));
-    }
-
-    #[test]
-    fn servers_may_sit_at_the_top_and_a_broken_file_is_a_warning() {
-        let (servers, warnings) = parse_servers("g", r#"{"x": {"command": "run"}}"#, "/g");
-        assert_eq!(servers[0].name, "g-x");
-        assert!(warnings.is_empty());
-        let (servers, warnings) = parse_servers("g", "{", "/g");
-        assert!(servers.is_empty() && warnings[0].starts_with("MCP servers of the group g left out"));
-    }
-
-    #[test]
-    fn an_account_gets_the_servers_and_skills_of_its_groups_only() {
-        let (root, paths) = setup("groups-servers", &["louis", "pro"], &["pro"]);
-        let all = ensure_dir(&paths, ALL).unwrap();
-        fs::write(all.join(".mcp.json"), r#"{"mcpServers":{"a":{"command":"a"}}}"#).unwrap();
-        fs::create_dir_all(all.join("skills/zeta")).unwrap();
-        fs::create_dir_all(all.join("skills/alpha")).unwrap();
-        fs::write(all.join("skills/not-a-skill.md"), "").unwrap();
-        let work = ensure_dir(&paths, "pro").unwrap();
-        fs::write(work.join(".mcp.json"), r#"{"mcpServers":{"jira":{"command":"j"}}}"#).unwrap();
-        let names = |account: &str| mcp_servers(&paths, account).0.into_iter().map(|server| server.name).collect::<Vec<_>>();
-        assert_eq!(names("louis"), ["all-a"]);
-        assert_eq!(names("pro"), ["pro-jira"]);
-        assert_eq!(skill_dirs(&paths, "louis"), [all.join("skills/alpha"), all.join("skills/zeta")]);
-        assert!(skill_dirs(&paths, "pro").is_empty());
+        assert!(!manifest_of(&dir).exists(), "undoing makes no folder");
         fs::remove_dir_all(root).unwrap();
     }
 

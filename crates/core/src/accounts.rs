@@ -18,8 +18,9 @@ use crate::progress;
 use crate::task_list;
 
 pub(crate) const LAUNCHER: &str = "kindric-accounts";
-/// 2.4.0: OpenCode accounts, whose login kindric starts with `run <name> auth login`.
-pub const MIN_LAUNCHER_VERSION: (u32, u32, u32) = (2, 4, 0);
+/// 4.0.0: kindric-accounts gives each account kindric's messages server itself, accounts share no
+/// MCP servers and groups give nothing.
+pub const MIN_LAUNCHER_VERSION: (u32, u32, u32) = (4, 0, 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionState {
@@ -1227,6 +1228,6 @@ mod tests {
         assert_eq!(parse_version("kindric-accounts 1.0"), None);
         assert_eq!(parse_version("other 1.1.0"), None);
         assert!(parse_version("kindric-accounts 2.1.9").unwrap() < MIN_LAUNCHER_VERSION);
-        assert!(parse_version("kindric-accounts 2.10.0").unwrap() > MIN_LAUNCHER_VERSION);
+        assert!(parse_version("kindric-accounts 4.10.0").unwrap() > MIN_LAUNCHER_VERSION);
     }
 }

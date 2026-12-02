@@ -21,7 +21,6 @@ use serde_json::Value;
 use crate::agent::{self, Agent};
 use crate::error::{Error, Result, fail};
 use crate::files;
-use crate::groups::{self, GroupServer, Transport};
 use crate::launch;
 use crate::paths::Paths;
 use crate::registry;
@@ -213,47 +212,18 @@ fn mcp_server(dir: &Path, kindric: &Path, name: &str) -> Value {
     serde_json::json!({ "type": "local", "command": [shell_file(dir), "-c", run], "enabled": true })
 }
 
-/// A server of a group as OpenCode takes it. A local one starts through `kindric-shell`, like
-/// kindric's, so that it sees the user's XDG directories and not the account's.
-fn group_server_config(dir: &Path, server: &GroupServer) -> Value {
-    match &server.transport {
-        Transport::Stdio { command, args, env } => {
-            let words: Vec<String> = std::iter::once(command).chain(args).map(|word| shell_word(word)).collect();
-            let mut config = serde_json::json!({ "type": "local", "command": [shell_file(dir), "-c", format!("exec {}", words.join(" "))], "enabled": true });
-            if !env.is_empty() {
-                config["environment"] = serde_json::json!(env);
-            }
-            config
-        },
-        Transport::Http { url, headers } => {
-            let mut config = serde_json::json!({ "type": "remote", "url": url, "enabled": true });
-            if !headers.is_empty() {
-                config["headers"] = serde_json::json!(headers);
-            }
-            config
-        },
-    }
-}
-
-/// The configuration kindric-accounts writes: `kindric-shell`, kindric's MCP server when given, and
-/// the servers of the account's groups.
-fn kindric_config(dir: &Path, server: Option<&Value>, groups: &[GroupServer]) -> Value {
+/// The configuration kindric-accounts writes: `kindric-shell`, and kindric's MCP server when given.
+fn kindric_config(dir: &Path, server: Option<&Value>) -> Value {
     let mut config = serde_json::json!({ "$schema": "https://opencode.ai/config.json", "shell": shell_file(dir) });
-    let mut servers = serde_json::Map::new();
     if let Some(server) = server {
-        servers.insert(MESSAGES_SERVER.to_string(), server.clone());
-    }
-    for group in groups {
-        servers.insert(group.name.clone(), group_server_config(dir, group));
-    }
-    if !servers.is_empty() {
-        config["mcp"] = Value::Object(servers);
+        config["mcp"] = serde_json::json!({ MESSAGES_SERVER: server });
     }
     config
 }
 
-/// The servers of groups kindric-accounts last wrote in `opencode.json`, one per line: they are its
-/// own, so that the file is still kindric-accounts' once a group no longer has one.
+/// The servers of groups kindric-accounts wrote in `opencode.json` from 3.0.0 to 4.0.0, one per
+/// line: they are its own, so that the file is still kindric-accounts' and is written again
+/// without them.
 fn group_servers_mark(dir: &Path) -> PathBuf {
     dir.join(".kindric-group-servers")
 }
@@ -276,17 +246,15 @@ fn is_kindrics(config: &Value, dir: &Path, servers: &[String]) -> bool {
     entries.keys().all(|key| ours(key))
 }
 
-/// Writes the account's `opencode.json`: `kindric-shell`, kindric's MCP `server` when given, and the
-/// servers of its groups. It is written again only while it is kindric-accounts' own; one the user
-/// changed is left alone, and a warning says what it lacks.
-fn write_config(dir: &Path, server: Option<&Value>, groups: &[GroupServer]) -> Result<Option<String>> {
+/// Writes the account's `opencode.json`: `kindric-shell`, and kindric's MCP `server` when given. It
+/// is written again only while it is kindric-accounts' own; one the user changed is left alone, and
+/// a warning says what it lacks.
+fn write_config(dir: &Path, server: Option<&Value>) -> Result<Option<String>> {
     let folder = config_dir(dir);
     let (json, jsonc) = (folder.join("opencode.json"), folder.join("opencode.jsonc"));
     let shell = shell_file(dir);
-    let wanted = kindric_config(dir, server, groups);
-    let names: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
-    let mut written = files::read_lines(&group_servers_mark(dir)).unwrap_or_default();
-    written.extend(names.iter().cloned());
+    let wanted = kindric_config(dir, server);
+    let written = files::read_lines(&group_servers_mark(dir)).unwrap_or_default();
     let file = if jsonc.exists() && !json.exists() { jsonc } else { json };
     let existing = fs::read_to_string(&file).ok().map(|text| serde_json::from_str::<Value>(&text).ok());
     match existing {
@@ -303,19 +271,18 @@ fn write_config(dir: &Path, server: Option<&Value>, groups: &[GroupServer]) -> R
             {
                 lacks.push(format!("has no messages server: its sessions get no messages until you add \"mcp\": {{\"{MESSAGES_SERVER}\": {server}}}"));
             }
-            let missing: Vec<&str> = names.iter().filter(|name| config.pointer(&format!("/mcp/{name}")).is_none()).map(String::as_str).collect();
-            if !missing.is_empty() {
-                lacks.push(format!("lacks the MCP servers of its groups {}: add them under \"mcp\"", missing.join(", ")));
-            }
             return Ok((!lacks.is_empty()).then(|| format!("{} {}", file.display(), lacks.join("; it "))));
         },
         None => {},
     }
     let text = serde_json::to_string_pretty(&wanted).map_err(|error| Error(error.to_string()))?;
     files::write_atomic(&file, &format!("{text}\n")).map_err(|error| Error(format!("cannot write {}: {error}", file.display())))?;
-    let mark: String = names.iter().map(|name| format!("{name}\n")).collect();
-    files::write_atomic(&group_servers_mark(dir), &mark).map_err(|error| Error(format!("cannot write {}: {error}", group_servers_mark(dir).display())))?;
-    Ok(None)
+    match fs::remove_file(group_servers_mark(dir)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error(format!("cannot remove {}: {error}", group_servers_mark(dir).display())))
+        },
+        _ => Ok(None),
+    }
 }
 
 /// kindric's MCP server for the account `name` in `dir`: none for an isolated account, whose
@@ -337,10 +304,9 @@ pub fn prepare(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
     files::create_private_dir(&config_dir(dir))?;
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let server = messages_server(paths, dir, &name)?;
-    let (groups, mut warnings) = groups::mcp_servers(paths, &name);
-    warnings.extend([write_shell(dir)?, write_config(dir, server.as_ref(), &groups)?].into_iter().flatten());
-    // OpenCode reads skills from `skills/` in its configuration folder, which is the account's.
-    warnings.extend(shared::link_skills(&config_dir(dir).join("skills"), &groups::skill_dirs(paths, &name))?);
+    let mut warnings: Vec<String> = [write_shell(dir)?, write_config(dir, server.as_ref())?].into_iter().flatten().collect();
+    // The links to the skills of groups, written from 3.0.0 to 4.0.0, go.
+    warnings.extend(shared::link_skills(&config_dir(dir).join("skills"), &[])?);
     if let Some(root) = paths.opencode_root() {
         warnings.extend(shared::link_entries(&root, &config_dir(dir), &SHARED_ENTRIES)?);
     }
@@ -549,51 +515,41 @@ mod tests {
         let file = config_dir(&dir).join("opencode.json");
         let read = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
         files::create_private_dir(&config_dir(&dir)).unwrap();
-        assert_eq!(write_config(&dir, None, &[]).unwrap(), None);
+        assert_eq!(write_config(&dir, None).unwrap(), None);
         assert_eq!(read()["shell"], shell_file(&dir).display().to_string());
         assert!(read().get("mcp").is_none());
 
         // Written by kindric-accounts before the messages server: it gets it.
         let server = mcp_server(&dir, Path::new("/usr/bin/kindric"), "oc");
-        assert_eq!(write_config(&dir, Some(&server), &[]).unwrap(), None);
+        assert_eq!(write_config(&dir, Some(&server)).unwrap(), None);
         assert_eq!(read()["mcp"]["kindric"], server);
-        assert_eq!(write_config(&dir, Some(&server), &[]).unwrap(), None, "already there");
+        assert_eq!(write_config(&dir, Some(&server)).unwrap(), None, "already there");
 
         // The user's own: left alone, with what it lacks.
         fs::write(&file, r#"{"model": "ollama/qwen"}"#).unwrap();
-        let warning = write_config(&dir, Some(&server), &[]).unwrap().unwrap();
+        let warning = write_config(&dir, Some(&server)).unwrap().unwrap();
         assert!(warning.contains("does not name") && warning.contains("has no messages server"), "{warning}");
         assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"model": "ollama/qwen"}"#);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn the_servers_of_groups_are_written_and_taken_out_with_the_group() {
+    fn the_servers_of_groups_written_before_are_taken_out() {
         let dir = test_dir::fresh("opencode-groups");
         let file = config_dir(&dir).join("opencode.json");
         let read = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
         files::create_private_dir(&config_dir(&dir)).unwrap();
-        let echo = GroupServer {
-            name: "all-echo".into(),
-            transport: Transport::Stdio { command: "/opt/srv".into(), args: vec!["it's".into()], env: [("K".to_string(), "v".to_string())].into() },
-        };
-        let web = GroupServer { name: "all-web".into(), transport: Transport::Http { url: "https://x/mcp".into(), headers: Default::default() } };
-        assert_eq!(write_config(&dir, None, &[echo.clone(), web]).unwrap(), None);
-        assert_eq!(
-            read()["mcp"]["all-echo"],
-            serde_json::json!({"type": "local", "command": [shell_file(&dir), "-c", r"exec '/opt/srv' 'it'\''s'"], "enabled": true, "environment": {"K": "v"}})
-        );
-        assert_eq!(read()["mcp"]["all-web"], serde_json::json!({"type": "remote", "url": "https://x/mcp", "enabled": true}));
-
-        // A server gone from its group: the file is still kindric-accounts', written without it.
-        assert_eq!(write_config(&dir, None, std::slice::from_ref(&echo)).unwrap(), None);
-        assert!(read()["mcp"].get("all-web").is_none());
-        assert!(read()["mcp"].get("all-echo").is_some());
-
-        // The user's own: left alone, with the servers it lacks.
-        fs::write(&file, r#"{"model": "m"}"#).unwrap();
-        let warning = write_config(&dir, None, &[echo]).unwrap().unwrap();
-        assert!(warning.contains("lacks the MCP servers of its groups all-echo"), "{warning}");
+        let server = mcp_server(&dir, Path::new("/usr/bin/kindric"), "oc");
+        let old = serde_json::json!({
+            "$schema": "https://opencode.ai/config.json",
+            "shell": shell_file(&dir),
+            "mcp": { "kindric": server, "all-echo": { "type": "local", "command": ["x"], "enabled": true } },
+        });
+        fs::write(&file, old.to_string()).unwrap();
+        fs::write(group_servers_mark(&dir), "all-echo\n").unwrap();
+        assert_eq!(write_config(&dir, Some(&server)).unwrap(), None);
+        assert_eq!(read()["mcp"], serde_json::json!({ "kindric": server }), "still kindric-accounts' own, written without it");
+        assert!(!group_servers_mark(&dir).exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
