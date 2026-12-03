@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -123,4 +123,16 @@ test("the list of projects puts those holding it first, then those with a folder
   assert.equal(choiceNote(choices[4]), "no folder: gives nothing");
   assert.deepEqual(matchingChoices(choices, "ROB").map((choice) => choice.zone), ["Roblox"]);
   assert.equal(matchingChoices(choices, "").length, 5);
+});
+
+test("what the pattern reader found reads blocking first", () => {
+  const patterns = [
+    { file: "lib/a.js", rule: "raw-ip-call", severity: "medium", snippet: "" },
+    { file: "hooks (commands run by Claude Code)", rule: "download-and-run", severity: "high", snippet: "" },
+  ];
+  assert.deepEqual(patternLines(patterns), [
+    { blocking: true, text: "download-and-run · hooks (commands run by Claude Code)" },
+    { blocking: false, text: "raw-ip-call · lib/a.js" },
+  ]);
+  assert.deepEqual(patternLines(undefined), []);
 });

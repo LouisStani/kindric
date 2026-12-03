@@ -159,6 +159,14 @@ export function insideLines(inside) {
   return lines;
 }
 
+// What kindric's pattern reader found, the blocking ones first: « high · rule · file ».
+export function patternLines(patterns) {
+  const order = { high: 0, medium: 1 };
+  return [...(patterns ?? [])]
+    .sort((a, b) => order[a.severity] - order[b.severity] || a.rule.localeCompare(b.rule))
+    .map((finding) => ({ blocking: finding.severity === "high", text: `${finding.rule} · ${finding.file}` }));
+}
+
 // The projects that hold the plugin `slug`, from the plugins kindric added.
 export function projectsHolding(installed, slug) {
   return installed.filter((entry) => entry.slug === slug).map((entry) => entry.zone);

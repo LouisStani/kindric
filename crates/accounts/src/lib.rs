@@ -28,6 +28,7 @@ pub mod project_skills;
 pub mod projects;
 pub mod provider;
 pub mod registry;
+pub mod scan;
 pub mod shared;
 pub mod status;
 pub mod theme;

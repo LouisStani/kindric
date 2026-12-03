@@ -2091,6 +2091,7 @@ dependencies = [
  "dialoguer",
  "dirs",
  "junction",
+ "regex",
  "serde",
  "serde_json",
  "sysinfo",

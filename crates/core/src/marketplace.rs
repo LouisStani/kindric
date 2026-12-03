@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use kindric_accounts::marketplace::{Contents, Installed};
+pub use kindric_accounts::scan::Finding as PatternFinding;
 use kindric_accounts::marketplace::{self, Inside, Marker, Plugin, Safety, Verdict};
 use kindric_accounts::{Paths, launch};
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,8 @@ pub struct AddResult {
     /// Whether this verdict was read again from an earlier review of the same commit.
     pub cached: bool,
     pub cost_usd: Option<f64>,
+    /// What kindric's pattern reader found; a high one blocks the plugin before any review.
+    pub patterns: Vec<PatternFinding>,
 }
 
 /// A review kept beside the plugin's files, for its commit.
@@ -201,12 +204,21 @@ pub fn add(paths: &Paths, account: &str, zone: &str, id: &str) -> io::Result<Add
     let cache = cache_dir(paths, &plugin)?;
     let root = fetch(&plugin, &cache)?;
     let inside = marketplace::inspect(&root)?;
+    let patterns = marketplace::read_patterns(&root).map_err(library)?;
     let kept = cache.join("review.json");
-    let (review, cached) = match read_review(&kept) {
-        Some(review) => (review, true),
+    let blocked = kindric_accounts::scan::blocks(&patterns).then(|| Review {
+        verdict: marketplace::blocked_verdict(&patterns),
+        account: account.to_string(),
+        model: "kindric".to_string(),
+        reviewed_at: now(),
+        cost_usd: None,
+    });
+    let (review, cached) = match blocked.map(|review| (review, false)).or_else(|| read_review(&kept).map(|review| (review, true))) {
+        Some(found) => found,
         None => {
             let (verdict, cost_usd, answered) = match marketplace::review_input(&root) {
                 Ok(input) => {
+                    let input = format!("{}{input}", marketplace::review_notes(&patterns));
                     let cwd = cache.join("review-folder");
                     fs::create_dir_all(&cwd)?;
                     run_review(paths, account, input, &cwd)?
@@ -226,7 +238,7 @@ pub fn add(paths: &Paths, account: &str, zone: &str, id: &str) -> io::Result<Add
         let marker = Marker { id: plugin.id.clone(), slug: plugin.slug.clone(), commit: plugin.commit.clone(), account: review.account.clone(), reviewed_at: review.reviewed_at };
         marketplace::install(paths, zone, &root, &marker).map_err(library)?;
     }
-    Ok(AddResult { verdict: review.verdict, inside, installed, account: review.account, cached, cost_usd: review.cost_usd })
+    Ok(AddResult { verdict: review.verdict, inside, installed, account: review.account, cached, cost_usd: review.cost_usd, patterns })
 }
 
 /// What the plugin `id` holds, read by kindric from its files at the listed commit: fetched with

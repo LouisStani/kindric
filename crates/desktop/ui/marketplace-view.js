@@ -14,6 +14,7 @@ import {
   findingText,
   choiceNote,
   matchingChoices,
+  patternLines,
   projectChoices,
   insideLines,
   kindCounts,
@@ -456,6 +457,13 @@ export class MarketplaceView {
       for (const finding of verdict.findings) blocks.push(element("p", "market-finding", findingText(finding)));
     }
     if (installed && verdict.summary) blocks.push(element("p", "muted", verdict.summary));
+    const patterns = patternLines(adding.result.patterns);
+    if (patterns.length) {
+      const box = element("div", "market-inside");
+      box.append(element("h3", "", "kindric's pattern reader"));
+      for (const line of patterns) box.append(element("p", line.blocking ? "market-error" : "", line.text));
+      blocks.push(box);
+    }
     const lines = insideLines(inside);
     if (lines.length) {
       const box = element("div", "market-inside");
