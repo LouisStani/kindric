@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -135,4 +135,50 @@ test("what the pattern reader found reads blocking first", () => {
     { blocking: false, text: "raw-ip-call · lib/a.js" },
   ]);
   assert.deepEqual(patternLines(undefined), []);
+});
+
+// The shape `registry_search` sends, as kindric-core's tests of `registry` fix it.
+const setting = (name, more = {}) => ({ name, description: null, required: false, secret: false, value: null, ...more });
+const server = (name, kind, more = {}) => ({ name, title: null, description: "", version: "1.0.0", website: null, repository: null, namespace: name.startsWith("io.github.") ? "github" : "domain", kind, remotes: [], packages: [], publishedAt: null, ...more });
+const remote = (url, more = {}) => ({ transport: "streamable-http", url, headers: [], variables: [], ...more });
+const pkg = (registry, identifier, more = {}) => ({ registry, identifier, version: "0.2.0", transport: "stdio", arguments: [], env: [], ...more });
+
+test("a server of the registry reads as its kind, the owner the registry checked and what kindric would run", () => {
+  const weather = server("ai.example/weather", "remote", { remotes: [remote("https://example.ai/mcp")] });
+  const notes = server("io.github.someone/notes", "npm", {
+    packages: [pkg("oci", "docker.io/someone/notes"), pkg("npm", "@someone/notes", { arguments: [{ text: "serve", complete: true }, { text: "--port 8080", complete: true }] })],
+  });
+  const tool = server("io.github.someone/tool", "pypi", { packages: [pkg("pypi", "some-tool")] });
+  const image = server("com.example/image", "other", { packages: [pkg("oci", "ghcr.io/example/image")] });
+  assert.deepEqual([weather, notes, tool, image].map(registryKind), ["remote", "npm", "pypi", "oci"]);
+  assert.equal(registryKind(server("com.example/empty", "other")), "nothing to run");
+  assert.equal(namespaceText(weather), "domain example.ai");
+  assert.equal(namespaceText(notes), "GitHub account someone");
+  assert.equal(commandText(weather), "https://example.ai/mcp");
+  assert.equal(commandText(notes), "@someone/notes@0.2.0 serve --port 8080", "the npm package, not the image listed first");
+  assert.equal(commandText(tool), "some-tool==0.2.0");
+  assert.equal(registryWay(server("com.example/empty", "other")), null);
+});
+
+test("a server kindric cannot add says why", () => {
+  const why = (entry) => addable(entry).why;
+  assert.deepEqual(addable(server("ai.example/open", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("X-Trace")] })] })), { ok: true, why: "" });
+  assert.equal(why(server("ai.example/key", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("Authorization", { required: true, secret: true })] })] })), "needs sign-in: it asks for the header Authorization");
+  assert.equal(addable(server("ai.example/fixed", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("X-Client", { required: true, value: "kindric" })] })] })).ok, true, "a header with its value is sent as it is");
+  assert.equal(why(server("ai.example/bearer", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("Authorization", { required: true, value: "Bearer {api_key}" })] })] })), "needs sign-in: it asks for the header Authorization", "a value with a part to fill is no value");
+  assert.equal(why(server("ai.example/region", "remote", { remotes: [remote("https://{region}.example.ai/mcp")] })), "its address has parts to fill");
+  assert.equal(why(server("com.example/image", "other", { packages: [pkg("oci", "ghcr.io/example/image")] })), "oci packages are not supported");
+  assert.equal(why(server("com.example/empty", "other")), "it lists no way to run it");
+  assert.equal(why(server("com.example/web", "npm", { packages: [pkg("npm", "web", { transport: "streamable-http" })] })), "the package runs its own web server");
+  assert.equal(why(server("com.example/loose", "npm", { packages: [pkg("npm", "loose", { version: null })] })), "no version given: nothing to pin");
+  assert.equal(why(server("com.example/root", "pypi", { packages: [pkg("pypi", "root", { arguments: [{ text: "--root <folder>", complete: false }] })] })), "an argument to fill: --root <folder>");
+  assert.equal(addable(server("com.example/ok", "pypi", { packages: [pkg("pypi", "ok")] })).ok, true);
+});
+
+test("what a server asks for reads one line each, secrets marked", () => {
+  const lines = settingLines([setting("NOTES_KEY", { secret: true, required: true, description: "the key" }), setting("region", { value: "eu" })]);
+  assert.deepEqual(lines, [
+    { secret: true, text: "NOTES_KEY · secret · required · the key" },
+    { secret: false, text: "region · = eu" },
+  ]);
 });

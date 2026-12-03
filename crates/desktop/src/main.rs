@@ -653,6 +653,14 @@ fn marketplace_installed(shared: State<'_, Shared>) -> Result<Vec<kindric_core::
     kindric_core::marketplace::installed(&paths).map_err(|error| error.to_string())
 }
 
+/// The servers of the official MCP Registry whose name holds `query`; `cursor` asks for the
+/// page after (view « marketplace », source « mcp registry »). Adds nothing.
+#[tauri::command(async)]
+fn registry_search(shared: State<'_, Shared>, query: String, cursor: Option<String>) -> Result<kindric_core::registry::RegistryPage, String> {
+    let _span = shared.trace.span("registry_search");
+    kindric_core::registry::search(&query, cursor.as_deref()).map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2190,6 +2198,7 @@ fn main() -> ExitCode {
             marketplace_remove,
             marketplace_installed,
             marketplace_contents,
+            registry_search,
             memory_zone,
             tabs,
             split_pane,

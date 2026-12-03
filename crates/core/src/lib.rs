@@ -30,6 +30,7 @@ pub mod overview;
 pub mod permission;
 pub mod progress;
 pub mod refresher;
+pub mod registry;
 pub mod search;
 pub mod stats;
 pub mod steps;

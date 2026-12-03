@@ -213,3 +213,73 @@ export function matchingChoices(choices, query) {
   const words = folded(query).split(/\s+/).filter(Boolean);
   return choices.filter((choice) => words.every((word) => folded(choice.zone).includes(word)));
 }
+
+// The sources of the view: the plugin directory of Claude Code, or the official MCP Registry.
+export const SOURCES = ["plugins", "mcp registry"];
+
+// The way a server of the registry would run that the detail shows: its address, or its npm or
+// pypi package, or for another kind its first package; null when it lists none.
+export function registryWay(server) {
+  if (server.kind === "remote") return { remote: server.remotes[0] };
+  const pkg = server.packages.find((entry) => entry.registry === server.kind) ?? server.packages[0];
+  return pkg ? { package: pkg } : null;
+}
+
+// The chip of a card: « remote », « npm », « pypi », or the kind of package kindric cannot run.
+export function registryKind(server) {
+  if (server.kind !== "other") return server.kind;
+  return server.packages[0]?.registry ?? "nothing to run";
+}
+
+// What the registry checked of the name: `io.github.someone/notes` → « GitHub account someone »,
+// `ai.example/weather` → « domain example.ai ».
+export function namespaceText(server) {
+  const owner = server.name.split("/")[0];
+  if (server.namespace === "github") return `GitHub account ${owner.slice("io.github.".length)}`;
+  return `domain ${owner.split(".").reverse().join(".")}`;
+}
+
+// The address kindric would reach, or the package and the arguments it would run.
+export function commandText(server) {
+  const way = registryWay(server);
+  if (!way) return "";
+  if (way.remote) return way.remote.url;
+  const pkg = way.package;
+  const pinned = pkg.version ? (pkg.registry === "pypi" ? `${pkg.identifier}==${pkg.version}` : `${pkg.identifier}@${pkg.version}`) : pkg.identifier;
+  return [pinned, ...pkg.arguments.map((argument) => argument.text)].join(" ");
+}
+
+// A `{name}` part the user has to fill, in an address or a header.
+const HOLE = /\{[^}]*\}/;
+
+// Whether kindric could add the server, and if not why, in a few words.
+export function addable(server) {
+  const way = registryWay(server);
+  if (!way) return { ok: false, why: "it lists no way to run it" };
+  if (server.kind === "other") return { ok: false, why: `${way.package.registry} packages are not supported` };
+  if (way.remote) {
+    const header = way.remote.headers.find((entry) => entry.required && (!entry.value || HOLE.test(entry.value)));
+    if (header) return { ok: false, why: `needs sign-in: it asks for the header ${header.name}` };
+    if (HOLE.test(way.remote.url)) return { ok: false, why: "its address has parts to fill" };
+    return { ok: true, why: "" };
+  }
+  const pkg = way.package;
+  if (pkg.transport !== "stdio") return { ok: false, why: "the package runs its own web server" };
+  if (!pkg.version) return { ok: false, why: "no version given: nothing to pin" };
+  const open = pkg.arguments.find((argument) => !argument.complete);
+  if (open) return { ok: false, why: `an argument to fill: ${open.text}` };
+  return { ok: true, why: "" };
+}
+
+// The variables, headers or parts of the address a server asks for, one line each:
+// « NOTES_KEY · secret · required · what it is ».
+export function settingLines(settings) {
+  return settings.map((setting) => {
+    const parts = [setting.name];
+    if (setting.secret) parts.push("secret");
+    if (setting.required) parts.push("required");
+    if (setting.value) parts.push(`= ${setting.value}`);
+    if (setting.description) parts.push(setting.description);
+    return { secret: setting.secret, text: parts.join(" · ") };
+  });
+}

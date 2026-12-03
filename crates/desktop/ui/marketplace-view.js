@@ -2,10 +2,18 @@
 // to search, sort by what they give (skills, mcp, mods), filter by who reviewed them, and read
 // one by one; and add one to a project once a
 // session of Claude, without any tool, read it and found nothing wrong (decisions 615, 616).
+// Its other source, the official MCP Registry, is searched by name and read (decisions 630, 631).
 
 import {
   KINDS,
   REVIEWS,
+  SOURCES,
+  addable,
+  commandText,
+  namespaceText,
+  registryKind,
+  registryWay,
+  settingLines,
   contentsChips,
   contentsLines,
   contentsSource,
@@ -35,6 +43,9 @@ const PAGE = 60;
 // the list with ↑ ↓ fetches nothing.
 const READ_DELAY_MS = 700;
 
+// How long the search of the registry waits after the last key: each search is a request.
+const SEARCH_DELAY_MS = 400;
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -60,6 +71,15 @@ export class MarketplaceView {
     this.kinds = section.querySelector(".market-kinds");
     this.kindsNote = section.querySelector(".market-kinds-note");
     this.kind = "all";
+    this.kindsBar = section.querySelector(".market-kinds-bar");
+    this.sources = section.querySelector(".market-sources");
+    // « plugins » or « mcp registry »; each keeps its own search.
+    this.from = "plugins";
+    this.typed = { plugins: "", "mcp registry": "" };
+    // The search of the registry: what was asked, the servers found, the cursor of the next
+    // page, the server picked, and `asked` to drop the answers of older searches.
+    this.registry = { query: "", servers: [], next: null, state: "idle", error: "", picked: 0, asked: 0, timer: null };
+    this.catalogError = null;
     // Plugins whose contents git fetches: id → "reading" or the error. Each is tried once.
     this.reading = new Map();
     this.readTimer = null;
@@ -72,6 +92,10 @@ export class MarketplaceView {
     this.shown = PAGE;
     this.picked = 0;
     this.search.addEventListener("input", () => {
+      if (this.from === "mcp registry") {
+        this.typeRegistry(this.search.value);
+        return;
+      }
       this.shown = PAGE;
       this.picked = 0;
       this.render();
@@ -83,13 +107,16 @@ export class MarketplaceView {
   // groups (whose closed ones keep their accounts out of the review), the plugins already added
   // and the use of the accounts are read each time.
   async show() {
-    if (!this.catalog) {
+    if (!this.catalog && this.from === "plugins") {
+      this.renderSources();
       this.list.replaceChildren(element("p", "muted", "reading the plugin directory…"));
+    }
+    if (!this.catalog) {
       try {
         this.catalog = await invoke("marketplace_catalog");
+        this.catalogError = null;
       } catch (error) {
-        this.list.replaceChildren(element("p", "market-error", `${error}`));
-        return;
+        this.catalogError = `${error}`;
       }
     }
     const names = this.context().accounts.map((account) => account.name);
@@ -110,7 +137,44 @@ export class MarketplaceView {
     return filtered(this.catalog.plugins, { review: this.review, query: this.search.value, kind: this.kind });
   }
 
+  // The choice of source, above the tabs.
+  renderSources() {
+    this.sources.replaceChildren(
+      ...SOURCES.map((from) => {
+        const button = element("button", "groups-view", from);
+        button.type = "button";
+        button.setAttribute("role", "tab");
+        button.setAttribute("aria-selected", String(from === this.from));
+        button.addEventListener("click", () => this.switchTo(from));
+        return button;
+      }),
+    );
+  }
+
+  switchTo(from) {
+    if (from === this.from) return;
+    this.typed[this.from] = this.search.value;
+    this.from = from;
+    this.search.value = this.typed[from];
+    this.render();
+  }
+
   render() {
+    this.renderSources();
+    const registry = this.from === "mcp registry";
+    this.kindsBar.hidden = registry;
+    this.reviews.hidden = registry;
+    this.search.placeholder = registry ? "search the MCP Registry by name" : "search the plugins";
+    this.search.setAttribute("aria-label", this.search.placeholder);
+    if (registry) {
+      this.renderRegistry();
+      return;
+    }
+    if (!this.catalog) {
+      this.list.replaceChildren(element("p", "market-error", this.catalogError ?? "the plugin directory is not read yet"));
+      this.detail.replaceChildren();
+      return;
+    }
     const plugins = this.catalog.plugins;
     const tally = counts(plugins);
     this.reviews.replaceChildren(
@@ -474,9 +538,130 @@ export class MarketplaceView {
     return blocks;
   }
 
+  // A key typed in the search of the registry: the search leaves SEARCH_DELAY_MS after the last
+  // one; an empty search forgets the servers found.
+  typeRegistry(query) {
+    const registry = this.registry;
+    clearTimeout(registry.timer);
+    registry.query = query;
+    if (!query.trim()) {
+      registry.asked += 1;
+      Object.assign(registry, { servers: [], next: null, state: "idle", error: "", picked: 0 });
+      this.render();
+      return;
+    }
+    registry.timer = setTimeout(() => this.searchRegistry(null), SEARCH_DELAY_MS);
+  }
+
+  // Asks the registry for the first page of the search, or the page after `cursor`.
+  async searchRegistry(cursor) {
+    const registry = this.registry;
+    registry.asked += 1;
+    const asked = registry.asked;
+    registry.state = "searching";
+    this.render();
+    try {
+      const page = await invoke("registry_search", { query: registry.query, cursor });
+      if (asked !== registry.asked) return;
+      registry.servers = cursor ? [...registry.servers, ...page.servers] : page.servers;
+      registry.next = page.next;
+      if (!cursor) registry.picked = 0;
+      registry.state = "idle";
+    } catch (error) {
+      if (asked !== registry.asked) return;
+      registry.state = "error";
+      registry.error = `${error}`;
+    }
+    this.render();
+  }
+
+  renderRegistry() {
+    const registry = this.registry;
+    this.source.textContent = "official MCP Registry · searches names only";
+    if (!registry.query.trim()) {
+      this.list.replaceChildren(element("p", "muted", "type to search the MCP Registry (names only)"));
+      this.detail.replaceChildren();
+      return;
+    }
+    const cards = registry.servers.map((server, index) => this.serverCard(server, index));
+    if (registry.state === "error") cards.push(element("p", "market-error", registry.error));
+    else if (registry.state === "searching") cards.push(element("p", "muted", "searching the registry…"));
+    else if (registry.servers.length === 0) cards.push(element("p", "muted", "No server of the registry has this in its name."));
+    else if (registry.next) {
+      const more = element("button", "market-more", `show more · ${registry.servers.length} shown`);
+      more.type = "button";
+      more.addEventListener("click", () => this.searchRegistry(registry.next));
+      cards.push(more);
+    } else {
+      cards.push(element("p", "muted market-end", `${registry.servers.length} found`));
+    }
+    this.list.replaceChildren(...cards);
+    this.renderServer(registry.servers[registry.picked]);
+  }
+
+  serverCard(server, index) {
+    const picked = index === this.registry.picked;
+    const card = element("div", picked ? "market-card selected" : "market-card");
+    card.setAttribute("role", "option");
+    card.setAttribute("aria-selected", String(picked));
+    const head = element("div", "market-card-head");
+    head.append(element("strong", "", server.title ?? server.name));
+    if (server.title) head.append(element("span", "market-repo", server.name));
+    head.append(element("span", "market-badge", registryKind(server)));
+    const chips = element("div", "market-chips");
+    chips.append(element("span", "market-chip", server.version), element("span", "market-chip", server.namespace === "github" ? "github account" : "domain"));
+    card.append(head, element("p", "market-summary", server.description), chips);
+    card.addEventListener("click", () => {
+      this.registry.picked = index;
+      this.render();
+    });
+    return card;
+  }
+
+  // What the registry says of a server: its owner, what it would run, what it asks for, and
+  // why kindric cannot add it when it cannot.
+  renderServer(server) {
+    if (!server) {
+      this.detail.replaceChildren();
+      return;
+    }
+    const title = element("h2", "", server.title ?? server.name);
+    title.append(element("span", "muted market-version", server.version));
+    const lines = [title, element("p", "market-repo", `${server.title ? `${server.name} · ` : ""}name checked: ${namespaceText(server)}`), element("p", "", server.description)];
+    for (const link of [server.website, server.repository]) if (link) lines.push(element("p", "muted market-repo", link));
+    const way = registryWay(server);
+    if (way) {
+      const box = element("div", "market-inside");
+      box.append(element("h3", "", way.remote ? `address · ${way.remote.transport}` : `${way.package.registry} package · ${way.package.transport}`));
+      box.append(element("p", "market-command", commandText(server)));
+      if (way.remote) box.append(element("p", "muted", "remote: can change after review"));
+      lines.push(box);
+      const asked = way.remote
+        ? [["headers", way.remote.headers], ["parts of the address", way.remote.variables]]
+        : [["environment variables", way.package.env]];
+      for (const [heading, settings] of asked) {
+        if (!settings.length) continue;
+        const box = element("div", "market-inside");
+        box.append(element("h3", "", heading));
+        for (const line of settingLines(settings)) box.append(element("p", line.secret ? "market-secret" : "", line.text));
+        lines.push(box);
+      }
+    }
+    const ways = server.remotes.length + server.packages.length;
+    if (ways > 1) lines.push(element("p", "muted", `${ways - 1} other way${ways === 2 ? "" : "s"} to run it listed`));
+    const verdict = addable(server);
+    if (!verdict.ok) lines.push(element("p", "groups-project-warning", `cannot be added: ${verdict.why}`));
+    this.detail.replaceChildren(...lines);
+  }
+
   // Down and Up move among the cards shown, `/` goes to the search.
   onKey(event) {
-    if (this.section.hidden || !this.catalog || event.target.closest?.(".market-pick")) return;
+    if (this.section.hidden || event.target.closest?.(".market-pick")) return;
+    if (this.from === "mcp registry") {
+      this.onRegistryKey(event);
+      return;
+    }
+    if (!this.catalog) return;
     if (event.key === "/" && event.target !== this.search) {
       event.preventDefault();
       this.search.focus();
@@ -487,6 +672,20 @@ export class MarketplaceView {
     if (count === 0) return;
     event.preventDefault();
     this.picked = (this.picked + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+    this.render();
+    this.list.querySelector(".market-card.selected")?.scrollIntoView({ block: "nearest" });
+  }
+
+  onRegistryKey(event) {
+    if (event.key === "/" && event.target !== this.search) {
+      event.preventDefault();
+      this.search.focus();
+      return;
+    }
+    const count = this.registry.servers.length;
+    if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || count === 0) return;
+    event.preventDefault();
+    this.registry.picked = (this.registry.picked + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
     this.render();
     this.list.querySelector(".market-card.selected")?.scrollIntoView({ block: "nearest" });
   }
