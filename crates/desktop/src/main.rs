@@ -20,6 +20,7 @@ mod store;
 mod tabs;
 mod trace;
 mod typing;
+mod ui_code;
 mod ui_file;
 mod ui_skill;
 mod view;
@@ -1302,6 +1303,18 @@ fn ui_settings() -> Result<ui_file::Ui, String> {
     ui_file::read(&mailbox::data_dir().map_err(|error| format!("{}: {error}", ui_file::FILE))?)
 }
 
+/// `ui.js` and whether it waits for the user (`ui_code`): read with `ui.json`.
+#[tauri::command(async)]
+fn ui_code() -> Result<ui_code::Code, String> {
+    ui_code::read(&mailbox::data_dir().map_err(|error| format!("{}: {error}", ui_code::FILE))?)
+}
+
+/// The user approved `shown`, the text of `ui.js` they saw: kindric runs this one from now on.
+#[tauri::command(async)]
+fn ui_code_approve(shown: String) -> Result<(), String> {
+    ui_code::approve(&mailbox::data_dir().map_err(|error| format!("{}: {error}", ui_code::FILE))?, &shown)
+}
+
 /// The skill that tells agents about `ui.json`, written again for this version (`ui_skill`).
 fn write_ui_skill() -> Vec<String> {
     let not_written = |why: String| vec![format!("the skill {} for agents was not written: {why}", ui_skill::NAME)];
@@ -2169,6 +2182,16 @@ fn main() -> ExitCode {
             // Off the webview's thread: a page may ask for large files.
             std::thread::spawn(move || responder.respond(app.state::<Shared>().artifact_page.respond(&path)));
         })
+        .register_asynchronous_uri_scheme_protocol(ui_code::SCHEME, |_context, request, responder| {
+            let path = request.uri().path().to_string();
+            std::thread::spawn(move || {
+                let answer = match mailbox::data_dir() {
+                    Ok(directory) => ui_code::respond(&directory, &path),
+                    Err(error) => ui_code::failure(format!("{}: {error}", ui_code::FILE)),
+                };
+                responder.respond(answer)
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             current_list,
             take_outbox,
@@ -2217,6 +2240,8 @@ fn main() -> ExitCode {
             set_in_all,
             custom_theme,
             ui_settings,
+            ui_code,
+            ui_code_approve,
             trace_enabled,
             trace,
             write_input,

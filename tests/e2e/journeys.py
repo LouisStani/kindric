@@ -381,6 +381,71 @@ class BarArrangedByUiFile(Journey):
         self.assertFalse(self.overview_button_shown(), "hidden from the start")
 
 
+UI_CODE = os.path.join(HOME, ".local/share/kindric/ui.js")
+UI_APPROVED = os.path.join(HOME, ".local/share/kindric/ui-approved.js")
+
+
+class UiCodeRunOnceApproved(Journey):
+    """ui.js, written while the app runs, is shown before it runs; once approved it runs, with all
+    of the page. A change is shown again and put off; the approved version still runs at the next
+    start, and a ui.js removed runs nothing."""
+
+    def write(self, text: str) -> None:
+        with open(UI_CODE, "w") as file:
+            file.write(text)
+
+    def marks(self) -> str:
+        return str(self.driver.script("return document.body.dataset.uiCode ?? ''"))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        for path in (UI_CODE, UI_APPROVED):
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_shown_approved_run_changed_and_removed(self) -> None:
+        driver = self.driver
+        # What the skill tells agents about styles: element.style works, a <style> tag does not.
+        self.write('document.body.dataset.uiCode = (document.body.dataset.uiCode ?? "") + "one;";\n'
+                   'document.getElementById("brand").style.outlineColor = "rgb(1, 2, 3)";\n'
+                   'document.head.append(Object.assign(document.createElement("style"), { textContent: "#brand { text-decoration-color: rgb(4, 5, 6) }" }));\n')
+        wait_until("ui.js shown", lambda: dialog_open(driver, "ui-code"))
+        self.assertIn("uiCode", driver.text(driver.find("#ui-code-text")))
+        self.assertIn("is new (3 lines)", driver.text(driver.find("#ui-code-about")))
+        self.assertEqual(self.marks(), "", "nothing runs before it is approved")
+        driver.screenshot(os.path.join(OUT, "UiCodeRunOnceApproved-asked.png"))
+        driver.click(driver.find("#ui-code-form button[type=submit]"))
+        wait_until("ui.js run", lambda: self.marks() == "one;")
+        styles = driver.script("const brand = getComputedStyle(document.getElementById('brand')); return [brand.outlineColor, brand.textDecorationColor]")
+        self.assertEqual(styles[0], "rgb(1, 2, 3)", "element.style applies")
+        self.assertNotEqual(styles[1], "rgb(4, 5, 6)", "a <style> tag is blocked")
+
+        self.write('document.body.dataset.uiCode = (document.body.dataset.uiCode ?? "") + "two;";\n')
+        wait_until("the change shown", lambda: dialog_open(driver, "ui-code"))
+        self.assertIn("changed", driver.text(driver.find("#ui-code-about")))
+        driver.click(driver.find("#ui-code-later"))
+        wait_until("put off", lambda: "not run" in driver.text(driver.find("#status")) or None)
+        self.assertEqual(self.marks(), "one;", "the change does not run")
+
+        type(self).restart()
+        driver = self.driver
+        wait_until("the approved version run at start", lambda: self.marks() == "one;")
+        wait_until("the change asked again", lambda: dialog_open(driver, "ui-code"))
+        driver.click(driver.find("#ui-code-form button[type=submit]"))
+        wait_until("approved for the next start", lambda: "next start" in driver.text(driver.find("#status")) or None)
+        self.assertEqual(self.marks(), "one;")
+        type(self).restart()
+        wait_until("the version approved last run at start", lambda: self.marks() == "two;")
+        self.assertFalse(dialog_open(self.driver, "ui-code"))
+
+        os.remove(UI_CODE)
+        type(self).restart()
+        time.sleep(2)
+        self.assertEqual(self.marks(), "", "a ui.js removed runs nothing")
+        self.assertFalse(dialog_open(self.driver, "ui-code"))
+
+
 def tabs(driver: Driver) -> list[tuple[str, bool]]:
     """The tabs of the window: (name, active) for each."""
     found: list[list[Any]] = driver.script("""return [...document.querySelectorAll('#tabs button.tab')].map(

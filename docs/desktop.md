@@ -316,6 +316,16 @@ Agents learn all this from the skill `kindric-ui`, which kindric writes at each 
 
 A file kindric cannot read changes nothing: the page stays as it was, and a notice under the bar says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: overview, tabs, chips, brand)`). When the file is taken, the notice says `ui.json applied`.
 
+### Adding to the page
+
+What `ui.json` cannot do goes in a `ui.js` next to it: a JavaScript module that kindric runs in its main window, with all of it (the page's elements, and every command of kindric through `window.__TAURI__.core.invoke`: it can read your sessions and type in them). kindric's element ids and commands are not a promised interface: an update may break the file. Prefer `ui.json` when it does what you want.
+
+kindric never runs a `ui.js` you have not seen. When the file appears or changes, a window shows its text: **run it** runs this version, **not now** leaves it until the file changes again (Escape too). kindric keeps the version you approved in `ui-approved.js` and runs that one at each start, as long as `ui.js` is there. A module cannot be taken back once it ran: a version approved while another one runs starts at kindric's next start, and a `ui.js` removed runs nothing from the next start. Removing it also takes its approval away: written again, even the same, it is shown first.
+
+The file is served alone (it cannot import other files) and has no network. Set styles with `element.style`: the page's security policy blocks `<style>` tags and `style="…"` attributes. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
+
+This guards against a change you did not expect, not against a program that means harm: anything that can write `ui.js` can also write `ui-approved.js`, and a `ui.js` that already runs can approve the next one itself, as it reaches all of kindric.
+
 ## Files kept by the app
 
 All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on Linux and macOS (`$XDG_DATA_HOME/kindric/` if set), `%APPDATA%\kindric\` on Windows.
@@ -329,6 +339,8 @@ All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on 
 | `stats.json`, `stats-gone.json` | What [Usage](#usage) and [Stats](#stats) read of the transcripts, and the figures of those gone |
 | `theme.json` | Your custom theme, if you write one |
 | `ui.json` | How you arranged the page, if you write one (see [Arranging the page](#arranging-the-page)) |
+| `ui.js` | Your additions to the page, if you write one (see [Adding to the page](#adding-to-the-page)) |
+| `ui-approved.js` | The version of `ui.js` you approved: the one that runs |
 | `artifacts/<project>/` | The files sessions kept (`user/`, `claude/`), and `origins.json`: the session that kept each one, followed when the artifacts window moves it |
 | `starts/` | The state of each session's repository when it started, for [Changed files](#changed-files) |
 | `overview/` | The questions sessions ask you in the control center, and your answers |
