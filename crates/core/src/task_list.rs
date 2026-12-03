@@ -157,20 +157,38 @@ fn tool_uses(entry: &Value) -> impl Iterator<Item = &Value> {
     blocks.filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
 }
 
+/// Whether `entry` is Claude Code's line at the end of a turn: the session rests from there until
+/// its next message.
+fn ends_turn(entry: &Value) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("system") && entry.get("subtype").and_then(Value::as_str) == Some("turn_duration")
+}
+
+/// Whether `entry` is a message of the conversation, the only lines that move the work clock:
+/// Claude Code also writes lines while the session rests (`queue-operation`, `away_summary`,
+/// `pr-link`…), some dated out of order.
+fn is_message(entry: &Value) -> bool {
+    matches!(entry.get("type").and_then(Value::as_str), Some("user" | "assistant"))
+}
+
 /// The pace of the tasks in the end of a transcript, `now` being Unix seconds: the session works
-/// since its last line.
+/// since its last line, unless that line ended its turn.
 fn pace_of(transcript_tail: &str, now: i64) -> Pace {
     let mut pace = Pace::default();
     let mut asks = HashSet::new();
-    let (mut clock, mut last) = (0, None);
+    let (mut clock, mut last, mut resting) = (0, None::<i64>, false);
     for entry in transcript_tail.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
-        let Some(at) = entry.get("timestamp").and_then(Value::as_str).and_then(unix_seconds) else {
+        if ends_turn(&entry) {
+            resting = true;
+            continue;
+        }
+        let at = entry.get("timestamp").and_then(Value::as_str).and_then(unix_seconds);
+        let Some(at) = at.filter(|_| is_message(&entry)) else {
             continue;
         };
-        if let Some(before) = last.filter(|_| !waited_until(&entry, &asks)) {
+        if let Some(before) = last.filter(|_| !resting && !waited_until(&entry, &asks)) {
             clock += u64::try_from(at - before).unwrap_or(0);
         }
-        last = Some(at);
+        (last, resting) = (Some(last.map_or(at, |last| last.max(at))), false);
         for call in tool_uses(&entry) {
             let name = call.get("name").and_then(Value::as_str).unwrap_or_default();
             if ASKS_THE_USER.contains(&name) {
@@ -184,7 +202,8 @@ fn pace_of(transcript_tail: &str, now: i64) -> Pace {
             }
         }
     }
-    pace.now = clock + last.map_or(0, |last| u64::try_from(now - last).unwrap_or(0));
+    let since_last = last.filter(|_| !resting).map_or(0, |last| u64::try_from(now - last).unwrap_or(0));
+    pace.now = clock + since_last;
     pace
 }
 
@@ -412,6 +431,38 @@ mod tests {
         assert_eq!(pace.took, [100, 100], "the night before the prompt and the time to answer are left out");
         let tasks = list(&["completed", "completed", "in_progress", "pending"]);
         assert_eq!(progress_of(&tasks, Some(&pace)).unwrap().left_seconds, Some(185), "2 tasks of 100 s, 15 s spent on 3 (not the 5 s until the notification)");
+    }
+
+    /// Lines of Claude Code 2.1.335 between two turns (transcript of 2026-12-03), shortened.
+    #[test]
+    fn the_lines_written_while_the_session_rests_do_not_move_the_clock() {
+        let rests = |at: i64| line(at, json!({"type": "system", "subtype": "turn_duration", "durationMs": 51_000}));
+        let lines = [
+            typed(1000, "go"),
+            update(1000, "1", "in_progress"),
+            worked(1050),
+            rests(1051),
+            line(1300, json!({"type": "system", "subtype": "away_summary", "content": "…"})),
+            line(1500, json!({"type": "queue-operation", "operation": "enqueue"})),
+            line(1600, json!({"type": "pr-link", "url": "https://github.com/example/pull/1"})),
+            // Relaunched by a hook, with no message: the work starts again here.
+            worked(1700),
+            update(1750, "1", "completed"),
+            update(1750, "2", "in_progress"),
+            worked(1755),
+            rests(1756),
+        ];
+        let pace = pace(&lines, 9000);
+        assert_eq!(pace.took, [100], "50 s before the rest, 50 s after the relaunch");
+        let tasks = list(&["completed", "in_progress"]);
+        assert_eq!(progress_of(&tasks, Some(&pace)).unwrap().left_seconds, Some(95), "5 s spent on 2: the rest since 1756 is not");
+    }
+
+    // 95 messages of 63 251 were dated before the one above them, by up to 120 s (2026-12-03).
+    #[test]
+    fn a_message_dated_before_the_one_above_counts_no_time_twice() {
+        let lines = [typed(1000, "go"), update(1000, "1", "in_progress"), worked(1100), worked(1040), update(1120, "1", "completed")];
+        assert_eq!(pace(&lines, 1120).took, [120]);
     }
 
     #[test]
