@@ -2,9 +2,14 @@
 //! it does concretely, how far it is and the time left, for kindric's page; and
 //! `kindric task-check`, the PreToolUse hook that has a long turn make one, since sessions do not
 //! on their own. Claude Code writes each task in `<config>/tasks/<session id>/<id>.json`, the
-//! file's date being its last change, and `.lock` when the list starts. None of this is
-//! documented: whatever is missing or changes gives no progress and refuses nothing.
+//! file's date being its last change. None of this is documented: whatever is missing or changes
+//! gives no progress and refuses nothing.
+//!
+//! The time left is measured in the transcript, on the session's work time only (decision 632): the
+//! files say neither when a task started nor how long the session waited for the user, and a list
+//! lasts many turns.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +18,8 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::images::{is_prompt, shell_command, tail};
+use crate::changes::unix_seconds;
+use crate::images::{is_prompt, shell_command, tail, user_text};
 use crate::mailbox::is_valid_session_id;
 
 /// How far a session is in its task list.
@@ -25,7 +31,8 @@ pub struct TaskProgress {
     pub about: Option<String>,
     pub done: usize,
     pub total: usize,
-    /// Seconds left at the pace of the tasks done so far; none before one is done.
+    /// Seconds of work left at the pace of the tasks done, as the end of the transcript shows them;
+    /// none before one is done there, and none while the session does not work.
     pub left_seconds: Option<u64>,
     /// The whole list, in order.
     pub tasks: Vec<TaskItem>,
@@ -63,9 +70,123 @@ impl Task {
     }
 }
 
-/// A task marked done this soon after the list started was done before it: it does not set the
-/// pace.
-const DONE_BEFORE_SECONDS: u64 = 30;
+/// Tools that wait for the user's answer: the time until their result is not work.
+const ASKS_THE_USER: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+
+/// The end of the transcript of a session while it works, which gives the time left.
+pub struct Work<'a> {
+    pub transcript_tail: &'a str,
+    /// Unix seconds now.
+    pub now: i64,
+}
+
+/// The tasks' pace as the end of a transcript shows it, on a clock that runs only while the
+/// session works: not while it waits for a prompt, a notification or the user's answer.
+#[derive(Debug, Default)]
+struct Pace {
+    /// The work time each task done took, in seconds.
+    took: Vec<u64>,
+    /// When each task not done yet was set in progress, on the work clock.
+    started: HashMap<String, u64>,
+    /// When the last task was done, on the work clock.
+    last_done: Option<u64>,
+    /// The work clock now.
+    now: u64,
+}
+
+impl Pace {
+    /// A task without its own start, done after another, took the time since that one.
+    fn record(&mut self, task: String, status: &str, clock: u64) {
+        match status {
+            "in_progress" => {
+                self.started.insert(task, clock);
+            },
+            "completed" => {
+                let start = self.started.remove(&task).or(self.last_done);
+                if let Some(start) = start.filter(|start| clock > *start) {
+                    self.took.push(clock - start);
+                }
+                self.last_done = Some(clock);
+            },
+            _ => {
+                self.started.remove(&task);
+            },
+        }
+    }
+
+    /// The work time left for `open` tasks, `current` being the one in progress: the typical time
+    /// of a task done, less what the current one already took (up to that typical time).
+    fn left(&self, current: Option<&str>, open: usize) -> Option<u64> {
+        let typical = median(&self.took)?;
+        let start = current.and_then(|task| self.started.get(task).copied().or(self.last_done));
+        let spent = start.map_or(0, |start| self.now.saturating_sub(start)).min(typical);
+        Some((typical * open as u64).saturating_sub(spent))
+    }
+}
+
+/// The middle value, so that one task far longer or shorter than the others does not set the pace.
+fn median(values: &[u64]) -> Option<u64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let middle = sorted.len() / 2;
+    match sorted.len() {
+        0 => None,
+        length if length % 2 == 1 => Some(sorted[middle]),
+        _ => Some((sorted[middle - 1] + sorted[middle]) / 2),
+    }
+}
+
+/// Whether the session waited for the user, or for something outside it, until `entry`: a message
+/// that is not a tool's result (a prompt, a notification, a command typed with `!`), or the answer
+/// to a tool that asks the user (`asks`, the ids of those calls).
+fn waited_until(entry: &Value, asks: &HashSet<String>) -> bool {
+    if user_text(entry).is_some() {
+        return true;
+    }
+    let blocks = entry.pointer("/message/content").and_then(Value::as_array).into_iter().flatten();
+    entry.get("type").and_then(Value::as_str) == Some("user")
+        && blocks
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .any(|block| block.get("tool_use_id").and_then(Value::as_str).is_some_and(|id| asks.contains(id)))
+}
+
+/// The tool calls of an assistant message of the main conversation.
+fn tool_uses(entry: &Value) -> impl Iterator<Item = &Value> {
+    let main = entry.get("type").and_then(Value::as_str) == Some("assistant") && entry.get("isSidechain").and_then(Value::as_bool) != Some(true);
+    let blocks = entry.pointer("/message/content").and_then(Value::as_array).filter(|_| main).into_iter().flatten();
+    blocks.filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+}
+
+/// The pace of the tasks in the end of a transcript, `now` being Unix seconds: the session works
+/// since its last line.
+fn pace_of(transcript_tail: &str, now: i64) -> Pace {
+    let mut pace = Pace::default();
+    let mut asks = HashSet::new();
+    let (mut clock, mut last) = (0, None);
+    for entry in transcript_tail.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        let Some(at) = entry.get("timestamp").and_then(Value::as_str).and_then(unix_seconds) else {
+            continue;
+        };
+        if let Some(before) = last.filter(|_| !waited_until(&entry, &asks)) {
+            clock += u64::try_from(at - before).unwrap_or(0);
+        }
+        last = Some(at);
+        for call in tool_uses(&entry) {
+            let name = call.get("name").and_then(Value::as_str).unwrap_or_default();
+            if ASKS_THE_USER.contains(&name) {
+                asks.extend(call.get("id").and_then(Value::as_str).map(str::to_string));
+            }
+            let input = call.get("input");
+            let task = input.and_then(|input| input.get("taskId")).and_then(|id| id.as_str().map(str::to_string).or_else(|| id.as_u64().map(|id| id.to_string())));
+            let status = input.and_then(|input| input.get("status")).and_then(Value::as_str);
+            if let (true, Some(task), Some(status)) = (name == "TaskUpdate", task, status) {
+                pace.record(task, status, clock);
+            }
+        }
+    }
+    pace.now = clock + last.map_or(0, |last| u64::try_from(now - last).unwrap_or(0));
+    pace
+}
 
 fn seconds(path: &Path) -> Option<u64> {
     Some(fs::metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())
@@ -89,25 +210,21 @@ fn tasks_in(dir: &Path) -> Vec<(Task, u64)> {
     tasks
 }
 
-/// The progress of `tasks` (each with when it last changed) on a list started at `started`, while
-/// one is left to do; none once all are done.
-fn progress_of(tasks: &[(Task, u64)], started: Option<u64>) -> Option<TaskProgress> {
-    if !tasks.iter().any(|(task, _)| task.is_open()) {
+/// The progress of `tasks` while one is left to do, at `pace` when the session works; none once all
+/// are done.
+fn progress_of(tasks: &[(Task, u64)], pace: Option<&Pace>) -> Option<TaskProgress> {
+    let open = tasks.iter().filter(|(task, _)| task.is_open()).count();
+    if open == 0 {
         return None;
     }
-    let done: Vec<u64> = tasks.iter().filter(|(task, _)| task.is("completed")).map(|(_, at)| *at).collect();
+    let done = tasks.iter().filter(|(task, _)| task.is("completed")).count();
     let current = tasks.iter().map(|(task, _)| task).find(|task| task.is("in_progress"));
-    let left_seconds = started.and_then(|started| {
-        let paced: Vec<u64> = done.iter().copied().filter(|at| *at > started + DONE_BEFORE_SECONDS).collect();
-        let last = *paced.iter().max()?;
-        let per_task = (last - started) / paced.len() as u64;
-        Some(per_task * (tasks.len() - done.len()) as u64)
-    });
+    let left_seconds = pace.and_then(|pace| pace.left(current.map(|task| task.id.as_str()), open));
     let text = |value: &Option<String>| value.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
     Some(TaskProgress {
         doing: current.and_then(|task| text(&task.active_form).or_else(|| text(&task.subject))),
         about: current.and_then(|task| text(&task.description)),
-        done: done.len(),
+        done,
         total: tasks.len(),
         left_seconds,
         tasks: tasks
@@ -123,15 +240,16 @@ fn progress_of(tasks: &[(Task, u64)], started: Option<u64>) -> Option<TaskProgre
 /// How far the session `session_id` of the account in `config_dir` is in its task list; none
 /// without a list, or once all its tasks are done. A list none of whose tasks changed since
 /// `turn_started` (Unix seconds), when the start of the turn is known, is an old one the session
-/// left: none either (decision 499).
-pub fn progress(config_dir: &Path, session_id: &str, turn_started: Option<i64>) -> Option<TaskProgress> {
+/// left: none either (decision 499). The time left comes with `work`, while the session works.
+pub fn progress(config_dir: &Path, session_id: &str, turn_started: Option<i64>, work: Option<Work>) -> Option<TaskProgress> {
     let dir = list_dir(config_dir, session_id)?;
     let tasks = tasks_in(&dir);
     let changed_in_turn = |start: i64| tasks.iter().any(|(_, at)| i64::try_from(*at).is_ok_and(|at| at >= start));
     if turn_started.is_some_and(|start| !changed_in_turn(start)) {
         return None;
     }
-    progress_of(&tasks, seconds(&dir.join(".lock")))
+    let pace = work.map(|work| pace_of(work.transcript_tail, work.now));
+    progress_of(&tasks, pace.as_ref())
 }
 
 /// From this many tools in one turn without a task list, the next one is refused.
@@ -224,33 +342,131 @@ mod tests {
         }
     }
 
+    /// A line of a transcript written at `at` (Unix seconds).
+    fn line(at: i64, mut entry: Value) -> String {
+        entry["timestamp"] = json!(crate::changes::iso(at));
+        entry.to_string()
+    }
+
+    fn update(at: i64, task: &str, status: &str) -> String {
+        let call = json!({"type": "tool_use", "id": format!("call-{at}-{task}"), "name": "TaskUpdate", "input": {"taskId": task, "status": status}});
+        line(at, json!({"type": "assistant", "message": {"content": [call]}}))
+    }
+
+    fn typed(at: i64, text: &str) -> String {
+        line(at, json!({"type": "user", "message": {"role": "user", "content": text}}))
+    }
+
+    fn worked(at: i64) -> String {
+        line(at, json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Reading the tests."}]}}))
+    }
+
+    fn pace(lines: &[String], now: i64) -> Pace {
+        pace_of(&lines.join("\n"), now)
+    }
+
+    fn list(statuses: &[&str]) -> Vec<(Task, u64)> {
+        statuses.iter().enumerate().map(|(at, status)| (task(&(at + 1).to_string(), status), 0)).collect()
+    }
+
     #[test]
     fn the_task_in_progress_how_many_are_done_and_the_time_left_at_their_pace() {
-        // Started at 1000; 1 was done before the list (at 1005), 2 took until 1100, 3 until 1200.
-        let tasks = [(task("1", "completed"), 1005), (task("2", "completed"), 1100), (task("3", "completed"), 1200), (task("4", "in_progress"), 1201), (task("5", "pending"), 1000)];
-        let progress = progress_of(&tasks, Some(1000)).unwrap();
+        let lines = [
+            typed(1000, "go"),
+            update(1000, "1", "in_progress"),
+            update(1100, "1", "completed"),
+            update(1100, "2", "in_progress"),
+            update(1200, "2", "completed"),
+            update(1200, "3", "in_progress"),
+            update(1500, "3", "completed"),
+            update(1500, "4", "in_progress"),
+        ];
+        let tasks = list(&["completed", "completed", "completed", "in_progress", "pending"]);
+        let progress = progress_of(&tasks, Some(&pace(&lines, 1540))).unwrap();
         assert_eq!(progress.doing.as_deref(), Some("doing 4"));
         assert_eq!(progress.about.as_deref(), Some("about 4"));
         assert_eq!((progress.done, progress.total), (3, 5));
-        assert_eq!(progress.left_seconds, Some(200), "100 s a task over 2 paced tasks, 2 left");
+        assert_eq!(progress.left_seconds, Some(160), "100 s a task (the 300 s one does not set it), 2 left, 40 s spent on 4");
         let listed: Vec<(&str, &str)> = progress.tasks.iter().map(|item| (item.subject.as_str(), item.status.as_str())).collect();
         assert_eq!(listed[3], ("subject 4", "in_progress"));
         assert_eq!(listed.len(), 5);
     }
 
     #[test]
-    fn no_time_left_before_a_task_is_done_nor_without_the_start() {
-        let first = [(task("1", "completed"), 1010), (task("2", "in_progress"), 1011)];
-        assert_eq!(progress_of(&first, Some(1000)).unwrap().left_seconds, None, "only one done before the list");
-        let tasks = [(task("1", "completed"), 1100), (task("2", "pending"), 1000)];
+    fn the_time_the_session_waits_for_the_user_is_not_work() {
+        let question = json!({"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion", "input": {}});
+        let answer = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "ask-1", "content": "yes"}]}});
+        let lines = [
+            typed(1000, "go"),
+            update(1000, "1", "in_progress"),
+            update(1100, "1", "completed"),
+            typed(40_000, "carry on"),
+            update(40_010, "2", "in_progress"),
+            line(40_060, json!({"type": "assistant", "message": {"content": [question]}})),
+            line(50_000, answer),
+            update(50_050, "2", "completed"),
+            update(50_050, "3", "in_progress"),
+            line(50_055, json!({"type": "user", "message": {"content": "<task-notification>done</task-notification>"}})),
+        ];
+        let pace = pace(&lines, 50_070);
+        assert_eq!(pace.took, [100, 100], "the night before the prompt and the time to answer are left out");
+        let tasks = list(&["completed", "completed", "in_progress", "pending"]);
+        assert_eq!(progress_of(&tasks, Some(&pace)).unwrap().left_seconds, Some(185), "2 tasks of 100 s, 15 s spent on 3 (not the 5 s until the notification)");
+    }
+
+    #[test]
+    fn the_work_before_the_list_does_not_set_the_pace() {
+        let mut lines = vec![typed(0, "go")];
+        lines.extend((1..=30).map(|step| worked(step * 1000)));
+        lines.extend([update(30_000, "1", "in_progress"), update(30_060, "1", "completed"), update(30_060, "2", "in_progress")]);
+        let tasks = list(&["completed", "in_progress"]);
+        assert_eq!(progress_of(&tasks, Some(&pace(&lines, 30_070))).unwrap().left_seconds, Some(50));
+    }
+
+    #[test]
+    fn a_task_done_without_being_started_took_the_time_since_the_one_before() {
+        let lines = [
+            typed(1000, "go"),
+            update(1000, "1", "in_progress"),
+            update(1060, "1", "completed"),
+            update(1180, "2", "completed"),
+            update(1180, "3", "completed"),
+        ];
+        let pace = pace(&lines, 1200);
+        assert_eq!(pace.took, [60, 120], "3, done along with 2, took no time of its own");
+        assert_eq!(progress_of(&list(&["completed", "completed", "completed", "pending"]), Some(&pace)).unwrap().left_seconds, Some(90));
+    }
+
+    #[test]
+    fn a_task_longer_than_the_others_leaves_its_own_time_spent() {
+        let lines = [typed(1000, "go"), update(1000, "1", "in_progress"), update(1100, "1", "completed"), update(1100, "2", "in_progress")];
+        let pace = pace(&lines, 1600);
+        assert_eq!(progress_of(&list(&["completed", "in_progress"]), Some(&pace)).unwrap().left_seconds, Some(0));
+        let tasks = list(&["completed", "in_progress", "pending"]);
+        assert_eq!(progress_of(&tasks, Some(&pace)).unwrap().left_seconds, Some(100), "the next task still takes its 100 s");
+    }
+
+    #[test]
+    fn no_time_left_before_a_task_is_done_nor_while_the_session_does_not_work() {
+        let lines = [typed(1000, "go"), update(1000, "1", "in_progress")];
+        let tasks = list(&["in_progress", "pending"]);
+        assert_eq!(progress_of(&tasks, Some(&pace(&lines, 1100))).unwrap().left_seconds, None, "none done yet");
+        let tasks = list(&["completed", "pending"]);
         assert_eq!(progress_of(&tasks, None).unwrap().left_seconds, None);
         assert_eq!(progress_of(&tasks, None).unwrap().doing, None, "nothing in progress");
     }
 
     #[test]
+    fn the_typical_time_is_the_middle_one() {
+        assert_eq!(median(&[]), None);
+        assert_eq!(median(&[300, 100, 100]), Some(100));
+        assert_eq!(median(&[100, 60, 120, 3000]), Some(110));
+    }
+
+    #[test]
     fn a_list_all_done_or_empty_shows_nothing() {
-        assert_eq!(progress_of(&[(task("1", "completed"), 1100)], Some(1000)), None);
-        assert_eq!(progress_of(&[], Some(1000)), None);
+        assert_eq!(progress_of(&[(task("1", "completed"), 1100)], Some(&Pace::default())), None);
+        assert_eq!(progress_of(&[], None), None);
     }
 
     #[test]
@@ -281,18 +497,20 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let start = SystemTime::now() - Duration::from_secs(600);
         fs::write(dir.join(".lock"), "").unwrap();
-        fs::File::options().write(true).open(dir.join(".lock")).unwrap().set_modified(start).unwrap();
         fs::write(dir.join(".highwatermark"), "3").unwrap();
         write_task(&dir, "1", "completed", start + Duration::from_secs(120));
         write_task(&dir, "2", "in_progress", start + Duration::from_secs(121));
         write_task(&dir, "10", "pending", start);
-        let progress = progress(&root, SESSION, None).unwrap();
+        let transcript = [typed(1000, "go"), update(1000, "1", "in_progress"), update(1120, "1", "completed"), update(1121, "2", "in_progress")].join("\n");
+        let work = Work { transcript_tail: &transcript, now: 1131 };
+        let progress = progress(&root, SESSION, None, Some(work)).unwrap();
         assert_eq!((progress.doing.as_deref(), progress.done, progress.total), (Some("doing 2"), 1, 3));
         let order: Vec<&str> = progress.tasks.iter().map(|item| item.subject.as_str()).collect();
         assert_eq!(order, ["subject 1", "subject 2", "subject 10"], "by number, not by name");
-        assert_eq!(progress.left_seconds, Some(240));
-        assert_eq!(super::progress(&root, "../x", None), None);
-        assert_eq!(super::progress(&root, "bbbb-2222", None), None, "no list");
+        assert_eq!(progress.left_seconds, Some(230), "120 s a task, 2 left, 10 s spent on 2");
+        assert_eq!(super::progress(&root, SESSION, None, None).unwrap().left_seconds, None, "the session does not work");
+        assert_eq!(super::progress(&root, "../x", None, None), None);
+        assert_eq!(super::progress(&root, "bbbb-2222", None, None), None, "no list");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -306,9 +524,9 @@ mod tests {
         write_task(&dir, "1", "completed", start + Duration::from_secs(100));
         write_task(&dir, "2", "in_progress", start + Duration::from_secs(200));
         let at = |offset: u64| i64::try_from((start + Duration::from_secs(offset)).duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
-        assert!(progress(&root, SESSION, Some(at(200))).is_some(), "the last change in the turn's first second counts");
-        assert!(progress(&root, SESSION, Some(at(150))).is_some());
-        assert_eq!(progress(&root, SESSION, Some(at(201))), None, "nothing changed since the prompt");
+        assert!(progress(&root, SESSION, Some(at(200)), None).is_some(), "the last change in the turn's first second counts");
+        assert!(progress(&root, SESSION, Some(at(150)), None).is_some());
+        assert_eq!(progress(&root, SESSION, Some(at(201)), None), None, "nothing changed since the prompt");
         fs::remove_dir_all(&root).unwrap();
     }
 

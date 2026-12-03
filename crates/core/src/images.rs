@@ -77,7 +77,7 @@ pub(crate) fn shell_command(entry: &Value) -> Option<&str> {
 }
 
 /// The text of a user message of the main conversation that is not a tool result.
-fn user_text(entry: &Value) -> Option<&str> {
+pub(crate) fn user_text(entry: &Value) -> Option<&str> {
     if entry.get("type").and_then(Value::as_str) != Some("user") || flag(entry, "isMeta") || flag(entry, "isSidechain") {
         return None;
     }

@@ -1314,8 +1314,10 @@ def write_task(folder: str, number: int, subject: str, status: str, at: float, a
 
 class TaskListOnThePage(Journey):
     """A session's task list (Claude Code's TaskCreate and TaskUpdate) shows on its row: the task in
-    progress, how many are done and the time left; its detail lists them all. kindric-accounts gives
-    the session the hook that has a long turn make that list (368)."""
+    progress and how many are done; its detail lists them all. The session waits for the user: no
+    time left shows then, the clock of its work being stopped (the time itself is tested in
+    task_list.rs). kindric-accounts gives the session the hook that has a long turn make that list
+    (368)."""
 
     # At rest by the time its tasks are written: after a restart, only the full list reads them.
     started = [("builds", "a task work:1")]
@@ -1334,8 +1336,6 @@ class TaskListOnThePage(Journey):
         folder = os.path.join(ACCOUNT_DIR, "tasks", session["sessionId"])
         os.makedirs(folder)
         start = time.time() - 600
-        open(os.path.join(folder, ".lock"), "w").close()
-        os.utime(os.path.join(folder, ".lock"), (start, start))
         write_task(folder, 1, "Write the reader", "completed", start + 120)
         # The task in progress changed in the turn: a list none of whose tasks did is left out (499).
         write_task(folder, 2, "Write the statistics", "in_progress", time.time(), "hours, codes, top paths")
@@ -1343,7 +1343,7 @@ class TaskListOnThePage(Journey):
         # Claude Code writes the job's state at each tool, which wakes kindric's list.
         os.utime(os.path.join(ACCOUNT_DIR, "jobs", session["id"], "state.json"))
         wait_until("the task under the row", lambda: texts(driver, "article.control-row .row-task") == ["▸ Write the statistics… · hours, codes, top paths"] or None, timeout=40)
-        self.assertEqual(texts(driver, "article.control-row .row-badge.tasks"), ["1/3 · ~4 min left"])
+        self.assertEqual(texts(driver, "article.control-row .row-badge.tasks"), ["1/3"], "no time left while it waits")
 
         # At start, kindric lists every session at once: the list is read there too.
         type(self).restart()
@@ -1354,7 +1354,7 @@ class TaskListOnThePage(Journey):
 
         click_text(driver, "article.control-row .row-name", "builds")
         wait_until("the list in the detail", lambda: texts(driver, ".detail-tasks .task") or None)
-        self.assertEqual(texts(driver, ".detail-tasks .detail-title"), ["tasks · 1/3 · ~4 min left"])
+        self.assertEqual(texts(driver, ".detail-tasks .detail-title"), ["tasks · 1/3"])
         self.assertEqual(texts(driver, ".detail-tasks .task"), ["✓ Write the reader", "▸ Write the statistics", "○ Write the README"])
         self.assertEqual(texts(driver, ".detail-tasks .task-about"), ["hours, codes, top paths"])
         driver.screenshot(os.path.join(OUT, "TaskListOnThePage-detail.png"))
