@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub use kindric_accounts::registry::DEFAULT_ACCOUNT;
 pub use kindric_accounts::status::AccountStatus;
@@ -405,28 +405,22 @@ fn account_sessions(paths: &Paths, account: &str, implicit_default: bool, includ
 /// leaves its start unknown, which keeps the task list as it is.
 const TURN_TAIL: u64 = 256 * 1024;
 
-/// The end of a working session's transcript read for the pace of its tasks: tasks done further
-/// back do not set it. 1 MiB holds the task done before the last one in 87 % of 780 cases
-/// (256 KiB: 70 %), read and paced in about 1 ms (measured 2026-12-03).
-const PACE_TAIL: u64 = 1024 * 1024;
-
 /// Reads what the session of Claude Code `session`, of the account in `dir`, says of what it does:
-/// its progress line, its task list and, while it works, what it does now (decision 499) and the
-/// time left (decision 632). The transcript of a paused session is not read: nothing runs.
+/// its progress line, its task list and, while it works, what it does now (decision 499). The
+/// transcript of a paused session is not read: nothing runs. The time left of the task list is
+/// the refresher's (`task_list::PaceReader`), which keeps what it read of each transcript.
 pub(crate) fn read_activity(dir: &Path, session: &mut SessionInfo) {
     session.progress = session.short_id.as_deref().and_then(|short_id| progress::progress(dir, short_id));
-    let transcript = images::transcript_of(dir, &session.session_id).filter(|_| session.state != SessionState::Paused);
-    let turn = transcript.as_deref().and_then(|path| images::tail_of(path, TURN_TAIL)).map(|tail| current_task::turn_of(&tail)).unwrap_or_default();
-    let working = session.state == SessionState::Working;
-    let paced = transcript.as_deref().filter(|_| working).and_then(|path| images::tail_of(path, PACE_TAIL));
-    let work = paced.as_deref().map(|tail| task_list::Work { transcript_tail: tail, now: unix_now() });
-    session.tasks = task_list::progress(dir, &session.session_id, turn.started, work);
-    session.doing = turn.doing.filter(|_| working);
-}
-
-fn unix_now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+    let turn = if session.state == SessionState::Paused {
+        current_task::Turn::default()
+    } else {
+        images::transcript_of(dir, &session.session_id)
+            .and_then(|path| images::tail_of(&path, TURN_TAIL))
+            .map(|tail| current_task::turn_of(&tail))
+            .unwrap_or_default()
+    };
+    session.tasks = task_list::progress(dir, &session.session_id, turn.started);
+    session.doing = turn.doing.filter(|_| session.state == SessionState::Working);
 }
 
 /// A session of Codex as kindric shows it. Its id serves both to attach (`codex resume`) and to
