@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, addable, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, addedAsInstalled, answerLines, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -167,6 +167,10 @@ test("a server kindric cannot add says why", () => {
   assert.equal(addable(server("ai.example/fixed", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("X-Client", { required: true, value: "kindric" })] })] })).ok, true, "a header with its value is sent as it is");
   assert.equal(why(server("ai.example/bearer", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("Authorization", { required: true, value: "Bearer {api_key}" })] })] })), "needs sign-in: it asks for the header Authorization", "a value with a part to fill is no value");
   assert.equal(why(server("ai.example/region", "remote", { remotes: [remote("https://{region}.example.ai/mcp")] })), "its address has parts to fill");
+  assert.equal(why(server("ai.example/plain", "remote", { remotes: [remote("http://example.ai/mcp")] })), "its address is not https");
+  assert.equal(why(server("ai.example/old", "remote", { remotes: [remote("https://example.ai/sse", { transport: "sse" })] })), "it only speaks the old SSE transport, which kindric does not read");
+  const both = server("com.notion/mcp", "remote", { remotes: [remote("https://n.example/sse", { transport: "sse" }), remote("https://n.example/mcp")] });
+  assert.deepEqual([addable(both).ok, commandText(both)], [true, "https://n.example/mcp"], "the streamable address is the one read, whatever its place");
   assert.equal(why(server("com.example/image", "other", { packages: [pkg("oci", "ghcr.io/example/image")] })), "oci packages are not supported");
   assert.equal(why(server("com.example/empty", "other")), "it lists no way to run it");
   assert.equal(why(server("com.example/web", "npm", { packages: [pkg("npm", "web", { transport: "streamable-http" })] })), "the package runs its own web server");
@@ -180,5 +184,15 @@ test("what a server asks for reads one line each, secrets marked", () => {
   assert.deepEqual(lines, [
     { secret: true, text: "NOTES_KEY · secret · required · the key" },
     { secret: false, text: "region · = eu" },
+  ]);
+});
+
+test("the servers kindric added read as the plugins it added, and what a server answered as lines", () => {
+  const added = [{ zone: "game", name: "weather", origin: { registry: "ai.example/weather", version: "1.0.0", account: "louis", reviewedAt: 1 } }];
+  assert.deepEqual(addedAsInstalled(added), [{ zone: "game", slug: "ai.example/weather", name: "weather" }]);
+  assert.deepEqual(projectsHolding(addedAsInstalled(added), "ai.example/weather"), ["game"]);
+  assert.deepEqual(answerLines({ tools: ["forecast", "alerts"], prompts: [], resources: ["cities"] }), [
+    { title: "tools", items: ["forecast", "alerts"] },
+    { title: "resources", items: ["cities"] },
   ]);
 });

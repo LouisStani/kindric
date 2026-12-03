@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::added_servers;
 use crate::files;
 use crate::memory::{Memory, Reader};
 use crate::paths::Paths;
@@ -134,42 +135,58 @@ pub fn zone_servers(paths: &Paths, zone: &str) -> (Map<String, Value>, Vec<Strin
     merged_servers(&[(zone.to_string(), project_dir(paths, zone))])
 }
 
-/// The servers of the `.mcp.json` of `sources`, `${CLAUDE_PLUGIN_ROOT}` read as the folder of the
-/// project that has it. A file that cannot be read leaves its project's servers out.
+/// The servers of the `.mcp.json` of `sources`, then those kindric added from the registry
+/// (`.kindric-mcp.json`), `${CLAUDE_PLUGIN_ROOT}` read as the folder of the project that has
+/// them. A file that cannot be read leaves its servers out.
 fn merged_servers(sources: &[(String, PathBuf)]) -> (Map<String, Value>, Vec<String>) {
     let mut merged = Map::new();
     let mut warnings = Vec::new();
     for (zone, dir) in sources {
-        let text = match fs::read_to_string(dir.join(MCP_FILE)) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                warnings.push(format!("MCP servers of the project {zone} left out: {error}"));
-                continue;
-            },
-        };
-        let parsed: Value = match serde_json::from_str(&text) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                warnings.push(format!("MCP servers of the project {zone} left out: {MCP_FILE}: {error}"));
-                continue;
-            },
-        };
-        // `{"mcpServers": {...}}`, or the servers themselves at the top, as Claude Code takes both.
-        let Some(servers) = parsed.get("mcpServers").unwrap_or(&parsed).as_object() else {
-            warnings.push(format!("MCP servers of the project {zone} left out: {MCP_FILE} holds no servers"));
-            continue;
-        };
         let root = dir.to_string_lossy();
-        for (name, config) in servers {
-            if merged.contains_key(name) {
-                warnings.push(format!("MCP server {name} of the project {zone} left out: a deeper project has one of that name"));
-            } else {
-                merged.insert(name.clone(), with_root(config, &root));
+        for file in [MCP_FILE, added_servers::FILE] {
+            for (name, config) in servers_in(zone, dir, file, &mut warnings) {
+                if merged.contains_key(&name) {
+                    warnings.push(format!("MCP server {name} of the project {zone} left out: a deeper project or its .mcp.json has one of that name"));
+                } else {
+                    merged.insert(name, with_root(&config, &root));
+                }
             }
         }
     }
     (merged, warnings)
+}
+
+/// The servers of the project `zone`'s own `.mcp.json`, without those kindric added.
+pub(crate) fn own_servers(paths: &Paths, zone: &str) -> Map<String, Value> {
+    servers_in(zone, &project_dir(paths, zone), MCP_FILE, &mut Vec::new())
+}
+
+/// The servers of `file` in `dir`: `.mcp.json` holds `{"mcpServers": {...}}` or the servers at the
+/// top, as Claude Code takes both; `.kindric-mcp.json` holds them in `servers`.
+fn servers_in(zone: &str, dir: &Path, file: &str, warnings: &mut Vec<String>) -> Map<String, Value> {
+    let text = match fs::read_to_string(dir.join(file)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Map::new(),
+        Err(error) => {
+            warnings.push(format!("MCP servers of the project {zone} left out: {file}: {error}"));
+            return Map::new();
+        },
+    };
+    let parsed: Value = match serde_json::from_str(&text) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            warnings.push(format!("MCP servers of the project {zone} left out: {file}: {error}"));
+            return Map::new();
+        },
+    };
+    let servers = if file == MCP_FILE { parsed.get("mcpServers").or(Some(&parsed)) } else { parsed.get("servers") };
+    match servers.and_then(Value::as_object) {
+        Some(servers) => servers.clone(),
+        None => {
+            warnings.push(format!("MCP servers of the project {zone} left out: {file} holds no servers"));
+            Map::new()
+        },
+    }
 }
 
 /// `value` with `${CLAUDE_PLUGIN_ROOT}` replaced by `root` in every text it holds.

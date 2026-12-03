@@ -157,7 +157,7 @@ fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
-fn server_of(entry: &Value) -> Option<RegistryServer> {
+pub(crate) fn server_of(entry: &Value) -> Option<RegistryServer> {
     let server = entry.get("server").unwrap_or(entry);
     let name = text(server, "name")?;
     let version = text(server, "version")?;

@@ -9,6 +9,8 @@ import {
   REVIEWS,
   SOURCES,
   addable,
+  addedAsInstalled,
+  answerLines,
   commandText,
   namespaceText,
   registryKind,
@@ -62,6 +64,8 @@ export class MarketplaceView {
     // The list « add to a project… » open for a plugin: its id, the search typed, the line picked.
     this.picking = null;
     this.installed = [];
+    // The servers of the registry kindric added, project by project.
+    this.added = [];
     this.usages = [];
     // The plugin being added: its project, the account of the review, and how far it went.
     this.adding = null;
@@ -120,15 +124,17 @@ export class MarketplaceView {
       }
     }
     const names = this.context().accounts.map((account) => account.name);
-    const [projects, groups, installed, usages] = await Promise.all([
+    const [projects, groups, installed, usages, added] = await Promise.all([
       invoke("projects_overview").catch(() => []),
       invoke("groups_overview").catch(() => []),
       invoke("marketplace_installed").catch(() => []),
       invoke("account_usage", { accounts: names }).catch(() => []),
+      invoke("registry_added").catch(() => []),
     ]);
     this.projects = projects;
     this.groups = groups;
     this.installed = installed;
+    this.added = added;
     this.usages = usages;
     this.render();
   }
@@ -266,13 +272,27 @@ export class MarketplaceView {
     lines.push(element("p", "muted", plugin.claudeCode ? "made for Claude Code" : "not listed for Claude Code: made for Claude's other apps"));
     if (plugin.documentation) lines.push(element("p", "muted market-repo", `documentation: ${plugin.documentation}`));
     lines.push(this.holds(plugin));
-    lines.push(this.addTo(plugin));
-    const adding = this.adding?.id === plugin.id ? this.adding : null;
-    if (adding?.stage === "confirm") lines.push(this.confirm(plugin, adding));
-    if (adding?.stage === "running") lines.push(element("p", "groups-note", `fetching it, then ${reviewOn(adding.account, this.usages)}: a minute or two`));
-    if (adding?.stage === "done") lines.push(...this.outcome(adding));
-    if (!adding) lines.push(element("p", "groups-note", "Before it goes into a project, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
+    lines.push(...this.addingLines(plugin));
     this.detail.replaceChildren(...lines);
+  }
+
+  // The projects that hold the plugin or the server, the button that adds it, and how far adding
+  // it went.
+  addingLines(item) {
+    const lines = [this.addTo(item)];
+    const adding = this.adding?.id === item.id ? this.adding : null;
+    const reading = item.server ? "reading what it answers" : "fetching it";
+    if (adding?.stage === "confirm") lines.push(this.confirm(item, adding));
+    if (adding?.stage === "running") lines.push(element("p", "groups-note", `${reading}, then ${reviewOn(adding.account, this.usages)}: a minute or two`));
+    if (adding?.stage === "done") lines.push(...this.outcome(adding));
+    if (!adding && item.server) lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none."));
+    if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it goes into a project, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
+    return lines;
+  }
+
+  // A server of the registry as the list of projects and the review take a plugin.
+  serverItem(server) {
+    return { id: `registry:${server.name}@${server.version}`, slug: server.name, name: server.title ?? server.name, server };
   }
 
   // What the plugin holds; unknown, git fetches it once it stays picked a moment.
@@ -351,12 +371,16 @@ export class MarketplaceView {
     row.append(button);
     box.append(row);
     if (open) box.append(this.pickList(plugin, choices.filter((choice) => !choice.holds)));
-    box.append(element("p", "muted market-add-note", "Claude Code sessions started in a folder of the project get it from their next start; Codex and OpenCode do not."));
+    const note = plugin.server
+      ? "Claude Code, Codex and OpenCode sessions started in a folder of the project get it from their next start."
+      : "Claude Code sessions started in a folder of the project get it from their next start; Codex and OpenCode do not.";
+    box.append(element("p", "muted market-add-note", note));
     return box;
   }
 
   choices(plugin) {
-    return projectChoices(this.projects, { installed: this.installed, slug: plugin.slug, sessions: this.context().sessions });
+    const installed = plugin.server ? addedAsInstalled(this.added) : this.installed;
+    return projectChoices(this.projects, { installed, slug: plugin.slug, sessions: this.context().sessions });
   }
 
   // A search and the projects it keeps; ↑ ↓ move, Enter picks, Escape closes the list only.
@@ -487,23 +511,35 @@ export class MarketplaceView {
     adding.stage = "running";
     this.render();
     try {
-      adding.result = await invoke("marketplace_add", { account: adding.account, zone: adding.zone, id: plugin.id });
+      adding.result = plugin.server
+        ? await invoke("registry_add", { account: adding.account, zone: adding.zone, name: plugin.server.name, version: plugin.server.version })
+        : await invoke("marketplace_add", { account: adding.account, zone: adding.zone, id: plugin.id });
     } catch (error) {
       adding.error = `${error}`;
     }
     adding.stage = "done";
-    this.installed = await invoke("marketplace_installed").catch(() => this.installed);
+    await this.reloadAdded();
     this.render();
   }
 
   async takeOut(plugin, zone) {
     try {
-      await invoke("marketplace_remove", { zone, slug: plugin.slug });
+      if (plugin.server) {
+        const entry = addedAsInstalled(this.added).find((added) => added.slug === plugin.slug && added.zone === zone);
+        await invoke("registry_remove", { zone, name: entry?.name ?? "" });
+      } else {
+        await invoke("marketplace_remove", { zone, slug: plugin.slug });
+      }
     } catch (error) {
       this.adding = { id: plugin.id, zone, stage: "done", error: `${error}` };
     }
-    this.installed = await invoke("marketplace_installed").catch(() => this.installed);
+    await this.reloadAdded();
     this.render();
+  }
+
+  // What kindric added, plugins and servers, read again after a change.
+  async reloadAdded() {
+    [this.installed, this.added] = await Promise.all([invoke("marketplace_installed").catch(() => this.installed), invoke("registry_added").catch(() => this.added)]);
   }
 
   // What adding did: added or not and why, then what kindric found in it itself.
@@ -528,10 +564,10 @@ export class MarketplaceView {
       for (const line of patterns) box.append(element("p", line.blocking ? "market-error" : "", line.text));
       blocks.push(box);
     }
-    const lines = insideLines(inside);
+    const lines = inside ? insideLines(inside) : answerLines(adding.result);
     if (lines.length) {
       const box = element("div", "market-inside");
-      box.append(element("h3", "", "what kindric found in it"));
+      box.append(element("h3", "", inside ? "what kindric found in it" : "what it answered"));
       for (const line of lines) box.append(element("p", "", `${line.title}: ${line.items.join(" · ")}`));
       blocks.push(box);
     }
@@ -613,6 +649,7 @@ export class MarketplaceView {
     card.append(head, element("p", "market-summary", server.description), chips);
     card.addEventListener("click", () => {
       this.registry.picked = index;
+      if (this.adding?.stage !== "running") this.adding = null;
       this.render();
     });
     return card;
@@ -651,6 +688,8 @@ export class MarketplaceView {
     if (ways > 1) lines.push(element("p", "muted", `${ways - 1} other way${ways === 2 ? "" : "s"} to run it listed`));
     const verdict = addable(server);
     if (!verdict.ok) lines.push(element("p", "groups-project-warning", `cannot be added: ${verdict.why}`));
+    else if (server.kind === "remote") lines.push(...this.addingLines(this.serverItem(server)));
+    else lines.push(element("p", "muted", "adding a package is not ready yet: only servers that run elsewhere can be added"));
     this.detail.replaceChildren(...lines);
   }
 

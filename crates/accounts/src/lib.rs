@@ -7,6 +7,7 @@
 //! makes no network requests: it only talks to the local daemon of a Codex account.
 
 pub mod account;
+pub mod added_servers;
 pub mod agent;
 pub mod codex;
 pub mod codex_project;

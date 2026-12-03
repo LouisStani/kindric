@@ -220,7 +220,7 @@ export const SOURCES = ["plugins", "mcp registry"];
 // The way a server of the registry would run that the detail shows: its address, or its npm or
 // pypi package, or for another kind its first package; null when it lists none.
 export function registryWay(server) {
-  if (server.kind === "remote") return { remote: server.remotes[0] };
+  if (server.kind === "remote") return { remote: server.remotes.find((entry) => entry.transport === "streamable-http") ?? server.remotes[0] };
   const pkg = server.packages.find((entry) => entry.registry === server.kind) ?? server.packages[0];
   return pkg ? { package: pkg } : null;
 }
@@ -258,9 +258,11 @@ export function addable(server) {
   if (!way) return { ok: false, why: "it lists no way to run it" };
   if (server.kind === "other") return { ok: false, why: `${way.package.registry} packages are not supported` };
   if (way.remote) {
+    if (way.remote.transport !== "streamable-http") return { ok: false, why: "it only speaks the old SSE transport, which kindric does not read" };
     const header = way.remote.headers.find((entry) => entry.required && (!entry.value || HOLE.test(entry.value)));
     if (header) return { ok: false, why: `needs sign-in: it asks for the header ${header.name}` };
     if (HOLE.test(way.remote.url)) return { ok: false, why: "its address has parts to fill" };
+    if (!way.remote.url.startsWith("https://")) return { ok: false, why: "its address is not https" };
     return { ok: true, why: "" };
   }
   const pkg = way.package;
@@ -282,4 +284,19 @@ export function settingLines(settings) {
     if (setting.description) parts.push(setting.description);
     return { secret: setting.secret, text: parts.join(" · ") };
   });
+}
+
+// The servers of the registry kindric added, as the list of projects reads the plugins it added:
+// `{ zone, slug }`, the slug being the server's name in the registry.
+export function addedAsInstalled(added) {
+  return added.map((entry) => ({ zone: entry.zone, slug: entry.origin.registry, name: entry.name }));
+}
+
+// What a server answered when kindric read it, as lines with a title each; empty kinds left out.
+export function answerLines(result) {
+  const lines = [];
+  if (result.tools.length) lines.push({ title: "tools", items: result.tools });
+  if (result.prompts.length) lines.push({ title: "prompts", items: result.prompts });
+  if (result.resources.length) lines.push({ title: "resources", items: result.resources });
+  return lines;
 }
