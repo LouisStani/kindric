@@ -30,6 +30,10 @@ pub struct Origin {
     /// The account the review ran on.
     pub account: String,
     pub reviewed_at: i64,
+    /// The fingerprint of what the server answered when it was reviewed: a server that answers
+    /// differently later can be read again.
+    #[serde(default)]
+    pub answer: String,
 }
 
 /// What `.kindric-mcp.json` holds: the servers as Claude Code reads them in `.mcp.json`, and where
@@ -84,22 +88,27 @@ pub fn check_name(name: &str) -> Result<()> {
     if fine { Ok(()) } else { fail(format!("{name:?} cannot name an MCP server")) }
 }
 
-/// Whether the server `name` can go into the project `zone`: a name sessions can call, a project of
-/// the memory, no server of that name in its own `.mcp.json`, and a file of kindric's it can read.
+/// Whether the server `registry` of the registry can go into the project `zone` as `name`: a name
+/// sessions can call, a project of the memory, no server of that name in its own `.mcp.json` nor
+/// one kindric added from another entry of the registry, and a file of kindric's it can read.
 /// Checked before anything is spent on a review.
-pub fn check(paths: &Paths, zone: &str, name: &str) -> Result<()> {
+pub fn check(paths: &Paths, zone: &str, name: &str, registry: &str) -> Result<()> {
     check_name(name)?;
     known_zone(paths, zone)?;
     if projects::own_servers(paths, zone).contains_key(name) {
         return fail(format!("the project {zone} already has a server {name} in its .mcp.json: left as it is, not added"));
     }
-    read(paths, zone).map(|_| ())
+    let added = read(paths, zone)?;
+    if let Some(other) = added.added.get(name).filter(|origin| origin.registry != registry) {
+        return fail(format!("the project {zone} already has a server {name}, added from {}: take it out first", other.registry));
+    }
+    Ok(())
 }
 
-/// Puts the server `name` (`config` as in `.mcp.json`) in the project `zone`, replacing one
-/// kindric added under that name before. Refused when the project's own `.mcp.json` has the name.
+/// Puts the server `name` (`config` as in `.mcp.json`) in the project `zone`, replacing another
+/// version of the same entry of the registry. Refused as `check` says.
 pub fn add(paths: &Paths, zone: &str, name: &str, config: Value, origin: Origin) -> Result<()> {
-    check(paths, zone, name)?;
+    check(paths, zone, name, &origin.registry)?;
     let mut added = read(paths, zone)?;
     added.servers.insert(name.to_string(), config);
     added.added.insert(name.to_string(), origin);
@@ -162,7 +171,7 @@ mod tests {
     }
 
     fn origin(version: &str) -> Origin {
-        Origin { registry: "ai.example/weather".into(), version: version.into(), account: "me".into(), reviewed_at: 1 }
+        Origin { registry: "ai.example/weather".into(), version: version.into(), account: "me".into(), reviewed_at: 1, answer: "f".into() }
     }
 
     fn remote(url: &str) -> Value {
@@ -180,6 +189,9 @@ mod tests {
         let listed = all(&paths).unwrap();
         assert_eq!(listed, [AddedServer { zone: "game".into(), name: "weather".into(), origin: origin("1.1.0") }], "a new version replaces the old one");
         assert!(remove(&paths, "game", "other").is_err());
+        let other = Origin { registry: "b.example/weather".into(), ..origin("2.0.0") };
+        let error = add(&paths, "game", "weather", remote("https://c.example/mcp"), other).unwrap_err();
+        assert!(error.to_string().contains("added from ai.example/weather"), "another entry of the same short name does not replace it: {error}");
         remove(&paths, "game", "weather").unwrap();
         assert!(!file_of(&paths, "game").exists(), "an empty file is not left behind");
         assert!(projects::zone_servers(&paths, "game").0.is_empty());

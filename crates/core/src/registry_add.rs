@@ -4,10 +4,9 @@
 //! tool read the registry's entry and that answer. Only « safe » writes it into the project's
 //! `.kindric-mcp.json`, which Claude Code, Codex and OpenCode then get.
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::io;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -127,10 +126,34 @@ pub fn remote_to_add(server: &RegistryServer) -> Result<&Remote, String> {
     if remote.url.contains('{') {
         return Err("its address has parts to fill".into());
     }
-    if !remote.url.starts_with("https://") {
+    let Some(rest) = remote.url.strip_prefix("https://") else {
         return Err("its address is not https".into());
+    };
+    if on_this_network(rest) {
+        return Err("its address is on this machine or a private network".into());
     }
     Ok(remote)
+}
+
+/// Whether the host of `rest` (an address without its `https://`) is this machine or a private
+/// network: a server of the registry has no business there. A name that resolves there is not
+/// caught: only what the address says.
+fn on_this_network(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    }
+    .to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80 || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private()),
+        Err(_) => false,
+    }
 }
 
 /// The name sessions call the server by: the last part of its name in the registry, in lower
@@ -153,7 +176,8 @@ struct Session {
 
 impl Session {
     fn new(url: &str) -> Self {
-        let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).user_agent("kindric").build();
+        // No redirect: an answer that sends kindric elsewhere is not followed.
+        let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).max_redirects(0).user_agent("kindric").build();
         Self { agent: ureq::Agent::new_with_config(config), url: url.to_string(), id: None, protocol: None, asked: 0 }
     }
 
@@ -267,11 +291,20 @@ fn reviews_dir(paths: &Paths, name: &str, version: &str) -> io::Result<PathBuf> 
     paths.kindric_data_dir().map(|data| data.join("registry").join(folder)).ok_or_else(|| other("kindric has no data folder"))
 }
 
-/// A review is kept for exactly what was read: the same server answering differently is read again.
+/// FNV-1a: the same text gives the same number on every machine and every version of Rust.
+fn fingerprint(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// A review is kept for exactly what was read, by whom and how: the same server answering
+/// differently, or new instructions or model, is read again.
 fn review_file(dir: &std::path::Path, input: &str) -> PathBuf {
-    let mut hasher = DefaultHasher::new();
-    input.hash(&mut hasher);
-    dir.join(format!("review-{:016x}.json", hasher.finish()))
+    dir.join(format!("review-{}.json", fingerprint(&format!("{MODEL}\n{INSTRUCTIONS}\n{input}"))))
 }
 
 /// Reads the server `name` at `version` of the registry, has it reviewed on `account` and puts it
@@ -280,9 +313,10 @@ pub fn add(paths: &Paths, account: &str, zone: &str, name: &str, version: &str) 
     let server = entry(name, version)?;
     let remote = remote_to_add(&server).map_err(|why| other(format!("{name} cannot be added: {why}")))?;
     let key = server_key(name);
-    added_servers::check(paths, zone, &key).map_err(library)?;
+    added_servers::check(paths, zone, &key, name).map_err(library)?;
     let found = listing(&remote.url)?;
     let input = review_input(&server, &found)?;
+    let answer = fingerprint(&input);
     let rules = Rules::new().map_err(|error| other(format!("the pattern reader did not start: {error}")))?;
     let patterns = rules.scan(&[("server-answer.md".to_string(), input.clone().into_bytes())]);
     let dir = reviews_dir(paths, name, version)?;
@@ -304,7 +338,7 @@ pub fn add(paths: &Paths, account: &str, zone: &str, name: &str, version: &str) 
     };
     let installed = review.verdict.verdict == Safety::Safe;
     if installed {
-        let origin = Origin { registry: name.to_string(), version: version.to_string(), account: review.account.clone(), reviewed_at: review.reviewed_at };
+        let origin = Origin { registry: name.to_string(), version: version.to_string(), account: review.account.clone(), reviewed_at: review.reviewed_at, answer };
         added_servers::add(paths, zone, &key, json!({ "type": "http", "url": remote.url }), origin).map_err(library)?;
     }
     Ok(ServerAddResult {
@@ -469,6 +503,10 @@ mod tests {
         assert_eq!(why(vec![remote("streamable-http", "https://a/mcp", vec![setting("X-Client", true, Some("kindric"))])]), Ok("https://a/mcp".into()));
         assert_eq!(why(vec![remote("streamable-http", "https://{region}.a/mcp", vec![])]), Err("its address has parts to fill".into()));
         assert_eq!(why(vec![remote("streamable-http", "http://a/mcp", vec![])]), Err("its address is not https".into()));
+        for local in ["https://127.0.0.1/mcp", "https://localhost:8080/mcp", "https://10.0.0.5/mcp", "https://169.254.169.254/latest", "https://[::1]/mcp", "https://user@192.168.1.2/mcp", "https://printer.local/mcp", "https://[fd00::1]/mcp"] {
+            assert_eq!(why(vec![remote("streamable-http", local, vec![])]), Err("its address is on this machine or a private network".into()), "{local}");
+        }
+        assert!(why(vec![remote("streamable-http", "https://203.0.113.9:8443/mcp", vec![])]).is_ok());
         assert!(why(vec![]).is_err(), "a package is not added here");
     }
 
@@ -491,6 +529,7 @@ mod tests {
         let dir = std::path::Path::new("/r");
         assert_eq!(review_file(dir, "a"), review_file(dir, "a"));
         assert_ne!(review_file(dir, "a"), review_file(dir, "b"), "a server answering differently is read again");
+        assert_eq!(fingerprint("a"), "af63dc4c8601ec8c", "FNV-1a of « a », the same everywhere");
     }
 
     #[test]
