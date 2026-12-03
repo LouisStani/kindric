@@ -22,6 +22,7 @@ import { StatsWindow } from "./stats-window.js";
 import { GroupsPage } from "./groups-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
+import { statusOf } from "./status.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -61,12 +62,11 @@ function setStatus(text) {
 }
 
 // What lasts (an error, a login to renew) takes the place of the app's name, at the right end of the
-// bar; a notice shows under the bar, so that the sessions keep their room.
+// bar; a notice shows under the bar, so that the sessions keep their room (status.js).
 function renderStatus() {
   const node = document.getElementById("status");
-  const errors = lastView.errors.join(" · ");
-  const text = errors || status.notice || status.lasting;
-  node.className = errors ? "error" : status.notice ? "notice" : "lasting";
+  const { text, kind } = statusOf(lastView.errors, status.notice, status.lasting);
+  node.className = kind;
   node.hidden = !text;
   node.title = text;
   node.replaceChildren(element("span", "status-text", text));
