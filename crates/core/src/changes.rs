@@ -325,11 +325,11 @@ pub(crate) fn unix_seconds(iso: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-/// `time` in the form Claude Code writes: the inverse of `unix_seconds`, for the tests.
-#[cfg(test)]
+/// `time` in the form Claude Code writes: the inverse of `unix_seconds`. Also the date before which
+/// `package_install` lets uv pick packages.
 pub(crate) fn iso(time: i64) -> String {
     let (days, seconds) = (time.div_euclid(86_400), time.rem_euclid(86_400));
-    // Inverse of days_from_civil, enough for the tests (Howard Hinnant's civil_from_days).
+    // Inverse of days_from_civil (Howard Hinnant's civil_from_days).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z - era * 146_097;
