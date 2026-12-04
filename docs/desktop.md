@@ -296,7 +296,7 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 
 This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane) and `pane-head` (the line above a terminal). The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session) and `tip` (the box over a chip). The pieces of the bar, in the order they show without the file:
 
 | Piece | What it is | Default order | Can hide |
 | --- | --- | --- | --- |
@@ -324,7 +324,7 @@ This narrows the overview's left column, takes the account out of each row and p
 
 The whole list, every piece of every zone with what it takes, is in the skill `kindric-ui` (below), written from the same list kindric checks the file with.
 
-A piece that tells you something waits for you or went wrong (`status`, and the overview's sessions with their questions) can move but never hide: an agent writes `ui.json` without you seeing it, and a hidden question would leave a session waiting unseen. A file that hides one is refused. The questions and permissions of a session, and the dot of its row, are not pieces at all. Only an approved [`ui.js`](#adding-to-the-page) can change them.
+A piece that tells you something waits for you or went wrong (`status`, the dots of tabs and chips, the overview's count and its sessions with their questions) can move but never hide: an agent writes `ui.json` without you seeing it, and a hidden question would leave a session waiting unseen. A file that hides one is refused. The questions and permissions of a session, and the dot of its row, are not pieces at all. Only an approved [`ui.js`](#adding-to-the-page) can change them.
 
 A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back. kindric turns the file into style rules, so the pieces drawn again later follow it too.
 

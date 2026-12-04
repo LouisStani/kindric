@@ -478,6 +478,54 @@ class PaneArrangedByUiFile(Journey):
         wait_until("the pane as it was", lambda: self.shape() == before or None)
 
 
+class InsideTheBarArrangedByUiFile(Journey):
+    """ui.json changes what a chip and a tab show, the tip and the welcome screen; the dot of a
+    chip never hides; without the file all is as it was."""
+
+    started = [("in-a-chip", "first task work:0")]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def write(self, settings: dict[str, Any]) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(json.dumps(settings))
+
+    def shape(self) -> dict[str, Any]:
+        return dict(self.driver.script("""const chip = document.querySelector('#chips li.chip:not(.more)');
+          const tab = document.querySelector('#tabs .tab');
+          const shown = (element) => getComputedStyle(element).display !== 'none';
+          const tip = document.getElementById('tip');
+          const hidden = tip.hidden;
+          tip.hidden = false;
+          const tipShown = shown(tip);
+          tip.hidden = hidden;
+          return { chipNumber: shown(chip.querySelector('.pos')), tabNumber: shown(tab.querySelector('.pos')),
+            titleFirst: chip.querySelector('.chip-title').getBoundingClientRect().left < chip.querySelector('.dot').getBoundingClientRect().left,
+            tip: tipShown, welcomeTitle: shown(document.querySelector('#welcome > h1')) }"""))
+
+    def test_chip_tab_tip_welcome_and_back(self) -> None:
+        driver = self.driver
+        wait_until("the session in the bar", lambda: "in-a-chip" in texts(driver, "#chips .chip-title") or None)
+        before = self.shape()
+        self.assertEqual(before, {"chipNumber": True, "tabNumber": True, "titleFirst": False, "tip": True, "welcomeTitle": True})
+
+        self.write({"bar-chip": {"number": {"shown": False}, "title": {"order": 0}}, "bar-tab": {"number": {"shown": False}},
+                    "tip": {"tip": {"shown": False}}, "welcome": {"title": {"shown": False}}})
+        wait_until("the bar arranged", lambda: not self.shape()["chipNumber"] or None)
+        self.assertEqual(self.shape(), {"chipNumber": False, "tabNumber": False, "titleFirst": True, "tip": False, "welcomeTitle": False})
+        driver.screenshot(os.path.join(OUT, "InsideTheBarArrangedByUiFile-arranged.png"))
+
+        self.write({"bar-chip": {"dot": {"shown": False}}})
+        wait_until("the dot never hides", lambda: "bar-chip.dot" in driver.text(driver.find("#status")) or None)
+
+        os.remove(UI_FILE)
+        wait_until("the bar as it was", lambda: self.shape() == before or None)
+
+
 UI_CODE = os.path.join(HOME, ".local/share/kindric/ui.js")
 UI_APPROVED = os.path.join(HOME, ".local/share/kindric/ui-approved.js")
 

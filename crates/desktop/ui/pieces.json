@@ -55,5 +55,29 @@
     "changed": { "selector": ".head-changed", "order": 5, "what": "how many files it changed" },
     "away": { "selector": ".head-away", "order": 6, "what": "until when the user is away" },
     "done": { "selector": ".head-done", "order": 7, "what": "\"✓ done\" once its turn ended" }
+  },
+  "bar-tab": {
+    "number": { "selector": ".tab > .pos", "order": 1, "what": "the number of a tab, its key with Ctrl+Shift" },
+    "name": { "selector": ".tab-name", "order": 2, "what": "the name of a tab" },
+    "count": { "selector": ".tab-count", "order": 3, "protected": true, "what": "on the overview's button, how many sessions need the user" },
+    "dot": { "selector": ".tab > .dot", "order": 4, "protected": true, "what": "the dot of a tab with a session waiting for the user" }
+  },
+  "bar-chip": {
+    "number": { "selector": ".chip > .pos", "order": 1, "what": "the number of a session, its key with Alt" },
+    "dot": { "selector": ".chip > .dot", "order": 2, "protected": true, "what": "the dot that says what the session does or that it waits" },
+    "title": { "selector": ".chip-title", "order": 3, "what": "the session's name" },
+    "messages": { "selector": ".chip > .badge:not(.kept)", "order": 4, "what": "its unread messages" },
+    "kept": { "selector": ".chip > .badge.kept", "order": 5, "what": "the files it kept for the user" }
+  },
+  "welcome": {
+    "title": { "selector": "#welcome > h1", "what": "\"get started\", above what is left to set up" },
+    "hint": { "selector": "#welcome > p", "what": "the line under the list, with its key" }
+  },
+  "quick": {
+    "title": { "selector": "#quick-title", "what": "the title of the screen that starts a session" },
+    "hint": { "selector": "#quick > p.muted", "what": "the line of keys at the bottom" }
+  },
+  "tip": {
+    "tip": { "selector": "#tip", "what": "the box that shows over a session's chip under the pointer" }
   }
 }
