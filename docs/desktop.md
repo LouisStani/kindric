@@ -296,7 +296,7 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 
 This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head) and `overview-row` (the row of a session). The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane) and `pane-head` (the line above a terminal). The pieces of the bar, in the order they show without the file:
 
 | Piece | What it is | Default order | Can hide |
 | --- | --- | --- | --- |

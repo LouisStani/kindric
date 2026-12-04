@@ -435,6 +435,49 @@ class OverviewArrangedByUiFile(Journey):
         wait_until("the page as it was", lambda: self.shape() == before or None)
 
 
+class PaneArrangedByUiFile(Journey):
+    """ui.json changes the head of a pane: a piece hides, another goes first; the whole head hides
+    and the terminal takes its room; without the file the pane is as it was."""
+
+    started = [("in-a-pane", "first task work:0")]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def write(self, settings: dict[str, Any]) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(json.dumps(settings))
+
+    def shape(self) -> dict[str, Any]:
+        return dict(self.driver.script("""const pane = document.querySelector('.pane.active') ?? document.querySelector('.pane');
+          const box = (css) => pane.querySelector(css).getBoundingClientRect();
+          const shown = (css) => getComputedStyle(pane.querySelector(css)).display !== 'none';
+          return { head: shown('.pane-head'), account: shown('.head-account'),
+            titleFirst: box('.head-title').left < box('.pane-head > .prompt').left, screen: box('.screen').height }"""))
+
+    def test_head_arranged_hidden_and_back(self) -> None:
+        driver = self.driver
+        wait_until("the session in the bar", lambda: "in-a-pane" in texts(driver, "#chips .chip-title") or None)
+        open_from_bar(driver, "in-a-pane")
+        before = self.shape()
+        self.assertEqual((before["head"], before["account"], before["titleFirst"]), (True, True, False))
+
+        self.write({"pane-head": {"account": {"shown": False}, "title": {"order": 0}}})
+        wait_until("the head arranged", lambda: not self.shape()["account"] or None)
+        self.assertTrue(self.shape()["titleFirst"])
+        driver.screenshot(os.path.join(OUT, "PaneArrangedByUiFile-head.png"))
+
+        self.write({"pane": {"head": {"shown": False}}})
+        wait_until("the head gone", lambda: not self.shape()["head"] or None)
+        self.assertGreater(self.shape()["screen"], before["screen"], "the terminal takes the head's room")
+
+        os.remove(UI_FILE)
+        wait_until("the pane as it was", lambda: self.shape() == before or None)
+
+
 UI_CODE = os.path.join(HOME, ".local/share/kindric/ui.js")
 UI_APPROVED = os.path.join(HOME, ".local/share/kindric/ui-approved.js")
 

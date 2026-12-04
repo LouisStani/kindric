@@ -42,5 +42,18 @@
     "context": { "selector": ".row-ctx", "what": "how full its context is" },
     "account": { "selector": ".row-account", "what": "its account" },
     "task": { "selector": ".row-task", "what": "the line under the row: the task in progress" }
+  },
+  "pane": {
+    "head": { "selector": ".pane-head", "what": "the line above each terminal, with the session's name and what it does" },
+    "images": { "selector": ".pane-images", "what": "the images of the session's last turn, over the top of its terminal" }
+  },
+  "pane-head": {
+    "prompt": { "selector": ".pane-head > .prompt", "order": 1, "what": "the \"~ $\" at the start of the line" },
+    "title": { "selector": ".head-title", "order": 2, "what": "the session's name" },
+    "account": { "selector": ".head-account", "order": 3, "what": "its account" },
+    "progress": { "selector": ".head-progress", "order": 4, "what": "what it does now, or how far its tasks are" },
+    "changed": { "selector": ".head-changed", "order": 5, "what": "how many files it changed" },
+    "away": { "selector": ".head-away", "order": 6, "what": "until when the user is away" },
+    "done": { "selector": ".head-done", "order": 7, "what": "\"✓ done\" once its turn ended" }
   }
 }
