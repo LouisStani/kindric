@@ -11,5 +11,9 @@ kindric-accounts.workspace = true
 notify = "8"
 # HTTP for the official MCP Registry (rustls with ring only, no second crypto provider).
 ureq = "3.5"
+# The list of known malicious packages is a .tar.gz of the ossf/malicious-packages repository
+# (known_malware.rs); its long paths need a reader of pax headers.
+flate2 = "1"
+tar = "0.4"
 serde.workspace = true
 serde_json.workspace = true

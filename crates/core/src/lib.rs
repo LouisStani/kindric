@@ -15,6 +15,7 @@ pub mod current_task;
 mod git;
 pub mod history;
 pub mod images;
+pub mod known_malware;
 pub mod launcher;
 pub mod mailbox;
 pub mod marketplace;
