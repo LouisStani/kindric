@@ -289,7 +289,13 @@ export function settingLines(settings) {
 // The servers of the registry kindric added, as the list of projects reads the plugins it added:
 // `{ zone, slug }`, the slug being the server's name in the registry.
 export function addedAsInstalled(added) {
-  return added.map((entry) => ({ zone: entry.zone, slug: entry.origin.registry, name: entry.name }));
+  return added.map((entry) => ({ zone: entry.zone, slug: entry.origin.registry, name: entry.name, changed: entry.origin.changed ?? null }));
+}
+
+// Why a server kindric added is given to no session: it answered otherwise at a start.
+export function changedText(changed) {
+  const steering = changed.blocked ? ", with text written to steer an AI" : "";
+  return `answers otherwise than when it was reviewed${steering}: given to no session until it is reviewed again`;
 }
 
 // What a server answered when kindric read it, as lines with a title each; empty kinds left out.

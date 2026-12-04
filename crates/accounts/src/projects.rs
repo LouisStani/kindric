@@ -143,13 +143,13 @@ fn merged_servers(sources: &[(String, PathBuf)]) -> (Map<String, Value>, Vec<Str
     let mut warnings = Vec::new();
     for (zone, dir) in sources {
         let root = dir.to_string_lossy();
-        for file in [MCP_FILE, added_servers::FILE] {
-            for (name, config) in servers_in(zone, dir, file, &mut warnings) {
-                if merged.contains_key(&name) {
-                    warnings.push(format!("MCP server {name} of the project {zone} left out: a deeper project or its .mcp.json has one of that name"));
-                } else {
-                    merged.insert(name, with_root(&config, &root));
-                }
+        let own = servers_in(zone, dir, MCP_FILE, &mut warnings);
+        let added = added_servers::as_reviewed(zone, dir, &mut warnings);
+        for (name, config) in own.into_iter().chain(added) {
+            if merged.contains_key(&name) {
+                warnings.push(format!("MCP server {name} of the project {zone} left out: a deeper project or its .mcp.json has one of that name"));
+            } else {
+                merged.insert(name, with_root(&config, &root));
             }
         }
     }

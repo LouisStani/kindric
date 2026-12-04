@@ -21,6 +21,7 @@ pub mod isolation;
 pub mod launch;
 pub mod marketplace;
 pub mod mcp;
+pub mod mcp_http;
 pub mod memory;
 pub mod opencode;
 pub mod opencode_project;

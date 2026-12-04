@@ -11,6 +11,7 @@ import {
   addable,
   addedAsInstalled,
   answerLines,
+  changedText,
   commandText,
   namespaceText,
   registryKind,
@@ -285,7 +286,7 @@ export class MarketplaceView {
     if (adding?.stage === "confirm") lines.push(this.confirm(item, adding));
     if (adding?.stage === "running") lines.push(element("p", "groups-note", `${reading}, then ${reviewOn(adding.account, this.usages)}: a minute or two`));
     if (adding?.stage === "done") lines.push(...this.outcome(adding));
-    if (!adding && item.server) lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none."));
+    if (!adding && item.server) lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none. At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session."));
     if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it goes into a project, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
     return lines;
   }
@@ -347,8 +348,9 @@ export class MarketplaceView {
     const box = element("div", "market-add");
     const row = element("div", "market-add-row");
     const choices = this.choices(plugin);
+    const held = new Set(addedAsInstalled(plugin.server ? this.added : []).filter((entry) => entry.slug === plugin.slug && entry.changed).map((entry) => entry.zone));
     for (const choice of choices.filter((entry) => entry.holds)) {
-      const chip = element("span", "market-group market-group-in", `✓ ${choice.zone}`);
+      const chip = held.has(choice.zone) ? element("span", "market-group market-group-in market-group-held", `! ${choice.zone}`) : element("span", "market-group market-group-in", `✓ ${choice.zone}`);
       const out = element("button", "groups-more", "×");
       out.type = "button";
       out.setAttribute("aria-label", `take ${plugin.name} out of ${choice.zone}`);
@@ -370,12 +372,29 @@ export class MarketplaceView {
     });
     row.append(button);
     box.append(row);
+    if (plugin.server) box.append(...this.changedLines(plugin, choices));
     if (open) box.append(this.pickList(plugin, choices.filter((choice) => !choice.holds)));
     const note = plugin.server
       ? "Claude Code, Codex and OpenCode sessions started in a folder of the project get it from their next start."
       : "Claude Code sessions started in a folder of the project get it from their next start; Codex and OpenCode do not.";
     box.append(element("p", "muted market-add-note", note));
     return box;
+  }
+
+  // The projects where a start found the server answering otherwise, each with a button to have it
+  // reviewed again on an account.
+  changedLines(plugin, choices) {
+    const added = addedAsInstalled(this.added).filter((entry) => entry.slug === plugin.slug && entry.changed);
+    return added.map((entry) => {
+      const line = element("p", "groups-project-warning", `${entry.zone}: ${changedText(entry.changed)} `);
+      const again = element("button", "groups-create market-again", "review again");
+      again.type = "button";
+      again.disabled = this.adding?.stage === "running";
+      const choice = choices.find((found) => found.zone === entry.zone);
+      again.addEventListener("click", () => choice && this.choose(plugin, choice));
+      line.append(again);
+      return line;
+    });
   }
 
   choices(plugin) {

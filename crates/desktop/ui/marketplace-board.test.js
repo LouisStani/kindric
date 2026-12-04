@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, addable, addedAsInstalled, answerLines, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, addedAsInstalled, answerLines, changedText, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -189,7 +189,11 @@ test("what a server asks for reads one line each, secrets marked", () => {
 
 test("the servers kindric added read as the plugins it added, and what a server answered as lines", () => {
   const added = [{ zone: "game", name: "weather", origin: { registry: "ai.example/weather", version: "1.0.0", account: "louis", reviewedAt: 1 } }];
-  assert.deepEqual(addedAsInstalled(added), [{ zone: "game", slug: "ai.example/weather", name: "weather" }]);
+  assert.deepEqual(addedAsInstalled(added), [{ zone: "game", slug: "ai.example/weather", name: "weather", changed: null }]);
+  const changed = [{ ...added[0], origin: { ...added[0].origin, changed: { at: 2, blocked: true } } }];
+  assert.deepEqual(addedAsInstalled(changed)[0].changed, { at: 2, blocked: true });
+  assert.equal(changedText({ at: 2, blocked: true }), "answers otherwise than when it was reviewed, with text written to steer an AI: given to no session until it is reviewed again");
+  assert.equal(changedText({ at: 2, blocked: false }), "answers otherwise than when it was reviewed: given to no session until it is reviewed again");
   assert.deepEqual(projectsHolding(addedAsInstalled(added), "ai.example/weather"), ["game"]);
   assert.deepEqual(answerLines({ tools: ["forecast", "alerts"], prompts: [], resources: ["cities"] }), [
     { title: "tools", items: ["forecast", "alerts"] },

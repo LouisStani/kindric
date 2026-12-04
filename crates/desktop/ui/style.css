@@ -2050,6 +2050,15 @@ button.market-group:hover:not(:disabled) {
   border-color: var(--done);
 }
 
+.market-group-held {
+  color: var(--waiting);
+  border-color: var(--waiting);
+}
+
+.market-again {
+  margin-left: 6px;
+}
+
 .market-confirm {
   display: flex;
   flex-direction: column;
