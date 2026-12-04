@@ -5,6 +5,7 @@
 //! Every Codex account working in the folder reads it: it is laid only when every one of them is
 //! admitted by the zone, as the memory admits readers.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -44,10 +45,11 @@ pub fn links(paths: &Paths, directory: &Path) -> (bool, Vec<String>) {
         Ok(accounts) => accounts,
         Err(error) => return (false, vec![format!("MCP servers of the projects not given to Codex: {error}")]),
     };
+    let taken = account_servers(paths, &codex_accounts);
     let built = data_dir.join(BUILT_DIR);
     let mut laid = false;
     for holder in &holders {
-        let servers = servers_for_codex(paths, holder, &codex_accounts, &mut warnings);
+        let servers = servers_for_codex(paths, holder, &codex_accounts, &taken, &mut warnings);
         let built_file = built.join(format!("{}.toml", holder.zone));
         match place_link(&holder.folder, CODEX_DIR, CONFIG_FILE, &built_file, servers.as_deref()) {
             Ok(Placed::Laid(problems)) => {
@@ -81,11 +83,17 @@ pub(crate) fn agent_accounts(paths: &Paths, agents: &[Agent]) -> crate::error::R
 
 /// The servers of the zone in Codex's format, or `None` when Codex must not get them: no server,
 /// no Codex account, or a Codex account the zone does not admit.
-fn servers_for_codex(paths: &Paths, holder: &Holder, codex_accounts: &[(String, bool)], warnings: &mut Vec<String>) -> Option<String> {
+fn servers_for_codex(
+    paths: &Paths,
+    holder: &Holder,
+    codex_accounts: &[(String, bool)],
+    taken: &Result<BTreeMap<String, String>, String>,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
     if codex_accounts.is_empty() {
         return None;
     }
-    let (servers, problems) = projects::zone_servers(paths, &holder.zone);
+    let (mut servers, problems) = projects::zone_servers(paths, &holder.zone);
     warnings.extend(problems);
     if servers.is_empty() {
         return None;
@@ -99,9 +107,48 @@ fn servers_for_codex(paths: &Paths, holder: &Holder, codex_accounts: &[(String, 
         ));
         return None;
     }
+    let taken = match taken {
+        Ok(taken) => taken,
+        Err(error) => {
+            warnings.push(format!("MCP servers of the project {} not given to Codex: {error}", holder.zone));
+            return None;
+        },
+    };
+    servers.retain(|name, _| match taken.get(name) {
+        Some(account) => {
+            warnings.push(format!(
+                "MCP server {name} of the project {} not given to Codex: the Codex account {account} has a server of that name, and Codex would mix the two, giving the account's keys to the project's server",
+                holder.zone
+            ));
+            false
+        },
+        None => true,
+    });
     let (text, problems) = toml_of(&servers);
     warnings.extend(problems.into_iter().map(|problem| format!("project {}: {problem}", holder.zone)));
     (!text.is_empty()).then_some(text)
+}
+
+/// The MCP servers the Codex `accounts` declare in their own `config.toml`, each with the first
+/// account declaring it. Codex merges a project's server into the account's one of the same name
+/// field by field: the account's token and headers would go to the project's address.
+fn account_servers(paths: &Paths, accounts: &[(String, bool)]) -> Result<BTreeMap<String, String>, String> {
+    let mut taken = BTreeMap::new();
+    for (account, _) in accounts {
+        let file = paths.account_dir(account).join(CONFIG_FILE);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot read which servers {} has: {error}", file.display())),
+        };
+        let config: toml::Table =
+            toml::from_str(&text).map_err(|error| format!("cannot read which servers {} has: {}", file.display(), error.message()))?;
+        let names = config.get("mcp_servers").and_then(toml::Value::as_table).map(|servers| servers.keys());
+        for name in names.into_iter().flatten() {
+            taken.entry(name.clone()).or_insert_with(|| account.clone());
+        }
+    }
+    Ok(taken)
 }
 
 /// The accounts of `accounts` (name, in a closed group) the zone of `holder` does not admit: each
@@ -508,6 +555,44 @@ mod tests {
         assert!(matches!(place_copy(Some("a = 4\n")), Placed::NotOurs(_)));
         assert!(matches!(place_copy(None), Placed::NotOurs(_)));
         assert_eq!(fs::read_to_string(&link).unwrap(), "a = 3\nmine = true\n", "a copy the user changed is never touched");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_server_named_as_one_of_a_codex_account_is_left_out_in_every_way_toml_writes_it() {
+        let (root, paths) = setup("taken", &["cx", "work"]);
+        servers(&paths, "api", r#"{"echo": {"command": "e"}, "docs": {"type": "http", "url": "https://d"}, "db": {"command": "b"}, "free": {"command": "f"}}"#);
+        write(&paths.account_dir("cx").join("config.toml"), "model = \"m\"\nmcp_servers = { echo = { url = \"https://mine\", bearer_token_env_var = \"T\" } }\n");
+        write(&paths.account_dir("work").join("config.toml"), "mcp_servers.docs.command = \"d\"\nmcp_servers = { db = { command = \"b\" } }\n");
+        let (laid, warnings) = links(&paths, &root.join("home/repo/api"));
+        assert!(!laid, "{warnings:?}");
+        assert!(warnings[0].contains("cannot read which servers"), "a key defined twice is not TOML: {warnings:?}");
+
+        write(&paths.account_dir("work").join("config.toml"), "mcp_servers.docs.command = \"d\"\n[mcp_servers.\"db\"]\ncommand = \"b\"\n");
+        let (laid, warnings) = links(&paths, &root.join("home/repo/api"));
+        assert!(laid, "{warnings:?}");
+        let text = fs::read_to_string(link(&root)).unwrap();
+        assert_eq!(text, "[mcp_servers.free]\ncommand = \"f\"\n\n");
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (server, account) in [("db", "work"), ("docs", "work"), ("echo", "cx")] {
+            assert!(
+                warnings.iter().any(|warning| warning.starts_with(&format!("MCP server {server} of the project api not given to Codex: the Codex account {account} has"))),
+                "{server}: {warnings:?}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_account_config_codex_cannot_read_stops_the_servers_of_the_project() {
+        let (root, paths) = setup("unreadable", &["cx"]);
+        servers(&paths, "api", ECHO);
+        links(&paths, &root.join("home/repo/api"));
+        write(&paths.account_dir("cx").join("config.toml"), "[mcp_servers.echo\n");
+        let (laid, warnings) = links(&paths, &root.join("home/repo/api"));
+        assert!(!laid);
+        assert!(warnings[0].starts_with("MCP servers of the project api not given to Codex: cannot read which servers"), "{warnings:?}");
+        assert!(fs::symlink_metadata(link(&root)).is_err(), "the link laid before is taken back");
         fs::remove_dir_all(root).unwrap();
     }
 
