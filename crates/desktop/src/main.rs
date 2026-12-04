@@ -1322,7 +1322,10 @@ fn write_ui_skill() -> Vec<String> {
         return not_written("no home folder".into());
     };
     match mailbox::data_dir() {
-        Ok(directory) => ui_skill::write(&ui_skill::folders(&home), &ui_skill::text(&directory.join(ui_file::FILE))),
+        Ok(directory) => match ui_skill::text(&directory.join(ui_file::FILE)) {
+            Ok(text) => ui_skill::write(&ui_skill::folders(&home), &text),
+            Err(error) => not_written(error),
+        },
         Err(error) => not_written(error.to_string()),
     }
 }

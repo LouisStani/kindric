@@ -372,6 +372,10 @@ class BarArrangedByUiFile(Journey):
         wait_until("the mistake said", lambda: "overveiw" in driver.text(driver.find("#status")) or None)
         self.assertFalse(self.overview_button_shown(), "a wrong file leaves the bar as it was")
 
+        self.write('{"bar": {"status": {"shown": false}}}')
+        wait_until("the notices never hide", lambda: "not hide" in driver.text(driver.find("#status")) or None)
+        self.assertFalse(self.overview_button_shown(), "a refused file leaves the bar as it was")
+
         os.remove(UI_FILE)
         wait_until("the overview's button back", self.overview_button_shown)
         self.assertFalse(self.brand_first())

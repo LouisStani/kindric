@@ -1,0 +1,9 @@
+{
+  "bar": {
+    "overview": { "selector": "#overview-tab", "order": 1, "what": "the \"0 overview\" button, with the number of sessions that need the user" },
+    "tabs": { "selector": "#tabs", "order": 2, "what": "the tabs of the projects, and \"other\"" },
+    "chips": { "selector": "#chips", "order": 3, "what": "the sessions of the tab the user is in" },
+    "brand": { "selector": "#brand", "order": 4, "what": "the app's name, where lasting errors also show" },
+    "status": { "selector": "#status", "order": 100, "protected": true, "what": "the app's notices and errors" }
+  }
+}

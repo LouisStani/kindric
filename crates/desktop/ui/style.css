@@ -67,10 +67,6 @@ body {
 }
 
 /* A piece of the bar that ui.json hides (ui-file.js). */
-.ui-hidden {
-  display: none !important;
-}
-
 #overview-tab {
   flex-shrink: 0;
   display: flex;

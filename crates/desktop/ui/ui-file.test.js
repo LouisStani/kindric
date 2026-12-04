@@ -2,44 +2,46 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyUi, PIECES } from "./ui-file.js";
+import { readFileSync } from "node:fs";
+import { applyUi, rulesOf } from "./ui-file.js";
 
-// Just enough of an element: its classes and its style.
-function piece() {
-  const classes = new Set();
-  return {
-    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), has: (name) => classes.has(name) },
-    style: { order: "" },
-  };
+const pieces = JSON.parse(readFileSync(new URL("./pieces.json", import.meta.url), "utf8"));
+
+// What Rust sends without ui.json: every piece of the list, shown, at its default place.
+function defaults() {
+  const zones = {};
+  for (const [zone, list] of Object.entries(pieces)) {
+    zones[zone] = Object.fromEntries(Object.entries(list).map(([name, { selector, order }]) => [name, { selector, shown: true, order }]));
+  }
+  return { zones };
 }
 
-function page() {
-  const found = new Map(Object.values(PIECES.bar).map((selector) => [selector, piece()]));
-  return { found, querySelector: (selector) => found.get(selector) ?? null };
-}
-
-const defaults = { bar: { overview: { shown: true, order: 1 }, tabs: { shown: true, order: 2 }, chips: { shown: true, order: 3 }, brand: { shown: true, order: 4 } } };
-
-test("a hidden piece is hidden and moved pieces take their order", () => {
-  const root = page();
-  applyUi({ bar: { ...defaults.bar, overview: { shown: false, order: 1 }, brand: { shown: true, order: -1 } } }, root);
-  assert.equal(root.found.get("#overview-tab").classList.has("ui-hidden"), true);
-  assert.equal(root.found.get("#brand").style.order, "-1");
-  assert.equal(root.found.get("#tabs").classList.has("ui-hidden"), false);
-  assert.equal(root.found.get("#tabs").style.order, "2");
+test("every piece gets its place, and only hidden ones are taken out", () => {
+  const ui = defaults();
+  ui.zones.bar.overview.shown = false;
+  ui.zones.bar.brand.order = -1;
+  const rules = rulesOf(ui);
+  assert.match(rules, /^#overview-tab \{ display: none !important; \}$/m);
+  assert.match(rules, /^#brand \{ order: -1 !important; \}$/m);
+  assert.match(rules, /^#tabs \{ order: 2 !important; \}$/m);
+  assert.equal(rules.match(/display: none/g).length, 1);
 });
 
-test("the defaults again show what was hidden", () => {
-  const root = page();
-  applyUi({ bar: { ...defaults.bar, chips: { shown: false, order: 3 } } }, root);
-  applyUi(defaults, root);
-  assert.equal(root.found.get("#chips").classList.has("ui-hidden"), false);
+test("the defaults hide nothing", () => {
+  assert.doesNotMatch(rulesOf(defaults()), /display/);
 });
 
-test("a piece missing from the page or from ui is left alone", () => {
-  const root = page();
-  root.found.delete("#brand");
-  applyUi({ bar: { tabs: { shown: false, order: 2 } } }, root);
-  assert.equal(root.found.get("#tabs").classList.has("ui-hidden"), true);
-  assert.equal(root.found.get("#chips").style.order, "");
+test("the sheet holds the rules of the last file only", () => {
+  const sheet = { text: "", replaceSync(text) { this.text = text; } };
+  const hidden = defaults();
+  hidden.zones.bar.chips.shown = false;
+  applyUi(hidden, sheet);
+  assert.match(sheet.text, /#chips \{ display: none/);
+  applyUi(defaults(), sheet);
+  assert.doesNotMatch(sheet.text, /display/);
+});
+
+test("an order that is not a number does not become CSS", () => {
+  const ui = { zones: { bar: { tabs: { selector: "#tabs", shown: true, order: "1; } body { display: none" } } } };
+  assert.equal(rulesOf(ui), "#tabs { order: NaN !important; }");
 });
