@@ -862,7 +862,7 @@ dialog::backdrop {
   background: rgb(0 0 0 / 55%);
 }
 
-#new-form, #project-form, #rename-form, #away-form, #hide-form {
+#new-form, #project-form, #rename-form, #away-form, #hide-form, #ui-code-form {
   display: grid;
   gap: 10px;
 }
@@ -982,6 +982,26 @@ input:focus, select:focus {
 #hide-question {
   margin: 0;
   color: var(--muted);
+}
+
+/* The code of ui.js, read before it runs: wide enough for a line of code. */
+#ui-code {
+  width: min(760px, 90vw);
+}
+
+#ui-code-about {
+  margin: 0;
+  color: var(--muted);
+}
+
+#ui-code-text {
+  max-height: 50vh;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  background: var(--surface);
+  font: 12px var(--font);
+  white-space: pre;
 }
 
 .buttons {

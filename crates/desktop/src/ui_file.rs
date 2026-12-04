@@ -90,11 +90,14 @@ pub fn read(dir: &Path) -> Result<Ui, String> {
     }
 }
 
-/// Whether `event` writes, replaces or removes `ui.json`. Reads are left out: notify reports them
+/// The files whose changes the page follows: `ui.json`, and `ui.js` for its additions (`ui_code`).
+const FOLLOWED: [&str; 2] = [FILE, crate::ui_code::FILE];
+
+/// Whether `event` writes, replaces or removes a file of `FOLLOWED`. Reads are left out: notify reports them
 /// too on Linux, and the page reading the file after each change would wake itself up forever.
 fn touches_the_file(event: &Event) -> bool {
     let kind = event.kind;
-    (kind.is_create() || kind.is_modify() || kind.is_remove()) && event.paths.iter().any(|path| path.file_name().is_some_and(|name| name == FILE))
+    (kind.is_create() || kind.is_modify() || kind.is_remove()) && event.paths.iter().any(|path| path.file_name().is_some_and(|name| FOLLOWED.iter().any(|followed| name == *followed)))
 }
 
 /// The data directory watched for `ui.json`; `changes` gets one message per write.
@@ -194,6 +197,8 @@ mod tests {
         assert!(touches_the_file(&event(EventKind::Create(CreateKind::File), FILE)));
         assert!(touches_the_file(&event(EventKind::Remove(RemoveKind::File), FILE)));
         assert!(touches_the_file(&event(EventKind::Modify(ModifyKind::Name(RenameMode::To)), FILE)));
+        assert!(touches_the_file(&event(EventKind::Modify(ModifyKind::Any), crate::ui_code::FILE)));
+        assert!(!touches_the_file(&event(EventKind::Modify(ModifyKind::Any), "ui-approved.js")));
         assert!(!touches_the_file(&event(EventKind::Access(AccessKind::Read), FILE)));
         assert!(!touches_the_file(&event(EventKind::Modify(ModifyKind::Any), "settings.json")));
     }

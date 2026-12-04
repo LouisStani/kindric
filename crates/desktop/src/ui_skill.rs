@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ui_file;
+use crate::{ui_code, ui_file};
 
 pub const NAME: &str = "kindric-ui";
 
@@ -35,17 +35,20 @@ pub fn text(ui_file: &Path) -> String {
         .collect();
     let path = ui_file.display();
     let file = ui_file::FILE;
+    let code_path = ui_file.with_file_name(ui_code::FILE);
+    let code_path = code_path.display();
+    let code = ui_code::FILE;
     format!(
         r#"---
 name: {NAME}
-description: Change how kindric's desktop app looks, by writing its {file}. Use when the user asks to hide, show, move or rearrange something in the kindric window (for example the overview button, the tabs, the sessions bar, the app name).
+description: Change kindric's desktop app, by writing its {file} (hide, show, move the pieces of the top bar) or its {code} (add or change what the window shows or does). Use when the user asks to change something in the kindric window (for example the overview button, the tabs, the sessions bar, the app name, a new button or behavior).
 ---
 
 # Changing kindric's page
 
 kindric reads `{path}` at start and again each time the file is saved, replaced or removed. Only the user, or you for them, writes it: kindric never writes it. Do not edit kindric's code, its binaries or its `settings.json` to change the page.
 
-Only the top bar can be changed for now. If the user asks for something else, say it is not possible yet.
+`{file}` arranges the top bar. Anything else goes in `{code_path}` (see "Adding to the page" below). Use `{file}` whenever it can do what the user asks: it is checked, and it does not break when kindric is updated.
 
 ## Format
 
@@ -77,6 +80,22 @@ A piece not named keeps its default. Removing a line, or the whole file, gives t
 3. Tell the user what changed. You cannot see the window: ask them to look at it.
 
 A file kindric cannot take changes nothing on the page. A notice under the bar then says what is wrong and lists the names kindric knows; when the file is taken, it says "{file} applied". If the user reports such a notice, fix the file from it.
+
+## Adding to the page
+
+`{code_path}` is a JavaScript module that kindric runs in its main window, with all of it: the page's elements, and every command of kindric through `window.__TAURI__.core.invoke` (it can read the sessions and type in them). kindric's element ids and commands are not a promised interface: an update of kindric may break the file.
+
+kindric does not run it on its own: each new or changed version is shown to the user in a window, and runs only once they choose "run it". A version approved while another one already runs starts at kindric's next start. Removing the file runs nothing from the next start, and takes its approval away.
+
+- One file only: it cannot import other files, and it has no network.
+- Styles: set them through `element.style` in the code. A `<style>` tag or a `style="…"` attribute is blocked by the page's security policy.
+- It may run again at each start: do not add the same element twice.
+
+Steps:
+
+1. Read `{code_path}` first if it exists, and keep what the user already has.
+2. Write the whole file.
+3. Tell the user what it does, and that kindric shows it in a window "{code}" before it runs: they choose "run it" there. You cannot see the window: ask them to look at it. An error when it loads shows under the bar.
 "#
     )
 }
@@ -120,6 +139,9 @@ mod tests {
     fn the_skill_names_every_piece_and_only_those() {
         assert_eq!(WHAT.map(|(name, _)| name), ui_file::BAR);
         let text = text(Path::new("/data/kindric/ui.json"));
+        // Built as the skill builds it: under Windows the file name joins with `\`.
+        let code = Path::new("/data/kindric/ui.json").with_file_name(ui_code::FILE);
+        assert!(text.contains(&format!("`{}`", code.display())), "the skill gives the path of ui.js");
         assert!(text.starts_with(&format!("---\nname: {NAME}\ndescription: ")));
         assert!(text.contains("`/data/kindric/ui.json`"));
         for (order, name) in (1..).zip(ui_file::BAR) {

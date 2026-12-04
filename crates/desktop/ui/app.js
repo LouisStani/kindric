@@ -22,9 +22,10 @@ import { StatsWindow } from "./stats-window.js";
 import { GroupsPage } from "./groups-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
+import { followUiCode } from "./ui-code.js";
 import { statusOf } from "./status.js";
 
-const { invoke } = window.__TAURI__.core;
+const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 let lastView = { loaded: false, accounts: [], sessions: [], errors: [] };
@@ -703,15 +704,21 @@ async function cycleProjectTheme() {
   setStatus(`${project.name}: ${theme ?? `kindric's theme (${currentTheme})`}`);
 }
 
-// ui.json, at start and each time it changes (ui-file.js). A file that does not load leaves the
-// page as it was and says why, so that whoever wrote it sees what to fix.
+// ui.json, at start and each time it or ui.js changes (ui-file.js). A file that does not load
+// leaves the page as it was and says why, so that whoever wrote it sees what to fix. "applied"
+// is said only when the arrangement changed: the same letter comes for ui.js.
+let appliedUi = null;
 async function readUi(changed = true) {
   try {
-    applyUi(await invoke("ui_settings"));
-    if (changed) setStatus("ui.json applied");
+    const ui = await invoke("ui_settings");
+    applyUi(ui);
+    const text = JSON.stringify(ui);
+    if (changed && text !== appliedUi) setStatus("ui.json applied");
+    appliedUi = text;
   } catch (error) {
     setStatus(`${error}`);
   }
+  await followCode();
 }
 
 // Ctrl+Shift+E: the next theme, kept for the next launch. A theme.json that does not load
@@ -1359,6 +1366,9 @@ const overview = new Overview(document.getElementById("overview"), {
       .catch(setStatus),
   onSetup: openHelp,
 });
+
+// ui.js, the user's additions, run once approved (ui-code.js).
+const followCode = followUiCode({ invoke, convertFileSrc, say: setStatus });
 
 // Terminal output and the list of sessions, kept by Rust until taken (outbox.rs).
 const outbox = new Outbox(() => invoke("take_outbox"), (view) => render(view), 1000, readUi);
