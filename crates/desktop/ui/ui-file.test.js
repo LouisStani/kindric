@@ -11,7 +11,7 @@ const pieces = JSON.parse(readFileSync(new URL("./pieces.json", import.meta.url)
 function defaults() {
   const zones = {};
   for (const [zone, list] of Object.entries(pieces)) {
-    zones[zone] = Object.fromEntries(Object.entries(list).map(([name, { selector, order }]) => [name, { selector, shown: true, order }]));
+    zones[zone] = Object.fromEntries(Object.entries(list).map(([name, { selector, order }]) => [name, { selector, shown: true, order: order ?? null, width: null }]));
   }
   return { zones };
 }
@@ -44,4 +44,15 @@ test("the sheet holds the rules of the last file only", () => {
 test("an order that is not a number does not become CSS", () => {
   const ui = { zones: { bar: { tabs: { selector: "#tabs", shown: true, order: "1; } body { display: none" } } } };
   assert.equal(rulesOf(ui), "#tabs { order: NaN !important; }");
+});
+
+test("a piece that keeps its place gets no order, and a width only when set", () => {
+  const ui = defaults();
+  ui.zones["overview-row"].account.shown = false;
+  ui.zones.overview.side.width = 200;
+  const rules = rulesOf(ui);
+  assert.doesNotMatch(rules, /\.row-account \{ order/);
+  assert.match(rules, /^\.row-account \{ display: none !important; \}$/m);
+  assert.match(rules, /^\.control-side \{ width: 200px !important; \}$/m);
+  assert.equal(rules.match(/width:/g).length, 1);
 });

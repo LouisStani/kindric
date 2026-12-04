@@ -385,6 +385,56 @@ class BarArrangedByUiFile(Journey):
         self.assertFalse(self.overview_button_shown(), "hidden from the start")
 
 
+class OverviewArrangedByUiFile(Journey):
+    """ui.json changes the overview page: a column of the rows hides and leaves its place, the
+    side column takes another width, the head and the side reorder; moving a column of a row is
+    refused and said; without the file the page is as it was."""
+
+    started = [("alpha", "first task work:0")]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def write(self, settings: dict[str, Any]) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(json.dumps(settings))
+
+    def shape(self) -> dict[str, Any]:
+        return dict(self.driver.script("""const box = (css) => document.querySelector(css)?.getBoundingClientRect();
+          const account = document.querySelector('article.control-row .row-account');
+          return { account: account ? getComputedStyle(account).display : 'missing', side: box('.control-side').width,
+            actionsFirst: box('.control-actions').top < box('.control-title').top,
+            accountsFirst: box('.control-side-title').top < box('.control-projects').top,
+            name: box('article.control-row .row-name').left }"""))
+
+    def test_hidden_wider_reordered_refused_and_back(self) -> None:
+        driver = self.driver
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center", lambda: not overview_hidden(driver))
+        wait_until("the row of the session", lambda: texts(driver, "article.control-row .row-name") == ["alpha"])
+        before = self.shape()
+        self.assertEqual((before["side"], before["actionsFirst"], before["accountsFirst"]), (250, False, False))
+        self.assertNotEqual(before["account"], "none")
+
+        self.write({"overview": {"side": {"width": 180}}, "overview-row": {"account": {"shown": False}},
+                    "overview-head": {"actions": {"order": 0}}, "overview-side": {"accounts": {"order": 0}}})
+        wait_until("the page arranged", lambda: self.shape()["side"] == 180 or None)
+        arranged = self.shape()
+        self.assertEqual((arranged["account"], arranged["actionsFirst"], arranged["accountsFirst"]), ("none", True, True))
+        self.assertEqual(arranged["name"] - before["name"], -70, "the rows follow the narrower column, the name keeps its column")
+        driver.screenshot(os.path.join(OUT, "OverviewArrangedByUiFile-arranged.png"))
+
+        self.write({"overview-row": {"account": {"order": 1}}})
+        wait_until("the refusal said", lambda: "keeps its place" in driver.text(driver.find("#status")) or None)
+        self.assertEqual(self.shape()["side"], 180, "a refused file leaves the page as it was")
+
+        os.remove(UI_FILE)
+        wait_until("the page as it was", lambda: self.shape() == before or None)
+
+
 UI_CODE = os.path.join(HOME, ".local/share/kindric/ui.js")
 UI_APPROVED = os.path.join(HOME, ".local/share/kindric/ui-approved.js")
 

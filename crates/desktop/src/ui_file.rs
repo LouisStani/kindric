@@ -17,8 +17,8 @@ pub const FILE: &str = "ui.json";
 /// The pieces of the page, by zone: where each one is, what it is, its place without `ui.json`.
 const PIECES: &str = include_str!("../ui/pieces.json");
 
-/// What a piece takes.
-const OPTIONS: [&str; 2] = ["shown", "order"];
+/// What a piece may take.
+const OPTIONS: [&str; 3] = ["shown", "order", "width"];
 
 /// `order` goes from -ORDER_LIMIT to ORDER_LIMIT.
 const ORDER_LIMIT: i64 = 99;
@@ -29,8 +29,13 @@ const ORDER_LIMIT: i64 = 99;
 pub struct Spec {
     /// The CSS selector of its elements.
     pub selector: String,
-    /// Its place among the pieces of its zone without `ui.json`.
-    pub order: i64,
+    /// Its place among the pieces of its zone without `ui.json`; none for a piece that sits in a
+    /// fixed place (a column of a row), which can only hide.
+    #[serde(default)]
+    pub order: Option<i64>,
+    /// The smallest and largest width it may take, in pixels; none for a piece of its own size.
+    #[serde(default)]
+    pub width: Option<[i64; 2]>,
     /// What it is, for the skill.
     pub what: String,
     /// It tells the user that something waits or went wrong: it moves, it never hides (645).
@@ -47,10 +52,11 @@ pub fn zones() -> Result<Zones, String> {
     serde_json::from_str(PIECES).map_err(|error| format!("kindric's own list of the page's pieces is broken: {error}"))
 }
 
-/// The pieces of `zone` in their default order.
+/// The pieces of `zone` in their default order, those without one last, as `pieces.json` names
+/// them.
 pub fn in_order(pieces: &BTreeMap<String, Spec>) -> Vec<(&String, &Spec)> {
     let mut sorted: Vec<_> = pieces.iter().collect();
-    sorted.sort_by_key(|(_, spec)| spec.order);
+    sorted.sort_by_key(|(_, spec)| (spec.order.is_none(), spec.order));
     sorted
 }
 
@@ -59,7 +65,9 @@ pub fn in_order(pieces: &BTreeMap<String, Spec>) -> Vec<(&String, &Spec)> {
 pub struct Piece {
     pub selector: String,
     pub shown: bool,
-    pub order: i64,
+    pub order: Option<i64>,
+    /// Pixels; none keeps the page's own width.
+    pub width: Option<i64>,
 }
 
 /// Every piece with what applies to it: the page sets them all, so a line removed from the file
@@ -74,7 +82,7 @@ impl Ui {
         let zones = zones
             .iter()
             .map(|(zone, pieces)| {
-                let pieces = pieces.iter().map(|(name, spec)| (name.clone(), Piece { selector: spec.selector.clone(), shown: true, order: spec.order })).collect();
+                let pieces = pieces.iter().map(|(name, spec)| (name.clone(), Piece { selector: spec.selector.clone(), shown: true, order: spec.order, width: None })).collect();
                 (zone.clone(), pieces)
             })
             .collect();
@@ -122,9 +130,21 @@ pub fn parse(json: &str) -> Result<Ui, String> {
                         }
                     },
                     "order" => {
-                        piece.order = value.as_i64().filter(|order| order.abs() <= ORDER_LIMIT).ok_or_else(|| {
+                        if spec.order.is_none() {
+                            return Err(format!("{FILE}: {zone}.{name} keeps its place (it can only hide): remove its \"order\""));
+                        }
+                        let order = value.as_i64().filter(|order| order.abs() <= ORDER_LIMIT).ok_or_else(|| {
                             format!("{FILE}: {zone}.{name}.order must be a whole number from -{ORDER_LIMIT} to {ORDER_LIMIT}, not {value}")
-                        })?
+                        })?;
+                        piece.order = Some(order);
+                    },
+                    "width" => {
+                        let [least, most] = spec.width.ok_or_else(|| format!("{FILE}: {zone}.{name} has no width to set: remove its \"width\""))?;
+                        let width = value
+                            .as_i64()
+                            .filter(|width| (least..=most).contains(width))
+                            .ok_or_else(|| format!("{FILE}: {zone}.{name}.width must be a whole number of pixels from {least} to {most}, not {value}"))?;
+                        piece.width = Some(width);
                     },
                     _ => return Err(unknown(&format!("option of {zone}.{name}"), option, &OPTIONS)),
                 }
@@ -186,7 +206,7 @@ mod tests {
 
     fn piece(ui: &Ui, name: &str) -> (bool, i64) {
         let piece = ui.piece("bar", name).unwrap();
-        (piece.shown, piece.order)
+        (piece.shown, piece.order.unwrap())
     }
 
     #[test]
@@ -217,13 +237,42 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_of_a_row_hides_but_keeps_its_place() {
+        let ui = parse(r#"{"overview-row": {"account": {"shown": false}}}"#).unwrap();
+        let account = ui.piece("overview-row", "account").unwrap();
+        assert_eq!((account.shown, account.order), (false, None));
+        let moved = parse(r#"{"overview-row": {"account": {"order": 1}}}"#).unwrap_err();
+        assert!(moved.contains("overview-row.account keeps its place"), "{moved}");
+    }
+
+    #[test]
+    fn a_width_only_for_a_piece_that_takes_one_and_within_its_limits() {
+        let ui = parse(r#"{"overview": {"side": {"width": 200}}}"#).unwrap();
+        assert_eq!(ui.piece("overview", "side").unwrap().width, Some(200));
+        assert_eq!(parse("{}").unwrap().piece("overview", "side").unwrap().width, None);
+        for json in [r#"{"overview": {"side": {"width": 159}}}"#, r#"{"overview": {"side": {"width": 601}}}"#, r#"{"overview": {"side": {"width": "200px"}}}"#] {
+            let refused = parse(json).unwrap_err();
+            assert!(refused.contains("from 160 to 600"), "{refused}");
+        }
+        let none = parse(r#"{"overview": {"hint": {"width": 300}}}"#).unwrap_err();
+        assert!(none.contains("overview.hint has no width"), "{none}");
+    }
+
+    #[test]
+    fn the_sessions_and_their_questions_never_hide() {
+        let refused = parse(r#"{"overview": {"sessions": {"shown": false}}}"#).unwrap_err();
+        assert!(refused.contains("not hide"), "{refused}");
+        assert!(parse(r#"{"overview": {"sessions": {"order": -1}}}"#).is_ok());
+    }
+
+    #[test]
     fn an_unknown_name_is_refused_with_the_known_ones() {
         let zone = parse(r#"{"top": {}}"#).unwrap_err();
         assert!(zone.contains("\"top\"") && zone.contains("known: bar"), "{zone}");
         let name = parse(r#"{"bar": {"overveiw": {"shown": false}}}"#).unwrap_err();
         assert!(name.contains("\"overveiw\"") && name.contains("overview, tabs, chips, brand, status"), "{name}");
         let option = parse(r#"{"bar": {"tabs": {"hidden": true}}}"#).unwrap_err();
-        assert!(option.contains("\"hidden\"") && option.contains("shown, order"), "{option}");
+        assert!(option.contains("\"hidden\"") && option.contains("shown, order, width"), "{option}");
     }
 
     #[test]
@@ -257,6 +306,31 @@ mod tests {
         text
     }
 
+    /// The `#id` and `.class` of a selector such as `.row-line > .dot, #tabs`.
+    fn selector_tokens(selector: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        let mut current = String::new();
+        for character in selector.chars() {
+            if character == '#' || character == '.' {
+                if current.len() > 1 {
+                    tokens.push(std::mem::take(&mut current));
+                }
+                current = character.to_string();
+            } else if !current.is_empty() && (character.is_ascii_alphanumeric() || character == '-' || character == '_') {
+                current.push(character);
+            } else if !current.is_empty() {
+                if current.len() > 1 {
+                    tokens.push(std::mem::take(&mut current));
+                }
+                current.clear();
+            }
+        }
+        if current.len() > 1 {
+            tokens.push(current);
+        }
+        tokens
+    }
+
     #[test]
     fn every_piece_of_the_list_is_on_the_page() {
         let page = page_text();
@@ -264,13 +338,20 @@ mod tests {
             assert!(!pieces.is_empty(), "{zone} has no piece");
             for (name, spec) in pieces {
                 let selector = spec.selector.as_str();
-                let found = match (selector.strip_prefix('#'), selector.strip_prefix('.')) {
-                    (Some(id), _) => page.contains(&format!("id=\"{id}\"")),
-                    (_, Some(class)) => page.contains(&format!("\"{class}")) || page.contains(&format!(" {class}\"")) || page.contains(&format!(" {class} ")),
-                    _ => false,
-                };
-                assert!(found, "{zone}.{name}: {selector} is not on the page (only #id and .class are taken)");
-                assert!(!spec.what.is_empty() && spec.order.abs() <= 100, "{zone}.{name}");
+                let tokens = selector_tokens(selector);
+                assert!(!tokens.is_empty(), "{zone}.{name}: {selector} names no #id or .class");
+                for token in tokens {
+                    let found = match (token.strip_prefix('#'), token.strip_prefix('.')) {
+                        (Some(id), _) => page.contains(&format!("id=\"{id}\"")),
+                        (_, Some(class)) => page.contains(&format!("\"{class}")) || page.contains(&format!(" {class}\"")) || page.contains(&format!(" {class} ")) || page.contains(&format!(" {class}`")),
+                        _ => false,
+                    };
+                    assert!(found, "{zone}.{name}: {token} of {selector} is not on the page");
+                }
+                assert!(!spec.what.is_empty() && spec.order.is_none_or(|order| order.abs() <= 100), "{zone}.{name}");
+                if let Some([least, most]) = spec.width {
+                    assert!(0 < least && least < most, "{zone}.{name}");
+                }
             }
         }
     }
