@@ -139,7 +139,9 @@ mod tests {
     fn the_skill_names_every_piece_and_only_those() {
         assert_eq!(WHAT.map(|(name, _)| name), ui_file::BAR);
         let text = text(Path::new("/data/kindric/ui.json"));
-        assert!(text.contains("`/data/kindric/ui.js`"), "the skill gives the path of ui.js");
+        // Built as the skill builds it: under Windows the file name joins with `\`.
+        let code = Path::new("/data/kindric/ui.json").with_file_name(ui_code::FILE);
+        assert!(text.contains(&format!("`{}`", code.display())), "the skill gives the path of ui.js");
         assert!(text.starts_with(&format!("---\nname: {NAME}\ndescription: ")));
         assert!(text.contains("`/data/kindric/ui.json`"));
         for (order, name) in (1..).zip(ui_file::BAR) {
