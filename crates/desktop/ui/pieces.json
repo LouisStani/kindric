@@ -1,0 +1,104 @@
+{
+  "bar": {
+    "overview": { "selector": "#overview-tab", "order": 1, "what": "the \"0 overview\" button, with the number of sessions that need the user" },
+    "tabs": { "selector": "#tabs", "order": 2, "what": "the tabs of the projects, and \"other\"" },
+    "chips": { "selector": "#chips", "order": 3, "what": "the sessions of the tab the user is in" },
+    "brand": { "selector": "#brand", "order": 4, "what": "the app's name, where lasting errors also show" },
+    "status": { "selector": "#status", "order": 100, "protected": true, "what": "the app's notices and errors" }
+  },
+  "overview": {
+    "side": { "selector": ".control-side", "width": [160, 600], "what": "the left column of the overview page (projects and accounts), 250 px wide by default" },
+    "setup": { "selector": ".control-setup", "order": 1, "protected": true, "what": "the line that says what is left to set up" },
+    "head": { "selector": ".control-head", "order": 2, "what": "the head of the page: its title, what it counts, its buttons" },
+    "sessions": { "selector": ".control-body", "order": 3, "protected": true, "what": "the sessions, with their questions and permissions" },
+    "hint": { "selector": ".overview-hint", "order": 4, "what": "the line of keys at the bottom" }
+  },
+  "overview-side": {
+    "projects": { "selector": ".control-projects", "order": 1, "what": "the list of projects, with a dot per session" },
+    "accounts": { "selector": ".control-side-title, .account-card", "order": 2, "what": "the accounts, a card each, with their limits" },
+    "add-project": { "selector": ".control-add", "what": "the \"+ add a project\" button" },
+    "account-provider": { "selector": ".account-provider", "what": "where the model of an account comes from" },
+    "account-limits": { "selector": ".account-line", "what": "the bars of an account's limits" },
+    "account-notes": { "selector": ".account-note", "what": "the notes of an account, such as when its limit starts again" }
+  },
+  "overview-head": {
+    "title": { "selector": ".control-title", "order": 1, "what": "the name of the project, and its folder" },
+    "summary": { "selector": ".control-summary", "order": 2, "what": "how many sessions work, wait or rest" },
+    "actions": { "selector": ".control-actions", "order": 3, "what": "the buttons and the project's figures" },
+    "directory": { "selector": ".control-directory", "what": "the folder of the project, beside its name" },
+    "new-session": { "selector": ".control-actions .new-session", "what": "the \"+ new session\" button" },
+    "prompt-all": { "selector": ".control-actions .prompt-all-toggle", "what": "the \"prompt all\" button" },
+    "figures": { "selector": ".control-figures", "what": "what the project's sessions changed, its worktrees and its artifacts" }
+  },
+  "overview-row": {
+    "name": { "selector": ".row-name", "what": "the session's name" },
+    "doing": { "selector": ".row-doing-text", "what": "what the session does now" },
+    "tasks": { "selector": ".row-badge.tasks", "what": "how far its task list is, and the time left" },
+    "messages": { "selector": ".row-badge.messages", "what": "its unread messages" },
+    "files": { "selector": ".row-badge.files", "what": "the files it changed" },
+    "keeps": { "selector": ".row-badge.keeps", "what": "\"keeps working meanwhile\", beside a question" },
+    "kept": { "selector": ".row-kept", "what": "the files it kept for the user" },
+    "thumbnail": { "selector": ".row-thumb", "what": "the small picture of the last image it kept" },
+    "context": { "selector": ".row-ctx", "what": "how full its context is" },
+    "account": { "selector": ".row-account", "what": "its account" },
+    "task": { "selector": ".row-task", "what": "the line under the row: the task in progress" }
+  },
+  "pane": {
+    "head": { "selector": ".pane-head", "what": "the line above each terminal, with the session's name and what it does" },
+    "images": { "selector": ".pane-images", "what": "the images of the session's last turn, over the top of its terminal" }
+  },
+  "pane-head": {
+    "prompt": { "selector": ".pane-head > .prompt", "order": 1, "what": "the \"~ $\" at the start of the line" },
+    "title": { "selector": ".head-title", "order": 2, "what": "the session's name" },
+    "account": { "selector": ".head-account", "order": 3, "what": "its account" },
+    "progress": { "selector": ".head-progress", "order": 4, "what": "what it does now, or how far its tasks are" },
+    "changed": { "selector": ".head-changed", "order": 5, "what": "how many files it changed" },
+    "away": { "selector": ".head-away", "order": 6, "what": "until when the user is away" },
+    "done": { "selector": ".head-done", "order": 7, "what": "\"✓ done\" once its turn ended" }
+  },
+  "bar-tab": {
+    "number": { "selector": ".tab > .pos", "order": 1, "what": "the number of a tab, its key with Ctrl+Shift" },
+    "name": { "selector": ".tab-name", "order": 2, "what": "the name of a tab" },
+    "count": { "selector": ".tab-count", "order": 3, "protected": true, "what": "on the overview's button, how many sessions need the user" },
+    "dot": { "selector": ".tab > .dot", "order": 4, "protected": true, "what": "the dot of a tab with a session waiting for the user" }
+  },
+  "bar-chip": {
+    "number": { "selector": ".chip > .pos", "order": 1, "what": "the number of a session, its key with Alt" },
+    "dot": { "selector": ".chip > .dot", "order": 2, "protected": true, "what": "the dot that says what the session does or that it waits" },
+    "title": { "selector": ".chip-title", "order": 3, "what": "the session's name" },
+    "messages": { "selector": ".chip > .badge:not(.kept)", "order": 4, "what": "its unread messages" },
+    "kept": { "selector": ".chip > .badge.kept", "order": 5, "what": "the files it kept for the user" }
+  },
+  "welcome": {
+    "title": { "selector": "#welcome > h1", "what": "\"get started\", above what is left to set up" },
+    "hint": { "selector": "#welcome > p", "what": "the line under the list, with its key" }
+  },
+  "quick": {
+    "title": { "selector": "#quick-title", "what": "the title of the screen that starts a session" },
+    "hint": { "selector": "#quick > p.muted", "what": "the line of keys at the bottom" }
+  },
+  "tip": {
+    "tip": { "selector": "#tip", "what": "the box that shows over a session's chip under the pointer" }
+  },
+  "windows": {
+    "titles": { "selector": "dialog h1", "what": "the title at the top of every window" },
+    "hints": { "selector": "#quick-launch > p.muted, .artifacts-hint, .usage-hint", "what": "the line of keys at the bottom of the windows (artifacts, worktrees, changed files, usage, stats, groups, new session)" }
+  },
+  "settings": {
+    "categories": { "selector": ".settings-categories", "what": "the list of categories on the left (Up and Down still go through them)" },
+    "memory": { "selector": ".settings-section[data-category=\"memory\"], .settings-categories > [data-category=\"memory\"]", "what": "the memory category, and its line in the list" },
+    "sessions": { "selector": ".settings-section[data-category=\"sessions\"], .settings-categories > [data-category=\"sessions\"]", "what": "the sessions category, and its line in the list" },
+    "shortcuts": { "selector": ".settings-section[data-category=\"shortcuts\"], .settings-categories > [data-category=\"shortcuts\"]", "what": "the shortcuts category, and its line in the list" }
+  },
+  "groups": {
+    "groups": { "selector": ".groups-view[data-view=\"groups\"], .groups-groups", "what": "the groups view, and its tab (F5 skips a hidden view)" },
+    "projects": { "selector": ".groups-view[data-view=\"projects\"], .groups-projects", "what": "the projects view, and its tab" },
+    "session": { "selector": ".groups-view[data-view=\"session\"], .groups-session", "what": "the \"a session\" view, and its tab" },
+    "marketplace": { "selector": ".groups-view[data-view=\"marketplace\"], .groups-market", "what": "the marketplace view, and its tab" },
+    "intros": { "selector": ".groups-projects-intro", "what": "the sentence at the top of the groups and projects views" }
+  },
+  "atlas": {
+    "cartouche": { "selector": ".atlas-cartouche", "what": "\"~ $ memory atlas\" and its count, top left" },
+    "legend": { "selector": ".atlas-legend", "what": "the legend of the map" }
+  }
+}

@@ -9,6 +9,7 @@ import { expiresWithin, inHowLong, timeLeft } from "./expiry.js";
 import { logIn } from "./helper.js";
 import { purgeQuestion, purgeResult, refusalLine } from "./purge.js";
 import { statsBox } from "./stats.js";
+import { namesShown, stepAmong } from "./ui-file.js";
 
 // A login that expires within this many days can be renewed from its row.
 const RENEW_DAYS = 7;
@@ -232,6 +233,12 @@ export class SettingsWindow {
     this.shortcutMessage.textContent = "";
     this.search.value = "";
     this.drawCategories();
+    // The category left last, unless ui.json has hidden it since.
+    const shown = this.shownCategories();
+    if (!shown.includes(this.category)) {
+      this.category = shown[0];
+      this.filter();
+    }
     this.drawShortcuts();
     this.dialog.showModal();
     this.search.focus();
@@ -292,11 +299,18 @@ export class SettingsWindow {
     this.categoryList.replaceChildren(
       ...this.categories.map((category) => {
         const item = element("li", "", category);
+        item.dataset.category = category;
         item.addEventListener("click", () => this.choose(category));
         return item;
       }),
     );
     this.filter();
+  }
+
+  // The categories ui.json leaves shown (ui-file.js), read on their lines in the list: the
+  // sections themselves are hidden by the page whenever another category is chosen.
+  shownCategories() {
+    return namesShown(this.categories, (category) => [...this.categoryList.children].find((item) => item.dataset.category === category));
   }
 
   choose(category) {
@@ -310,9 +324,7 @@ export class SettingsWindow {
   onSearchKey(event) {
     if (this.search.value !== "" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
     event.preventDefault();
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const index = this.categories.indexOf(this.category);
-    this.category = this.categories[(index + step + this.categories.length) % this.categories.length];
+    this.category = stepAmong(this.shownCategories(), this.category, event.key === "ArrowDown" ? 1 : -1);
     this.filter();
   }
 

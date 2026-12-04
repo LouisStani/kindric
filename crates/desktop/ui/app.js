@@ -708,10 +708,12 @@ async function cycleProjectTheme() {
 // leaves the page as it was and says why, so that whoever wrote it sees what to fix. "applied"
 // is said only when the arrangement changed: the same letter comes for ui.js.
 let appliedUi = null;
+const uiSheet = new CSSStyleSheet();
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, uiSheet];
 async function readUi(changed = true) {
   try {
     const ui = await invoke("ui_settings");
-    applyUi(ui);
+    applyUi(ui, uiSheet);
     const text = JSON.stringify(ui);
     if (changed && text !== appliedUi) setStatus("ui.json applied");
     appliedUi = text;

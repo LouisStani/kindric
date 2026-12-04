@@ -298,13 +298,13 @@ export class Overview {
     title.append(element("h1", "", tab ? tab.name : "all projects"));
     if (tab?.directory) title.append(element("span", "control-directory", tab.directory));
     const actions = element("div", "control-actions");
-    actions.append(button("primary", "+ new session", () => this.onNewSession(tab?.project ?? null)));
+    actions.append(button("primary new-session", "+ new session", () => this.onNewSession(tab?.project ?? null)));
     if (tab && this.projectFigures?.tabId !== tab.id) this.followProject(tab);
     if (!tab && this.projectFigures) this.followProject(null);
     const targets = tab ? promptTargets(rows, tab.id, this.requests) : [];
     if (targets.length > 0) {
       actions.append(
-        button(this.promptAll ? "on" : "", `prompt all ${targets.length}`, () => {
+        button(this.promptAll ? "prompt-all-toggle on" : "prompt-all-toggle", `prompt all ${targets.length}`, () => {
           this.promptAll = this.promptAll ? null : { confirm: false };
           this.redraw();
           this.section.querySelector('[data-key="prompt/all"]')?.focus();
@@ -448,7 +448,7 @@ export class Overview {
     const what = element("span", "row-doing");
     what.append(element("span", "row-doing-text", doing));
     if (showsTasks(row, this.requests)) what.append(element("span", "row-badge tasks", tasksBadge(row.tasks)));
-    if (row.unread > 0) what.append(element("span", "row-badge", `${row.unread} msg`));
+    if (row.unread > 0) what.append(element("span", "row-badge messages", `${row.unread} msg`));
     if ((row.changed ?? 0) > 0 && row.short_id) {
       what.append(
         button("row-badge files", figureText(row.changed, "file", "files"), (event) => {

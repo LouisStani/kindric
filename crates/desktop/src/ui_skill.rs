@@ -14,41 +14,54 @@ pub const NAME: &str = "kindric-ui";
 /// Left in each folder kindric writes: a folder without it belongs to someone else.
 const MARKER: &str = ".written-by-kindric";
 
-/// What each piece of the bar is, in the order of `ui_file::BAR`.
-const WHAT: [(&str, &str); 4] = [
-    ("overview", "the \"0 overview\" button, with the number of sessions that need the user"),
-    ("tabs", "the tabs of the projects, and \"other\""),
-    ("chips", "the sessions of the tab the user is in"),
-    ("brand", "the app's name, where lasting errors also show"),
-];
-
 /// Where agents look for skills, under `home`.
 pub fn folders(home: &Path) -> [PathBuf; 2] {
     [home.join(".claude").join("skills").join(NAME), home.join(".agents").join("skills").join(NAME)]
 }
 
+/// A piece's cells after its name: what it is, its default order ("—" when it keeps its place),
+/// whether it can hide, the widths it takes.
+fn row_of(spec: &ui_file::Spec) -> String {
+    let order = spec.order.map_or("—".to_string(), |order| order.to_string());
+    let can_hide = if spec.protected { "no" } else { "yes" };
+    let width = spec.width.map_or("—".to_string(), |[least, most]| format!("{least} to {most} px"));
+    format!("{} | {order} | {can_hide} | {width}", spec.what)
+}
+
+/// The table of the pieces of each zone, from `ui/pieces.json`.
+fn tables(zones: &ui_file::Zones) -> String {
+    zones
+        .iter()
+        .map(|(zone, pieces)| {
+            let rows: String = ui_file::in_order(pieces)
+                .into_iter()
+                .map(|(name, spec)| format!("| `{name}` | {} |\n", row_of(spec)))
+                .collect();
+            format!("### `{zone}`\n\n| Piece | What it is | Default order | Can hide | Width |\n| --- | --- | --- | --- | --- |\n{rows}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The skill, for a `ui.json` at `ui_file`.
-pub fn text(ui_file: &Path) -> String {
-    let pieces: String = (1..)
-        .zip(WHAT)
-        .map(|(order, (name, what))| format!("| `{name}` | {what} | {order} |\n"))
-        .collect();
+pub fn text(ui_file: &Path) -> Result<String, String> {
+    let pieces = tables(&ui_file::zones()?);
     let path = ui_file.display();
     let file = ui_file::FILE;
     let code_path = ui_file.with_file_name(ui_code::FILE);
     let code_path = code_path.display();
     let code = ui_code::FILE;
-    format!(
+    Ok(format!(
         r#"---
 name: {NAME}
-description: Change kindric's desktop app, by writing its {file} (hide, show, move the pieces of the top bar) or its {code} (add or change what the window shows or does). Use when the user asks to change something in the kindric window (for example the overview button, the tabs, the sessions bar, the app name, a new button or behavior).
+description: Change kindric's desktop app, by writing its {file} (hide, show, move the pieces of the page) or its {code} (add or change what the window shows or does). Use when the user asks to change something in the kindric window (for example the overview button, the tabs, the sessions bar, the app name, a new button or behavior).
 ---
 
 # Changing kindric's page
 
 kindric reads `{path}` at start and again each time the file is saved, replaced or removed. Only the user, or you for them, writes it: kindric never writes it. Do not edit kindric's code, its binaries or its `settings.json` to change the page.
 
-`{file}` arranges the top bar. Anything else goes in `{code_path}` (see "Adding to the page" below). Use `{file}` whenever it can do what the user asks: it is checked, and it does not break when kindric is updated.
+`{file}` hides, shows and moves the pieces listed below. Anything else goes in `{code_path}` (see "Adding to the page" below). Use `{file}` whenever it can do what the user asks: it is checked, and it does not break when kindric is updated.
 
 ## Format
 
@@ -63,13 +76,17 @@ kindric reads `{path}` at start and again each time the file is saved, replaced 
 
 This takes the overview's button out of the bar and puts the app's name first. The overview itself stays: Ctrl+Shift+0 shows it.
 
-| Piece | What it is | Default order |
-| --- | --- | --- |
-{pieces}
 Each piece takes:
 
-- `shown`: `true` or `false`. A hidden piece still works by its keys.
-- `order`: a whole number from -99 to 99. Lower goes first; equal numbers keep the default order. The app's notices always come last.
+- `shown`: `true` or `false`. A hidden piece still works by its keys. A piece with "no" under "Can hide" tells the user that something waits for them or went wrong: it can move, never hide, and kindric refuses a file that hides it.
+- `order`: a whole number from -99 to 99, its place among the pieces of its zone that have a default order. Lower goes first; equal numbers keep the default order. A piece with "—" keeps its place (a column of a row): it can only hide, and an `order` for it is refused.
+- `width`: a whole number of pixels, for the pieces with a width in their table only, within its limits.
+
+The questions and permissions of a session, and the dot of its row, are not pieces: nothing in `{file}` changes them.
+
+## Pieces
+
+{pieces}
 
 A piece not named keeps its default. Removing a line, or the whole file, gives the default back.
 
@@ -97,7 +114,7 @@ Steps:
 2. Write the whole file.
 3. Tell the user what it does, and that kindric shows it in a window "{code}" before it runs: they choose "run it" there. You cannot see the window: ask them to look at it. An error when it loads shows under the bar.
 "#
-    )
+    ))
 }
 
 /// Writes the skill in each of `folders`, unless one of them is not kindric's: what could not be
@@ -137,25 +154,30 @@ mod tests {
 
     #[test]
     fn the_skill_names_every_piece_and_only_those() {
-        assert_eq!(WHAT.map(|(name, _)| name), ui_file::BAR);
-        let text = text(Path::new("/data/kindric/ui.json"));
+        let text = text(Path::new("/data/kindric/ui.json")).unwrap();
         // Built as the skill builds it: under Windows the file name joins with `\`.
         let code = Path::new("/data/kindric/ui.json").with_file_name(ui_code::FILE);
         assert!(text.contains(&format!("`{}`", code.display())), "the skill gives the path of ui.js");
         assert!(text.starts_with(&format!("---\nname: {NAME}\ndescription: ")));
+        assert!(text.contains("| `side` | the left column of the overview page (projects and accounts), 250 px wide by default | — | yes | 160 to 600 px |"));
         assert!(text.contains("`/data/kindric/ui.json`"));
-        for (order, name) in (1..).zip(ui_file::BAR) {
-            assert!(text.contains(&format!("| `{name}` |")) && text.contains(&format!("| {order} |")), "{name}");
+        let zones = ui_file::zones().unwrap();
+        for (zone, pieces) in &zones {
+            assert!(text.contains(&format!("### `{zone}`")), "{zone}");
+            for (name, spec) in pieces {
+                assert!(text.contains(&format!("| `{name}` | {} |", row_of(spec))), "{zone}.{name}");
+            }
         }
+        assert_eq!(text.matches("| `").count(), zones.values().map(|pieces| pieces.len()).sum::<usize>(), "only the pieces of the list");
     }
 
     #[test]
     fn the_example_of_the_skill_is_taken_by_kindric() {
-        let text = text(Path::new("/x/ui.json"));
+        let text = text(Path::new("/x/ui.json")).unwrap();
         let json = &text[text.find("```json\n").unwrap() + 8..];
         let ui = ui_file::parse(&json[..json.find("```").unwrap()]).unwrap();
-        assert!(!ui.bar["overview"].shown);
-        assert_eq!(ui.bar["brand"].order, 0);
+        assert!(!ui.piece("bar", "overview").unwrap().shown);
+        assert_eq!(ui.piece("bar", "brand").unwrap().order, Some(0));
     }
 
     #[test]

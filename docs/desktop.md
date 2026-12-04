@@ -296,23 +296,39 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 
 This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
 
-| Piece | What it is | Default order |
-| --- | --- | --- |
-| `overview` | The **0 overview** button, with the number of sessions that need you | 1 |
-| `tabs` | The tabs of the projects, and **other** | 2 |
-| `chips` | The sessions of the tab you are in | 3 |
-| `brand` | The app's name, where errors also show | 4 |
+| Piece | What it is | Default order | Can hide |
+| --- | --- | --- | --- |
+| `overview` | The **0 overview** button, with the number of sessions that need you | 1 | yes |
+| `tabs` | The tabs of the projects, and **other** | 2 | yes |
+| `chips` | The sessions of the tab you are in | 3 | yes |
+| `brand` | The app's name, where errors also show | 4 | yes |
+| `status` | The notices and errors of the app | 100 | no |
 
 Each piece takes:
 
 - `shown`: `true` or `false`. A hidden piece still works by its keys.
-- `order`: a whole number from -99 to 99. Pieces go from the lowest to the highest; two with the same number keep their default order. The notices and errors of the app always come last.
+- `order`: a whole number from -99 to 99, its place among the pieces of its zone. Pieces go from the lowest to the highest; two with the same number keep their default order. The pieces of a row keep their place (a column each, so that rows stay aligned): they can only hide, and their column stays empty.
+- `width`: in pixels, for the overview's left column only (`overview.side`, 160 to 600, 250 by default).
 
-A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back.
+```json
+{
+  "overview": {"side": {"width": 180}},
+  "overview-row": {"account": {"shown": false}},
+  "overview-side": {"accounts": {"order": 0}}
+}
+```
 
-Agents learn all this from the skill `kindric-ui`, which kindric writes at each start in `~/.claude/skills/kindric-ui/` (Claude Code) and `~/.agents/skills/kindric-ui/` (Codex, and OpenCode, whose code reads that folder too). It gives the path of `ui.json` on this computer and the pieces of this version. A `kindric-ui` folder that kindric did not write is left as it is, and kindric says so at start.
+This narrows the overview's left column, takes the account out of each row and puts the accounts above the projects.
+
+The whole list, every piece of every zone with what it takes, is in the skill `kindric-ui` (below), written from the same list kindric checks the file with.
+
+A piece that tells you something waits for you or went wrong (`status`, the dots of tabs and chips, the overview's count and its sessions with their questions) can move but never hide: an agent writes `ui.json` without you seeing it, and a hidden question would leave a session waiting unseen. A file that hides one is refused. The questions and permissions of a session, and the dot of its row, are not pieces at all. Only an approved [`ui.js`](#adding-to-the-page) can change them.
+
+A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back. kindric turns the file into style rules, so the pieces drawn again later follow it too.
+
+Agents learn all this from the skill `kindric-ui`, which kindric writes at each start in `~/.claude/skills/kindric-ui/` (Claude Code) and `~/.agents/skills/kindric-ui/` (Codex, and OpenCode, whose code reads that folder too). It gives the path of `ui.json` on this computer and the pieces of this version, taken from the same list kindric checks the file with. A `kindric-ui` folder that kindric did not write is left as it is, and kindric says so at start.
 
 A file kindric cannot read changes nothing: the page stays as it was, and a notice under the bar says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: overview, tabs, chips, brand)`). When the file is taken, the notice says `ui.json applied`.
 
