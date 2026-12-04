@@ -296,7 +296,7 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 
 This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session) and `tip` (the box over a chip). The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
 
 | Piece | What it is | Default order | Can hide |
 | --- | --- | --- | --- |

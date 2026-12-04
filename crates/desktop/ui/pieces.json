@@ -79,5 +79,26 @@
   },
   "tip": {
     "tip": { "selector": "#tip", "what": "the box that shows over a session's chip under the pointer" }
+  },
+  "windows": {
+    "titles": { "selector": "dialog h1", "what": "the title at the top of every window" },
+    "hints": { "selector": "#quick-launch > p.muted, .artifacts-hint, .usage-hint", "what": "the line of keys at the bottom of the windows (artifacts, worktrees, changed files, usage, stats, groups, new session)" }
+  },
+  "settings": {
+    "categories": { "selector": ".settings-categories", "what": "the list of categories on the left (Up and Down still go through them)" },
+    "memory": { "selector": ".settings-section[data-category=\"memory\"], .settings-categories > [data-category=\"memory\"]", "what": "the memory category, and its line in the list" },
+    "sessions": { "selector": ".settings-section[data-category=\"sessions\"], .settings-categories > [data-category=\"sessions\"]", "what": "the sessions category, and its line in the list" },
+    "shortcuts": { "selector": ".settings-section[data-category=\"shortcuts\"], .settings-categories > [data-category=\"shortcuts\"]", "what": "the shortcuts category, and its line in the list" }
+  },
+  "groups": {
+    "groups": { "selector": ".groups-view[data-view=\"groups\"], .groups-groups", "what": "the groups view, and its tab (F5 skips a hidden view)" },
+    "projects": { "selector": ".groups-view[data-view=\"projects\"], .groups-projects", "what": "the projects view, and its tab" },
+    "session": { "selector": ".groups-view[data-view=\"session\"], .groups-session", "what": "the \"a session\" view, and its tab" },
+    "marketplace": { "selector": ".groups-view[data-view=\"marketplace\"], .groups-market", "what": "the marketplace view, and its tab" },
+    "intros": { "selector": ".groups-projects-intro", "what": "the sentence at the top of the groups and projects views" }
+  },
+  "atlas": {
+    "cartouche": { "selector": ".atlas-cartouche", "what": "\"~ $ memory atlas\" and its count, top left" },
+    "legend": { "selector": ".atlas-legend", "what": "the legend of the map" }
   }
 }

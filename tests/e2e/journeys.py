@@ -15,7 +15,7 @@ import time
 import unittest
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, SHIFT, TAB, Driver, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -524,6 +524,54 @@ class InsideTheBarArrangedByUiFile(Journey):
 
         os.remove(UI_FILE)
         wait_until("the bar as it was", lambda: self.shape() == before or None)
+
+
+class WindowsArrangedByUiFile(Journey):
+    """ui.json hides a category of the settings, a view of the groups' page and the windows'
+    titles; Down in the settings and F5 in the groups' page skip what is hidden."""
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def chosen_category(self) -> str:
+        return str(self.driver.script("return document.querySelector('.settings-categories > .chosen')?.textContent ?? ''"))
+
+    def view(self) -> str:
+        return str(self.driver.script("return document.querySelector('.groups-view[aria-selected=\"true\"]')?.dataset.view ?? ''"))
+
+    def shown(self, css: str) -> bool:
+        return bool(self.driver.script("return getComputedStyle(document.querySelector(arguments[0])).display !== 'none'", css))
+
+    def test_settings_groups_and_titles(self) -> None:
+        driver = self.driver
+        with open(UI_FILE, "w") as file:
+            json.dump({"settings": {"memory": {"shown": False}}, "groups": {"groups": {"shown": False}}, "windows": {"titles": {"shown": False}}}, file)
+        wait_until("ui.json applied", lambda: "applied" in driver.text(driver.find("#status")) or None)
+
+        driver.press(CONTROL, ",")
+        wait_until("the settings", lambda: dialog_open(driver, "settings"))
+        wait_until("the first category", lambda: self.chosen_category() == "accounts" or None)
+        self.assertFalse(self.shown('.settings-categories > [data-category="memory"]'))
+        self.assertFalse(self.shown("#settings h1"))
+        driver.press(ARROW_DOWN)
+        wait_until("memory skipped", lambda: self.chosen_category() == "sessions" or None)
+        driver.screenshot(os.path.join(OUT, "WindowsArrangedByUiFile-settings.png"))
+        driver.press(ESCAPE)
+        wait_until("the settings closed", lambda: not dialog_open(driver, "settings"))
+
+        driver.press(F5)
+        wait_until("the groups' page", lambda: dialog_open(driver, "groups"))
+        wait_until("on the first view shown", lambda: self.view() == "projects" or None)
+        self.assertFalse(self.shown('.groups-view[data-view="groups"]'))
+        driver.press(F5)
+        wait_until("the next view", lambda: self.view() == "session" or None)
+        driver.press(F5)
+        wait_until("the marketplace", lambda: self.view() == "marketplace" or None)
+        driver.press(F5)
+        wait_until("round, without groups", lambda: self.view() == "projects" or None)
 
 
 UI_CODE = os.path.join(HOME, ".local/share/kindric/ui.js")

@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn an_unknown_name_is_refused_with_the_known_ones() {
         let zone = parse(r#"{"top": {}}"#).unwrap_err();
-        assert!(zone.contains("\"top\"") && zone.contains("known: bar"), "{zone}");
+        assert!(zone.contains("\"top\"") && zone.contains("known: ") && zone.contains(" bar,"), "{zone}");
         let name = parse(r#"{"bar": {"overveiw": {"shown": false}}}"#).unwrap_err();
         assert!(name.contains("\"overveiw\"") && name.contains("overview, tabs, chips, brand, status"), "{name}");
         let option = parse(r#"{"bar": {"tabs": {"hidden": true}}}"#).unwrap_err();
@@ -339,7 +339,12 @@ mod tests {
             for (name, spec) in pieces {
                 let selector = spec.selector.as_str();
                 let tokens = selector_tokens(selector);
-                assert!(!tokens.is_empty(), "{zone}.{name}: {selector} names no #id or .class");
+                if tokens.is_empty() {
+                    // Elements only, such as `dialog h1`: each one must be in the page's HTML.
+                    for tag in selector.split(|character: char| !character.is_ascii_alphanumeric()).filter(|tag| !tag.is_empty()) {
+                        assert!(page.contains(&format!("<{tag}")), "{zone}.{name}: no <{tag}> on the page");
+                    }
+                }
                 for token in tokens {
                     let found = match (token.strip_prefix('#'), token.strip_prefix('.')) {
                         (Some(id), _) => page.contains(&format!("id=\"{id}\"")),

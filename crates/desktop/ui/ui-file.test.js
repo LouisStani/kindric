@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { applyUi, rulesOf } from "./ui-file.js";
+import { applyUi, namesShown, rulesOf, stepAmong } from "./ui-file.js";
 
 const pieces = JSON.parse(readFileSync(new URL("./pieces.json", import.meta.url), "utf8"));
 
@@ -55,4 +55,22 @@ test("a piece that keeps its place gets no order, and a width only when set", ()
   assert.match(rules, /^\.row-account \{ display: none !important; \}$/m);
   assert.match(rules, /^\.control-side \{ width: 200px !important; \}$/m);
   assert.equal(rules.match(/width:/g).length, 1);
+});
+
+test("the keys skip what ui.json hides, and go everywhere when it hides all", () => {
+  const hidden = new Set(["memory"]);
+  const isShown = (element) => !hidden.has(element);
+  const names = ["accounts", "memory", "sessions"];
+  assert.deepEqual(namesShown(names, (name) => name, isShown), ["accounts", "sessions"]);
+  hidden.add("accounts").add("sessions");
+  assert.deepEqual(namesShown(names, (name) => name, isShown), names);
+  assert.deepEqual(namesShown(names, () => null, isShown), names, "a name without an element stays");
+});
+
+test("a step goes round among the names shown", () => {
+  const shown = ["accounts", "sessions", "shortcuts"];
+  assert.equal(stepAmong(shown, "sessions", 1), "shortcuts");
+  assert.equal(stepAmong(shown, "shortcuts", 1), "accounts");
+  assert.equal(stepAmong(shown, "accounts", -1), "shortcuts");
+  assert.equal(stepAmong(shown, "memory", 1), "accounts", "from a hidden one, the first shown");
 });

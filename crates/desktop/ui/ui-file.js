@@ -22,3 +22,25 @@ export function rulesOf(ui) {
 export function applyUi(ui, sheet) {
   sheet.replaceSync(rulesOf(ui));
 }
+
+// Whether ui.json leaves `element` shown: what it hides, the keys skip too.
+export function shownByUi(element) {
+  return getComputedStyle(element).display !== "none";
+}
+
+// The `names` whose element ui.json leaves shown, in their order; all of them if it hides every
+// one, so that the keys still go somewhere.
+export function namesShown(names, elementOf, isShown = shownByUi) {
+  const shown = names.filter((name) => {
+    const element = elementOf(name);
+    return !element || isShown(element);
+  });
+  return shown.length > 0 ? shown : names;
+}
+
+// The name `step` places after `current` among those shown (`names` in their order).
+export function stepAmong(names, current, step) {
+  const index = names.indexOf(current);
+  if (index === -1) return names[0];
+  return names[(index + step + names.length) % names.length];
+}
