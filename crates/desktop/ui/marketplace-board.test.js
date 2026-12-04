@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, addedAsInstalled, answerLines, changedText, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -123,4 +123,80 @@ test("the list of projects puts those holding it first, then those with a folder
   assert.equal(choiceNote(choices[4]), "no folder: gives nothing");
   assert.deepEqual(matchingChoices(choices, "ROB").map((choice) => choice.zone), ["Roblox"]);
   assert.equal(matchingChoices(choices, "").length, 5);
+});
+
+test("what the pattern reader found reads blocking first", () => {
+  const patterns = [
+    { file: "lib/a.js", rule: "raw-ip-call", severity: "medium", snippet: "" },
+    { file: "hooks (commands run by Claude Code)", rule: "download-and-run", severity: "high", snippet: "" },
+  ];
+  assert.deepEqual(patternLines(patterns), [
+    { blocking: true, text: "download-and-run · hooks (commands run by Claude Code)" },
+    { blocking: false, text: "raw-ip-call · lib/a.js" },
+  ]);
+  assert.deepEqual(patternLines(undefined), []);
+});
+
+// The shape `registry_search` sends, as kindric-core's tests of `registry` fix it.
+const setting = (name, more = {}) => ({ name, description: null, required: false, secret: false, value: null, ...more });
+const server = (name, kind, more = {}) => ({ name, title: null, description: "", version: "1.0.0", website: null, repository: null, namespace: name.startsWith("io.github.") ? "github" : "domain", kind, remotes: [], packages: [], publishedAt: null, ...more });
+const remote = (url, more = {}) => ({ transport: "streamable-http", url, headers: [], variables: [], ...more });
+const pkg = (registry, identifier, more = {}) => ({ registry, identifier, version: "0.2.0", transport: "stdio", arguments: [], env: [], ...more });
+
+test("a server of the registry reads as its kind, the owner the registry checked and what kindric would run", () => {
+  const weather = server("ai.example/weather", "remote", { remotes: [remote("https://example.ai/mcp")] });
+  const notes = server("io.github.someone/notes", "npm", {
+    packages: [pkg("oci", "docker.io/someone/notes"), pkg("npm", "@someone/notes", { arguments: [{ text: "serve", complete: true }, { text: "--port 8080", complete: true }] })],
+  });
+  const tool = server("io.github.someone/tool", "pypi", { packages: [pkg("pypi", "some-tool")] });
+  const image = server("com.example/image", "other", { packages: [pkg("oci", "ghcr.io/example/image")] });
+  assert.deepEqual([weather, notes, tool, image].map(registryKind), ["remote", "npm", "pypi", "oci"]);
+  assert.equal(registryKind(server("com.example/empty", "other")), "nothing to run");
+  assert.equal(namespaceText(weather), "domain example.ai");
+  assert.equal(namespaceText(notes), "GitHub account someone");
+  assert.equal(commandText(weather), "https://example.ai/mcp");
+  assert.equal(commandText(notes), "@someone/notes@0.2.0 serve --port 8080", "the npm package, not the image listed first");
+  assert.equal(commandText(tool), "some-tool==0.2.0");
+  assert.equal(registryWay(server("com.example/empty", "other")), null);
+});
+
+test("a server kindric cannot add says why", () => {
+  const why = (entry) => addable(entry).why;
+  assert.deepEqual(addable(server("ai.example/open", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("X-Trace")] })] })), { ok: true, why: "" });
+  assert.equal(why(server("ai.example/key", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("Authorization", { required: true, secret: true })] })] })), "needs sign-in: it asks for the header Authorization");
+  assert.equal(addable(server("ai.example/fixed", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("X-Client", { required: true, value: "kindric" })] })] })).ok, true, "a header with its value is sent as it is");
+  assert.equal(why(server("ai.example/bearer", "remote", { remotes: [remote("https://example.ai/mcp", { headers: [setting("Authorization", { required: true, value: "Bearer {api_key}" })] })] })), "needs sign-in: it asks for the header Authorization", "a value with a part to fill is no value");
+  assert.equal(why(server("ai.example/region", "remote", { remotes: [remote("https://{region}.example.ai/mcp")] })), "its address has parts to fill");
+  assert.equal(why(server("ai.example/plain", "remote", { remotes: [remote("http://example.ai/mcp")] })), "its address is not https");
+  assert.equal(why(server("ai.example/old", "remote", { remotes: [remote("https://example.ai/sse", { transport: "sse" })] })), "it only speaks the old SSE transport, which kindric does not read");
+  const both = server("com.notion/mcp", "remote", { remotes: [remote("https://n.example/sse", { transport: "sse" }), remote("https://n.example/mcp")] });
+  assert.deepEqual([addable(both).ok, commandText(both)], [true, "https://n.example/mcp"], "the streamable address is the one read, whatever its place");
+  assert.equal(why(server("com.example/image", "other", { packages: [pkg("oci", "ghcr.io/example/image")] })), "oci packages are not supported");
+  assert.equal(why(server("com.example/empty", "other")), "it lists no way to run it");
+  assert.equal(why(server("com.example/web", "npm", { packages: [pkg("npm", "web", { transport: "streamable-http" })] })), "the package runs its own web server");
+  assert.equal(why(server("com.example/loose", "npm", { packages: [pkg("npm", "loose", { version: null })] })), "no version given: nothing to pin");
+  assert.equal(why(server("com.example/root", "pypi", { packages: [pkg("pypi", "root", { arguments: [{ text: "--root <folder>", complete: false }] })] })), "an argument to fill: --root <folder>");
+  assert.equal(addable(server("com.example/ok", "pypi", { packages: [pkg("pypi", "ok")] })).ok, true);
+});
+
+test("what a server asks for reads one line each, secrets marked", () => {
+  const lines = settingLines([setting("NOTES_KEY", { secret: true, required: true, description: "the key" }), setting("region", { value: "eu" })]);
+  assert.deepEqual(lines, [
+    { secret: true, text: "NOTES_KEY · secret · required · the key" },
+    { secret: false, text: "region · = eu" },
+  ]);
+});
+
+test("the servers kindric added read as the plugins it added, and what a server answered as lines", () => {
+  const added = [{ zone: "game", name: "weather", origin: { registry: "ai.example/weather", version: "1.0.0", account: "louis", reviewedAt: 1 } }];
+  assert.deepEqual(addedAsInstalled(added), [{ zone: "game", slug: "ai.example/weather", name: "weather", changed: null }]);
+  const changed = [{ ...added[0], origin: { ...added[0].origin, changed: { at: 2, blocked: true } } }];
+  assert.deepEqual(addedAsInstalled(changed)[0].changed, { at: 2, blocked: true });
+  assert.equal(changedText({ at: 2, blocked: true }), "answers otherwise than when it was reviewed, with text written to steer an AI: given to no session until it is reviewed again");
+  assert.equal(changedText({ at: 2, blocked: false }), "answers otherwise than when it was reviewed: given to no session until it is reviewed again");
+  assert.deepEqual(projectsHolding(addedAsInstalled(added), "ai.example/weather"), ["game"]);
+  assert.deepEqual(answerLines({ tools: ["forecast", "alerts"], prompts: [], resources: ["cities"] }), [
+    { title: "tools", items: ["forecast", "alerts"] },
+    { title: "resources", items: ["cities"] },
+  ]);
 });

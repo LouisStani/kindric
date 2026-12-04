@@ -18,9 +18,16 @@ path = "src/main.rs"
 [dependencies]
 dialoguer = { version = "0.12", default-features = false, features = ["fuzzy-select"] }
 dirs = "7"
+# The pattern reader of the marketplace (scan.rs): linear time on any text.
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# Reads the `mcp_servers` of a Codex account's config.toml (codex_project.rs); already built for Tauri.
+toml = "1"
+# HTTP to the MCP servers of the registry, read again at each start (mcp_http.rs); rustls with ring
+# only, as kindric-core has it.
+ureq = "3.5"
 
 [target.'cfg(unix)'.dependencies]
 # The daemon of a Codex account answers only over a WebSocket.

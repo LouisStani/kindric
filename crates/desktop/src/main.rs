@@ -653,6 +653,39 @@ fn marketplace_installed(shared: State<'_, Shared>) -> Result<Vec<kindric_core::
     kindric_core::marketplace::installed(&paths).map_err(|error| error.to_string())
 }
 
+/// The servers of the official MCP Registry whose name holds `query`; `cursor` asks for the
+/// page after (view « marketplace », source « mcp registry »). Adds nothing.
+#[tauri::command(async)]
+fn registry_search(shared: State<'_, Shared>, query: String, cursor: Option<String>) -> Result<kindric_core::registry::RegistryPage, String> {
+    let _span = shared.trace.span("registry_search");
+    kindric_core::registry::search(&query, cursor.as_deref()).map_err(|error| error.to_string())
+}
+
+/// Adds the server `name` at `version` of the MCP Registry to the project `zone` once a session of
+/// `account` read what it answered and found nothing wrong; long (a minute or two).
+#[tauri::command(async)]
+fn registry_add(shared: State<'_, Shared>, account: String, zone: String, name: String, version: String) -> Result<kindric_core::registry_add::ServerAddResult, String> {
+    let _span = shared.trace.span("registry_add");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::registry_add::add(&paths, &account, &zone, &name, &version).map_err(|error| error.to_string())
+}
+
+/// Takes a server kindric added from the registry out of a project.
+#[tauri::command(async)]
+fn registry_remove(shared: State<'_, Shared>, zone: String, name: String) -> Result<(), String> {
+    let _span = shared.trace.span("registry_remove");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::registry_add::remove(&paths, &zone, &name).map_err(|error| error.to_string())
+}
+
+/// The servers kindric added from the registry, project by project.
+#[tauri::command(async)]
+fn registry_added(shared: State<'_, Shared>) -> Result<Vec<kindric_core::registry_add::AddedServer>, String> {
+    let _span = shared.trace.span("registry_added");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::registry_add::added(&paths).map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2190,6 +2223,10 @@ fn main() -> ExitCode {
             marketplace_remove,
             marketplace_installed,
             marketplace_contents,
+            registry_search,
+            registry_add,
+            registry_remove,
+            registry_added,
             memory_zone,
             tabs,
             split_pane,
