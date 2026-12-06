@@ -56,7 +56,7 @@ Tab **0**, `Ctrl+Shift+0`, is the page the app opens on. It shows the sessions o
 - The dot left of a project's name, on the left, leaves it out of **all** or brings it back. Left out, its name is grey and **all** shows only its sessions that need you; the project's own page still shows them all. The choice is kept in `projects.json`. **other** always shows.
 - A project lists its sessions, those that need you first. Its head counts the files its sessions changed (each session since it started, so a file two sessions touched counts twice), its worktrees and its artifacts; a click opens the window of each. A row's **N files** opens the changes of its session.
 - While a session of Claude Code works, the line under its row says what it does now: the last sentence Claude wrote in the turn (it says what it does before its tools), else the prompt, or the command typed with `!`, that started the turn.
-- A session with a task list it changed in the current turn (Claude Code's TaskCreate and TaskUpdate, which kindric-accounts has a long turn make; a list left from an earlier turn is not shown) shows how far it is on its row (`3/5 · ~4 min left`, the time once a task is done, at the pace of those done), and the task in progress with what it is about on a line under it; its detail lists every task.
+- A session with a task list it changed in the current turn (Claude Code's TaskCreate and TaskUpdate, which kindric-accounts has a long turn make; a list left from an earlier turn is not shown) shows how far it is on its row (`3/5 · ~4 min left`: the typical time of its last 20 tasks done, read from its transcript, for each task left, less what the current one already took; only the time the session worked counts, not the time it waited for you, and no time shows while it waits), and the task in progress with what it is about on a line under it; its detail lists every task.
 - Each row gives what the session does, the files it kept for you (`3 kept · 2 new`, a click opens the artifacts window), how full its context is, and its account. A permission, a question or a `kindric ask` is answered in the row. A `kindric ask` is also over once you type any message into its session, in a pane or another terminal: kindric reads it in the session's transcript and drops the question. A question a session writes in its reply comes too, at the end of its turn, when Claude Code classes the turn as waiting for you, with the last lines of the reply under it (up to 12 lines and 600 characters, without its code blocks); it is answered the same way. A permission or a question of AskUserQuestion leaves the page within 10 s once nobody waits for its answer any more (its session ended, or Claude Code stopped the hook); answer it on the session's screen if it is still there. A `kindric ask` or a question of a reply nobody answered for 18 h leaves too, and everything a session asked leaves once you hide it (`Ctrl+Shift+K`).
 - A row picked shows where its session is, its last steps read from its transcript (tools, results, what Claude wrote), and the files it kept for you, the new ones framed; a click on one opens it with the system's app.
 - A click picks a row and opens its field: what you type there goes to the session as your message, even while it works (it reads it at the end of its step). **open in a pane** shows the session itself.
@@ -298,25 +298,51 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 
 This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
 
-| Piece | What it is | Default order |
-| --- | --- | --- |
-| `overview` | The **0 overview** button, with the number of sessions that need you | 1 |
-| `tabs` | The tabs of the projects, and **other** | 2 |
-| `chips` | The sessions of the tab you are in | 3 |
-| `brand` | The app's name, where errors also show | 4 |
+| Piece | What it is | Default order | Can hide |
+| --- | --- | --- | --- |
+| `overview` | The **0 overview** button, with the number of sessions that need you | 1 | yes |
+| `tabs` | The tabs of the projects, and **other** | 2 | yes |
+| `chips` | The sessions of the tab you are in | 3 | yes |
+| `brand` | The app's name, where errors also show | 4 | yes |
+| `status` | The notices and errors of the app | 100 | no |
 
 Each piece takes:
 
 - `shown`: `true` or `false`. A hidden piece still works by its keys.
-- `order`: a whole number from -99 to 99. Pieces go from the lowest to the highest; two with the same number keep their default order. The notices and errors of the app always come last.
+- `order`: a whole number from -99 to 99, its place among the pieces of its zone. Pieces go from the lowest to the highest; two with the same number keep their default order. The pieces of a row keep their place (a column each, so that rows stay aligned): they can only hide, and their column stays empty.
+- `width`: in pixels, for the overview's left column only (`overview.side`, 160 to 600, 250 by default).
 
-A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back.
+```json
+{
+  "overview": {"side": {"width": 180}},
+  "overview-row": {"account": {"shown": false}},
+  "overview-side": {"accounts": {"order": 0}}
+}
+```
 
-Agents learn all this from the skill `kindric-ui`, which kindric writes at each start in `~/.claude/skills/kindric-ui/` (Claude Code) and `~/.agents/skills/kindric-ui/` (Codex, and OpenCode, whose code reads that folder too). It gives the path of `ui.json` on this computer and the pieces of this version. A `kindric-ui` folder that kindric did not write is left as it is, and kindric says so at start.
+This narrows the overview's left column, takes the account out of each row and puts the accounts above the projects.
+
+The whole list, every piece of every zone with what it takes, is in the skill `kindric-ui` (below), written from the same list kindric checks the file with.
+
+A piece that tells you something waits for you or went wrong (`status`, the dots of tabs and chips, the overview's count and its sessions with their questions) can move but never hide: an agent writes `ui.json` without you seeing it, and a hidden question would leave a session waiting unseen. A file that hides one is refused. The questions and permissions of a session, and the dot of its row, are not pieces at all. Only an approved [`ui.js`](#adding-to-the-page) can change them.
+
+A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back. kindric turns the file into style rules, so the pieces drawn again later follow it too.
+
+Agents learn all this from the skill `kindric-ui`, which kindric writes at each start in `~/.claude/skills/kindric-ui/` (Claude Code) and `~/.agents/skills/kindric-ui/` (Codex, and OpenCode, whose code reads that folder too). It gives the path of `ui.json` on this computer and the pieces of this version, taken from the same list kindric checks the file with. A `kindric-ui` folder that kindric did not write is left as it is, and kindric says so at start.
 
 A file kindric cannot read changes nothing: the page stays as it was, and a notice under the bar says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: overview, tabs, chips, brand)`). When the file is taken, the notice says `ui.json applied`.
+
+### Adding to the page
+
+What `ui.json` cannot do goes in a `ui.js` next to it: a JavaScript module that kindric runs in its main window, with all of it (the page's elements, and every command of kindric through `window.__TAURI__.core.invoke`: it can read your sessions and type in them). kindric's element ids and commands are not a promised interface: an update may break the file. Prefer `ui.json` when it does what you want.
+
+kindric never runs a `ui.js` you have not seen. When the file appears or changes, a window shows its text: **run it** runs this version, **not now** leaves it until the file changes again (Escape too). kindric keeps the version you approved in `ui-approved.js` and runs that one at each start, as long as `ui.js` is there. A module cannot be taken back once it ran: a version approved while another one runs starts at kindric's next start, and a `ui.js` removed runs nothing from the next start. Removing it also takes its approval away: written again, even the same, it is shown first.
+
+The file is served alone (it cannot import other files) and has no network. Set styles with `element.style`: the page's security policy blocks `<style>` tags and `style="…"` attributes. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
+
+This guards against a change you did not expect, not against a program that means harm: anything that can write `ui.js` can also write `ui-approved.js`, and a `ui.js` that already runs can approve the next one itself, as it reaches all of kindric.
 
 ## Files kept by the app
 
@@ -331,6 +357,8 @@ All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on 
 | `stats.json`, `stats-gone.json` | What [Usage](#usage) and [Stats](#stats) read of the transcripts, and the figures of those gone |
 | `theme.json` | Your custom theme, if you write one |
 | `ui.json` | How you arranged the page, if you write one (see [Arranging the page](#arranging-the-page)) |
+| `ui.js` | Your additions to the page, if you write one (see [Adding to the page](#adding-to-the-page)) |
+| `ui-approved.js` | The version of `ui.js` you approved: the one that runs |
 | `artifacts/<project>/` | The files sessions kept (`user/`, `claude/`), and `origins.json`: the session that kept each one, followed when the artifacts window moves it |
 | `starts/` | The state of each session's repository when it started, for [Changed files](#changed-files) |
 | `overview/` | The questions sessions ask you in the control center, and your answers |

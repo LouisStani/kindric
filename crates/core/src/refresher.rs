@@ -9,8 +9,10 @@ use std::thread;
 use std::time::Duration;
 
 use crate::accounts::{self, Found, SessionInfo, SessionState, Snapshot};
+use crate::images;
 use crate::mailbox::{self, Mailbox};
 use crate::overview;
+use crate::task_list::PaceReader;
 use crate::watcher::{self, ChangeWatcher, Wake};
 use kindric_accounts::files::create_private_dir;
 
@@ -133,6 +135,8 @@ struct Refresher {
     include_stopped: bool,
     /// Whether the last refresh watched every folder it should.
     watching_all: bool,
+    /// The pace of each listed session's tasks, by session id: what was read of its transcript.
+    paces: HashMap<String, PaceReader>,
 }
 
 /// The folders whose writes query no account: the mailbox and the requests of the overview,
@@ -167,6 +171,7 @@ impl Refresher {
             default_logged_in: false,
             include_stopped,
             watching_all: false,
+            paces: HashMap::new(),
         }
     }
 
@@ -191,6 +196,30 @@ impl Refresher {
             Some(Ok(sessions)) => reread_progress(sessions, dir, ids),
             _ => false,
         }
+    }
+
+    /// The time left of the task list of each working session, from the lines its transcript
+    /// gained since the last refresh (decision 634). A session no longer listed forgets its pace.
+    fn pace_tasks(&mut self) {
+        let now = i64::try_from(mailbox::now_secs()).unwrap_or(i64::MAX);
+        let mut listed = BTreeSet::new();
+        for (account, found) in &mut self.known {
+            let (Ok(sessions), Some((_, dir))) = (found, self.account_dirs.iter().find(|(name, _)| name == account)) else {
+                continue;
+            };
+            for session in sessions.iter_mut() {
+                listed.insert(session.session_id.clone());
+                let Some(tasks) = session.tasks.as_mut().filter(|_| session.state == SessionState::Working) else {
+                    continue;
+                };
+                let Some(transcript) = images::transcript_of(dir, &session.session_id) else {
+                    continue;
+                };
+                let pace = self.paces.entry(session.session_id.clone()).or_default();
+                tasks.left_seconds = pace.left(&transcript, tasks, now);
+            }
+        }
+        self.paces.retain(|session, _| listed.contains(session));
     }
 
     fn dirs(&self) -> Vec<PathBuf> {
@@ -244,6 +273,7 @@ impl Refresher {
             timings.push((query.account.clone(), query.took));
             self.known.insert(query.account, query.found);
         }
+        self.pace_tasks();
         let mut snapshot = accounts::assemble(registered, isolated, &self.known, timings);
         snapshot.implicit_default = implicit_default;
         if let Err(error) = &self.watcher {
@@ -424,6 +454,63 @@ mod tests {
             agent: Default::default(),
             waiting_for: None,
         }
+    }
+
+    fn task(subject: &str, status: &str) -> crate::task_list::TaskItem {
+        crate::task_list::TaskItem { subject: subject.into(), status: status.into() }
+    }
+
+    #[test]
+    fn a_working_session_gets_the_time_left_from_its_transcript_and_a_gone_one_is_forgotten() {
+        let root = std::env::temp_dir().join(format!("kindric-test-pace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("projects").join("-home-u-old");
+        std::fs::create_dir_all(&folder).unwrap();
+        let at = |time: i64| crate::changes::iso(time);
+        let update = |time: i64, task: &str, status: &str| {
+            let call = serde_json::json!({"type": "tool_use", "id": format!("call-{time}"), "name": "TaskUpdate", "input": {"taskId": task, "status": status}});
+            serde_json::json!({"type": "assistant", "timestamp": at(time), "message": {"content": [call]}}).to_string()
+        };
+        let prompt = serde_json::json!({"type": "user", "timestamp": at(1000), "message": {"role": "user", "content": "go"}}).to_string();
+        let lines = [prompt, update(1000, "1", "in_progress"), update(1100, "1", "completed"), update(1100, "2", "in_progress")];
+        let transcript = lines.map(|line| line + "\n").concat();
+        std::fs::write(folder.join("bbbb-2222.jsonl"), &transcript).unwrap();
+        std::fs::write(folder.join("cccc-3333.jsonl"), &transcript).unwrap();
+        let tasks = crate::task_list::TaskProgress {
+            doing: Some("doing 2".into()),
+            about: None,
+            done: 1,
+            total: 3,
+            left_seconds: None,
+            tasks: vec![task("1", "completed"), task("2", "in_progress"), task("3", "pending")],
+            current: Some("2".into()),
+        };
+        let mut working = session_in(SessionState::Working);
+        working.tasks = Some(tasks.clone());
+        let mut waiting = session_in(SessionState::Waiting);
+        (waiting.session_id, waiting.tasks) = ("cccc-3333".into(), Some(tasks));
+        let mut refresher = Refresher {
+            watcher: Err(String::new()),
+            mailbox: Err(String::new()),
+            requests: Err(String::new()),
+            known: BTreeMap::from([("louis".to_string(), Ok(vec![working, waiting]))]),
+            account_dirs: vec![("louis".into(), root.clone())],
+            default_logged_in: false,
+            include_stopped: false,
+            watching_all: false,
+            paces: HashMap::new(),
+        };
+        refresher.pace_tasks();
+        let lefts: Vec<Option<u64>> = match &refresher.known["louis"] {
+            Ok(sessions) => sessions.iter().map(|session| session.tasks.as_ref().and_then(|tasks| tasks.left_seconds)).collect(),
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(lefts, [Some(100), None], "100 s a task, 2 left, 100 s spent on 2 by now; none while it waits");
+        assert!(refresher.paces.contains_key("bbbb-2222"));
+        refresher.known.insert("louis".into(), Ok(Vec::new()));
+        refresher.pace_tasks();
+        assert!(refresher.paces.is_empty(), "a session no longer listed forgets its pace");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

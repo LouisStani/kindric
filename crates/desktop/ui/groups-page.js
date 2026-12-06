@@ -7,6 +7,7 @@
 
 import { DirectoryField } from "./directories.js";
 import { MarketplaceView } from "./marketplace-view.js";
+import { namesShown, stepAmong } from "./ui-file.js";
 import {
   KINDS,
   UndoStack,
@@ -110,7 +111,7 @@ export class GroupsPage {
     dialog.addEventListener("keydown", (event) => {
       if (event.key !== "F5") return;
       event.preventDefault();
-      this.switchTo(VIEWS[(VIEWS.indexOf(this.viewName) + 1) % VIEWS.length]);
+      this.switchTo(stepAmong(this.shownViews(), this.viewName, 1));
     });
     this.accounts = [];
     this.account = null;
@@ -123,6 +124,11 @@ export class GroupsPage {
     this.fromButton.addEventListener("click", () => this.toggleFrom(this.fromList.hidden));
     this.fromButton.addEventListener("keydown", (event) => this.onFromKey(event));
     this.fromButton.addEventListener("blur", () => this.toggleFrom(false));
+  }
+
+  // The views whose tab ui.json leaves shown (ui-file.js).
+  shownViews() {
+    return namesShown(VIEWS, (view) => this.tabs.find((tab) => tab.dataset.view === view));
   }
 
   // Shows the view `name`: "groups", "projects" or "session".
@@ -496,7 +502,8 @@ export class GroupsPage {
 
   async open() {
     this.dialog.showModal();
-    this.switchTo(this.viewName);
+    const shown = this.shownViews();
+    this.switchTo(shown.includes(this.viewName) ? this.viewName : shown[0]);
     const { accounts, sessions } = this.view();
     try {
       this.accounts = await invoke("account_agents", { names: accounts });

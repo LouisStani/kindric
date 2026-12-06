@@ -407,7 +407,8 @@ const TURN_TAIL: u64 = 256 * 1024;
 
 /// Reads what the session of Claude Code `session`, of the account in `dir`, says of what it does:
 /// its progress line, its task list and, while it works, what it does now (decision 499). The
-/// transcript of a paused session is not read: nothing runs.
+/// transcript of a paused session is not read: nothing runs. The time left of the task list is
+/// the refresher's (`task_list::PaceReader`), which keeps what it read of each transcript.
 pub(crate) fn read_activity(dir: &Path, session: &mut SessionInfo) {
     session.progress = session.short_id.as_deref().and_then(|short_id| progress::progress(dir, short_id));
     let turn = if session.state == SessionState::Paused {

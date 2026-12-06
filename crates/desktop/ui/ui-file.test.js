@@ -2,44 +2,75 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyUi, PIECES } from "./ui-file.js";
+import { readFileSync } from "node:fs";
+import { applyUi, namesShown, rulesOf, stepAmong } from "./ui-file.js";
 
-// Just enough of an element: its classes and its style.
-function piece() {
-  const classes = new Set();
-  return {
-    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), has: (name) => classes.has(name) },
-    style: { order: "" },
-  };
+const pieces = JSON.parse(readFileSync(new URL("./pieces.json", import.meta.url), "utf8"));
+
+// What Rust sends without ui.json: every piece of the list, shown, at its default place.
+function defaults() {
+  const zones = {};
+  for (const [zone, list] of Object.entries(pieces)) {
+    zones[zone] = Object.fromEntries(Object.entries(list).map(([name, { selector, order }]) => [name, { selector, shown: true, order: order ?? null, width: null }]));
+  }
+  return { zones };
 }
 
-function page() {
-  const found = new Map(Object.values(PIECES.bar).map((selector) => [selector, piece()]));
-  return { found, querySelector: (selector) => found.get(selector) ?? null };
-}
-
-const defaults = { bar: { overview: { shown: true, order: 1 }, tabs: { shown: true, order: 2 }, chips: { shown: true, order: 3 }, brand: { shown: true, order: 4 } } };
-
-test("a hidden piece is hidden and moved pieces take their order", () => {
-  const root = page();
-  applyUi({ bar: { ...defaults.bar, overview: { shown: false, order: 1 }, brand: { shown: true, order: -1 } } }, root);
-  assert.equal(root.found.get("#overview-tab").classList.has("ui-hidden"), true);
-  assert.equal(root.found.get("#brand").style.order, "-1");
-  assert.equal(root.found.get("#tabs").classList.has("ui-hidden"), false);
-  assert.equal(root.found.get("#tabs").style.order, "2");
+test("every piece gets its place, and only hidden ones are taken out", () => {
+  const ui = defaults();
+  ui.zones.bar.overview.shown = false;
+  ui.zones.bar.brand.order = -1;
+  const rules = rulesOf(ui);
+  assert.match(rules, /^#overview-tab \{ display: none !important; \}$/m);
+  assert.match(rules, /^#brand \{ order: -1 !important; \}$/m);
+  assert.match(rules, /^#tabs \{ order: 2 !important; \}$/m);
+  assert.equal(rules.match(/display: none/g).length, 1);
 });
 
-test("the defaults again show what was hidden", () => {
-  const root = page();
-  applyUi({ bar: { ...defaults.bar, chips: { shown: false, order: 3 } } }, root);
-  applyUi(defaults, root);
-  assert.equal(root.found.get("#chips").classList.has("ui-hidden"), false);
+test("the defaults hide nothing", () => {
+  assert.doesNotMatch(rulesOf(defaults()), /display/);
 });
 
-test("a piece missing from the page or from ui is left alone", () => {
-  const root = page();
-  root.found.delete("#brand");
-  applyUi({ bar: { tabs: { shown: false, order: 2 } } }, root);
-  assert.equal(root.found.get("#tabs").classList.has("ui-hidden"), true);
-  assert.equal(root.found.get("#chips").style.order, "");
+test("the sheet holds the rules of the last file only", () => {
+  const sheet = { text: "", replaceSync(text) { this.text = text; } };
+  const hidden = defaults();
+  hidden.zones.bar.chips.shown = false;
+  applyUi(hidden, sheet);
+  assert.match(sheet.text, /#chips \{ display: none/);
+  applyUi(defaults(), sheet);
+  assert.doesNotMatch(sheet.text, /display/);
+});
+
+test("an order that is not a number does not become CSS", () => {
+  const ui = { zones: { bar: { tabs: { selector: "#tabs", shown: true, order: "1; } body { display: none" } } } };
+  assert.equal(rulesOf(ui), "#tabs { order: NaN !important; }");
+});
+
+test("a piece that keeps its place gets no order, and a width only when set", () => {
+  const ui = defaults();
+  ui.zones["overview-row"].account.shown = false;
+  ui.zones.overview.side.width = 200;
+  const rules = rulesOf(ui);
+  assert.doesNotMatch(rules, /\.row-account \{ order/);
+  assert.match(rules, /^\.row-account \{ display: none !important; \}$/m);
+  assert.match(rules, /^\.control-side \{ width: 200px !important; \}$/m);
+  assert.equal(rules.match(/width:/g).length, 1);
+});
+
+test("the keys skip what ui.json hides, and go everywhere when it hides all", () => {
+  const hidden = new Set(["memory"]);
+  const isShown = (element) => !hidden.has(element);
+  const names = ["accounts", "memory", "sessions"];
+  assert.deepEqual(namesShown(names, (name) => name, isShown), ["accounts", "sessions"]);
+  hidden.add("accounts").add("sessions");
+  assert.deepEqual(namesShown(names, (name) => name, isShown), names);
+  assert.deepEqual(namesShown(names, () => null, isShown), names, "a name without an element stays");
+});
+
+test("a step goes round among the names shown", () => {
+  const shown = ["accounts", "sessions", "shortcuts"];
+  assert.equal(stepAmong(shown, "sessions", 1), "shortcuts");
+  assert.equal(stepAmong(shown, "shortcuts", 1), "accounts");
+  assert.equal(stepAmong(shown, "accounts", -1), "shortcuts");
+  assert.equal(stepAmong(shown, "memory", 1), "accounts", "from a hidden one, the first shown");
 });

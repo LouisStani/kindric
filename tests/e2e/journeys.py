@@ -15,7 +15,7 @@ import time
 import unittest
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, SHIFT, TAB, Driver, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -372,6 +372,10 @@ class BarArrangedByUiFile(Journey):
         wait_until("the mistake said", lambda: "overveiw" in driver.text(driver.find("#status")) or None)
         self.assertFalse(self.overview_button_shown(), "a wrong file leaves the bar as it was")
 
+        self.write('{"bar": {"status": {"shown": false}}}')
+        wait_until("the notices never hide", lambda: "not hide" in driver.text(driver.find("#status")) or None)
+        self.assertFalse(self.overview_button_shown(), "a refused file leaves the bar as it was")
+
         os.remove(UI_FILE)
         wait_until("the overview's button back", self.overview_button_shown)
         self.assertFalse(self.brand_first())
@@ -379,6 +383,260 @@ class BarArrangedByUiFile(Journey):
         self.write({"bar": {"overview": {"shown": False}}})
         type(self).restart()
         self.assertFalse(self.overview_button_shown(), "hidden from the start")
+
+
+class OverviewArrangedByUiFile(Journey):
+    """ui.json changes the overview page: a column of the rows hides and leaves its place, the
+    side column takes another width, the head and the side reorder; moving a column of a row is
+    refused and said; without the file the page is as it was."""
+
+    started = [("alpha", "first task work:0")]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def write(self, settings: dict[str, Any]) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(json.dumps(settings))
+
+    def shape(self) -> dict[str, Any]:
+        return dict(self.driver.script("""const box = (css) => document.querySelector(css)?.getBoundingClientRect();
+          const account = document.querySelector('article.control-row .row-account');
+          return { account: account ? getComputedStyle(account).display : 'missing', side: box('.control-side').width,
+            actionsFirst: box('.control-actions').top < box('.control-title').top,
+            accountsFirst: box('.control-side-title').top < box('.control-projects').top,
+            name: box('article.control-row .row-name').left }"""))
+
+    def test_hidden_wider_reordered_refused_and_back(self) -> None:
+        driver = self.driver
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center", lambda: not overview_hidden(driver))
+        wait_until("the row of the session", lambda: texts(driver, "article.control-row .row-name") == ["alpha"])
+        before = self.shape()
+        self.assertEqual((before["side"], before["actionsFirst"], before["accountsFirst"]), (250, False, False))
+        self.assertNotEqual(before["account"], "none")
+
+        self.write({"overview": {"side": {"width": 180}}, "overview-row": {"account": {"shown": False}},
+                    "overview-head": {"actions": {"order": 0}}, "overview-side": {"accounts": {"order": 0}}})
+        wait_until("the page arranged", lambda: self.shape()["side"] == 180 or None)
+        arranged = self.shape()
+        self.assertEqual((arranged["account"], arranged["actionsFirst"], arranged["accountsFirst"]), ("none", True, True))
+        self.assertEqual(arranged["name"] - before["name"], -70, "the rows follow the narrower column, the name keeps its column")
+        driver.screenshot(os.path.join(OUT, "OverviewArrangedByUiFile-arranged.png"))
+
+        self.write({"overview-row": {"account": {"order": 1}}})
+        wait_until("the refusal said", lambda: "keeps its place" in driver.text(driver.find("#status")) or None)
+        self.assertEqual(self.shape()["side"], 180, "a refused file leaves the page as it was")
+
+        os.remove(UI_FILE)
+        wait_until("the page as it was", lambda: self.shape() == before or None)
+
+
+class PaneArrangedByUiFile(Journey):
+    """ui.json changes the head of a pane: a piece hides, another goes first; the whole head hides
+    and the terminal takes its room; without the file the pane is as it was."""
+
+    started = [("in-a-pane", "first task work:0")]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def write(self, settings: dict[str, Any]) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(json.dumps(settings))
+
+    def shape(self) -> dict[str, Any]:
+        return dict(self.driver.script("""const pane = document.querySelector('.pane.active') ?? document.querySelector('.pane');
+          const box = (css) => pane.querySelector(css).getBoundingClientRect();
+          const shown = (css) => getComputedStyle(pane.querySelector(css)).display !== 'none';
+          return { head: shown('.pane-head'), account: shown('.head-account'),
+            titleFirst: box('.head-title').left < box('.pane-head > .prompt').left, screen: box('.screen').height }"""))
+
+    def test_head_arranged_hidden_and_back(self) -> None:
+        driver = self.driver
+        wait_until("the session in the bar", lambda: "in-a-pane" in texts(driver, "#chips .chip-title") or None)
+        open_from_bar(driver, "in-a-pane")
+        before = self.shape()
+        self.assertEqual((before["head"], before["account"], before["titleFirst"]), (True, True, False))
+
+        self.write({"pane-head": {"account": {"shown": False}, "title": {"order": 0}}})
+        wait_until("the head arranged", lambda: not self.shape()["account"] or None)
+        self.assertTrue(self.shape()["titleFirst"])
+        driver.screenshot(os.path.join(OUT, "PaneArrangedByUiFile-head.png"))
+
+        self.write({"pane": {"head": {"shown": False}}})
+        wait_until("the head gone", lambda: not self.shape()["head"] or None)
+        self.assertGreater(self.shape()["screen"], before["screen"], "the terminal takes the head's room")
+
+        os.remove(UI_FILE)
+        wait_until("the pane as it was", lambda: self.shape() == before or None)
+
+
+class InsideTheBarArrangedByUiFile(Journey):
+    """ui.json changes what a chip and a tab show, the tip and the welcome screen; the dot of a
+    chip never hides; without the file all is as it was."""
+
+    started = [("in-a-chip", "first task work:0")]
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def write(self, settings: dict[str, Any]) -> None:
+        with open(UI_FILE, "w") as file:
+            file.write(json.dumps(settings))
+
+    def shape(self) -> dict[str, Any]:
+        return dict(self.driver.script("""const chip = document.querySelector('#chips li.chip:not(.more)');
+          const tab = document.querySelector('#tabs .tab');
+          const shown = (element) => getComputedStyle(element).display !== 'none';
+          const tip = document.getElementById('tip');
+          const hidden = tip.hidden;
+          tip.hidden = false;
+          const tipShown = shown(tip);
+          tip.hidden = hidden;
+          return { chipNumber: shown(chip.querySelector('.pos')), tabNumber: shown(tab.querySelector('.pos')),
+            titleFirst: chip.querySelector('.chip-title').getBoundingClientRect().left < chip.querySelector('.dot').getBoundingClientRect().left,
+            tip: tipShown, welcomeTitle: shown(document.querySelector('#welcome > h1')) }"""))
+
+    def test_chip_tab_tip_welcome_and_back(self) -> None:
+        driver = self.driver
+        wait_until("the session in the bar", lambda: "in-a-chip" in texts(driver, "#chips .chip-title") or None)
+        before = self.shape()
+        self.assertEqual(before, {"chipNumber": True, "tabNumber": True, "titleFirst": False, "tip": True, "welcomeTitle": True})
+
+        self.write({"bar-chip": {"number": {"shown": False}, "title": {"order": 0}}, "bar-tab": {"number": {"shown": False}},
+                    "tip": {"tip": {"shown": False}}, "welcome": {"title": {"shown": False}}})
+        wait_until("the bar arranged", lambda: not self.shape()["chipNumber"] or None)
+        self.assertEqual(self.shape(), {"chipNumber": False, "tabNumber": False, "titleFirst": True, "tip": False, "welcomeTitle": False})
+        driver.screenshot(os.path.join(OUT, "InsideTheBarArrangedByUiFile-arranged.png"))
+
+        self.write({"bar-chip": {"dot": {"shown": False}}})
+        wait_until("the dot never hides", lambda: "bar-chip.dot" in driver.text(driver.find("#status")) or None)
+
+        os.remove(UI_FILE)
+        wait_until("the bar as it was", lambda: self.shape() == before or None)
+
+
+class WindowsArrangedByUiFile(Journey):
+    """ui.json hides a category of the settings, a view of the groups' page and the windows'
+    titles; Down in the settings and F5 in the groups' page skip what is hidden."""
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(UI_FILE):
+            os.remove(UI_FILE)
+
+    def chosen_category(self) -> str:
+        return str(self.driver.script("return document.querySelector('.settings-categories > .chosen')?.textContent ?? ''"))
+
+    def view(self) -> str:
+        return str(self.driver.script("return document.querySelector('.groups-view[aria-selected=\"true\"]')?.dataset.view ?? ''"))
+
+    def shown(self, css: str) -> bool:
+        return bool(self.driver.script("return getComputedStyle(document.querySelector(arguments[0])).display !== 'none'", css))
+
+    def test_settings_groups_and_titles(self) -> None:
+        driver = self.driver
+        with open(UI_FILE, "w") as file:
+            json.dump({"settings": {"memory": {"shown": False}}, "groups": {"groups": {"shown": False}}, "windows": {"titles": {"shown": False}}}, file)
+        wait_until("ui.json applied", lambda: "applied" in driver.text(driver.find("#status")) or None)
+
+        driver.press(CONTROL, ",")
+        wait_until("the settings", lambda: dialog_open(driver, "settings"))
+        wait_until("the first category", lambda: self.chosen_category() == "accounts" or None)
+        self.assertFalse(self.shown('.settings-categories > [data-category="memory"]'))
+        self.assertFalse(self.shown("#settings h1"))
+        driver.press(ARROW_DOWN)
+        wait_until("memory skipped", lambda: self.chosen_category() == "sessions" or None)
+        driver.screenshot(os.path.join(OUT, "WindowsArrangedByUiFile-settings.png"))
+        driver.press(ESCAPE)
+        wait_until("the settings closed", lambda: not dialog_open(driver, "settings"))
+
+        driver.press(F5)
+        wait_until("the groups' page", lambda: dialog_open(driver, "groups"))
+        wait_until("on the first view shown", lambda: self.view() == "projects" or None)
+        self.assertFalse(self.shown('.groups-view[data-view="groups"]'))
+        driver.press(F5)
+        wait_until("the next view", lambda: self.view() == "session" or None)
+        driver.press(F5)
+        wait_until("the marketplace", lambda: self.view() == "marketplace" or None)
+        driver.press(F5)
+        wait_until("round, without groups", lambda: self.view() == "projects" or None)
+
+
+UI_CODE = os.path.join(HOME, ".local/share/kindric/ui.js")
+UI_APPROVED = os.path.join(HOME, ".local/share/kindric/ui-approved.js")
+
+
+class UiCodeRunOnceApproved(Journey):
+    """ui.js, written while the app runs, is shown before it runs; once approved it runs, with all
+    of the page. A change is shown again and put off; the approved version still runs at the next
+    start, and a ui.js removed runs nothing."""
+
+    def write(self, text: str) -> None:
+        with open(UI_CODE, "w") as file:
+            file.write(text)
+
+    def marks(self) -> str:
+        return str(self.driver.script("return document.body.dataset.uiCode ?? ''"))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        for path in (UI_CODE, UI_APPROVED):
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_shown_approved_run_changed_and_removed(self) -> None:
+        driver = self.driver
+        # What the skill tells agents about styles: element.style works, a <style> tag does not.
+        self.write('document.body.dataset.uiCode = (document.body.dataset.uiCode ?? "") + "one;";\n'
+                   'document.getElementById("brand").style.outlineColor = "rgb(1, 2, 3)";\n'
+                   'document.head.append(Object.assign(document.createElement("style"), { textContent: "#brand { text-decoration-color: rgb(4, 5, 6) }" }));\n')
+        wait_until("ui.js shown", lambda: dialog_open(driver, "ui-code"))
+        self.assertIn("uiCode", driver.text(driver.find("#ui-code-text")))
+        self.assertIn("is new (3 lines)", driver.text(driver.find("#ui-code-about")))
+        self.assertEqual(self.marks(), "", "nothing runs before it is approved")
+        driver.screenshot(os.path.join(OUT, "UiCodeRunOnceApproved-asked.png"))
+        driver.click(driver.find("#ui-code-form button[type=submit]"))
+        wait_until("ui.js run", lambda: self.marks() == "one;")
+        styles = driver.script("const brand = getComputedStyle(document.getElementById('brand')); return [brand.outlineColor, brand.textDecorationColor]")
+        self.assertEqual(styles[0], "rgb(1, 2, 3)", "element.style applies")
+        self.assertNotEqual(styles[1], "rgb(4, 5, 6)", "a <style> tag is blocked")
+
+        self.write('document.body.dataset.uiCode = (document.body.dataset.uiCode ?? "") + "two;";\n')
+        wait_until("the change shown", lambda: dialog_open(driver, "ui-code"))
+        self.assertIn("changed", driver.text(driver.find("#ui-code-about")))
+        driver.click(driver.find("#ui-code-later"))
+        wait_until("put off", lambda: "not run" in driver.text(driver.find("#status")) or None)
+        self.assertEqual(self.marks(), "one;", "the change does not run")
+
+        type(self).restart()
+        driver = self.driver
+        wait_until("the approved version run at start", lambda: self.marks() == "one;")
+        wait_until("the change asked again", lambda: dialog_open(driver, "ui-code"))
+        driver.click(driver.find("#ui-code-form button[type=submit]"))
+        wait_until("approved for the next start", lambda: "next start" in driver.text(driver.find("#status")) or None)
+        self.assertEqual(self.marks(), "one;")
+        type(self).restart()
+        wait_until("the version approved last run at start", lambda: self.marks() == "two;")
+        self.assertFalse(dialog_open(self.driver, "ui-code"))
+
+        os.remove(UI_CODE)
+        type(self).restart()
+        time.sleep(2)
+        self.assertEqual(self.marks(), "", "a ui.js removed runs nothing")
+        self.assertFalse(dialog_open(self.driver, "ui-code"))
 
 
 def tabs(driver: Driver) -> list[tuple[str, bool]]:
@@ -1314,8 +1572,10 @@ def write_task(folder: str, number: int, subject: str, status: str, at: float, a
 
 class TaskListOnThePage(Journey):
     """A session's task list (Claude Code's TaskCreate and TaskUpdate) shows on its row: the task in
-    progress, how many are done and the time left; its detail lists them all. kindric-accounts gives
-    the session the hook that has a long turn make that list (368)."""
+    progress and how many are done; its detail lists them all. The session waits for the user: no
+    time left shows then, the clock of its work being stopped (the time itself is tested in
+    task_list.rs). kindric-accounts gives the session the hook that has a long turn make that list
+    (368)."""
 
     # At rest by the time its tasks are written: after a restart, only the full list reads them.
     started = [("builds", "a task work:1")]
@@ -1334,8 +1594,6 @@ class TaskListOnThePage(Journey):
         folder = os.path.join(ACCOUNT_DIR, "tasks", session["sessionId"])
         os.makedirs(folder)
         start = time.time() - 600
-        open(os.path.join(folder, ".lock"), "w").close()
-        os.utime(os.path.join(folder, ".lock"), (start, start))
         write_task(folder, 1, "Write the reader", "completed", start + 120)
         # The task in progress changed in the turn: a list none of whose tasks did is left out (499).
         write_task(folder, 2, "Write the statistics", "in_progress", time.time(), "hours, codes, top paths")
@@ -1343,7 +1601,7 @@ class TaskListOnThePage(Journey):
         # Claude Code writes the job's state at each tool, which wakes kindric's list.
         os.utime(os.path.join(ACCOUNT_DIR, "jobs", session["id"], "state.json"))
         wait_until("the task under the row", lambda: texts(driver, "article.control-row .row-task") == ["▸ Write the statistics… · hours, codes, top paths"] or None, timeout=40)
-        self.assertEqual(texts(driver, "article.control-row .row-badge.tasks"), ["1/3 · ~4 min left"])
+        self.assertEqual(texts(driver, "article.control-row .row-badge.tasks"), ["1/3"], "no time left while it waits")
 
         # At start, kindric lists every session at once: the list is read there too.
         type(self).restart()
@@ -1354,7 +1612,7 @@ class TaskListOnThePage(Journey):
 
         click_text(driver, "article.control-row .row-name", "builds")
         wait_until("the list in the detail", lambda: texts(driver, ".detail-tasks .task") or None)
-        self.assertEqual(texts(driver, ".detail-tasks .detail-title"), ["tasks · 1/3 · ~4 min left"])
+        self.assertEqual(texts(driver, ".detail-tasks .detail-title"), ["tasks · 1/3"])
         self.assertEqual(texts(driver, ".detail-tasks .task"), ["✓ Write the reader", "▸ Write the statistics", "○ Write the README"])
         self.assertEqual(texts(driver, ".detail-tasks .task-about"), ["hours, codes, top paths"])
         driver.screenshot(os.path.join(OUT, "TaskListOnThePage-detail.png"))
