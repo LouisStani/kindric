@@ -572,7 +572,7 @@ pub fn review_notes(findings: &[scan::Finding]) -> String {
 pub const REVIEW_LIMIT: usize = 300_000;
 
 /// A word nobody can guess before the review starts: a file cannot close its own tag with it.
-fn boundary() -> String {
+pub fn boundary() -> String {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos()));
     format!("{:016x}", hasher.finish())

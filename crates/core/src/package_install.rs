@@ -204,7 +204,7 @@ fn freeze_packages(listed: &str, name: &str, version: &str) -> Vec<(String, Stri
     packages
 }
 
-fn pep503(name: &str) -> String {
+pub(crate) fn pep503(name: &str) -> String {
     let mut out = String::new();
     for letter in name.to_lowercase().chars() {
         if "-_.".contains(letter) {

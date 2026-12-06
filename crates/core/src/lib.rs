@@ -30,6 +30,7 @@ pub mod origins;
 pub mod overview;
 pub mod package_check;
 pub mod package_install;
+pub mod package_review;
 pub mod permission;
 pub mod progress;
 pub mod refresher;
