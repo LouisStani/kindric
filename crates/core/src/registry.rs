@@ -107,6 +107,11 @@ pub struct Argument {
     pub text: String,
     /// Whether the text is the publisher's value; false: a `<hint>` the user has to replace.
     pub complete: bool,
+    /// Whether the server cannot start without it.
+    pub required: bool,
+    /// The words it puts on the command line: `--name` and its value, or the value alone.
+    #[serde(skip)]
+    pub words: Vec<String>,
 }
 
 /// The servers whose name holds `query`, latest versions only, without those the registry
@@ -251,11 +256,12 @@ fn argument_of(argument: &Value) -> Option<Argument> {
     let hint = || format!("<{}>", text(argument, "valueHint").or_else(|| text(argument, "name")).unwrap_or_else(|| "value".to_owned()));
     let complete = value.is_some();
     let value = value.unwrap_or_else(hint);
-    let text = match argument.get("type").and_then(Value::as_str) {
-        Some("named") => format!("{} {value}", text(argument, "name")?),
-        _ => value,
+    let words = match argument.get("type").and_then(Value::as_str) {
+        Some("named") => vec![text(argument, "name")?, value],
+        _ => vec![value],
     };
-    Some(Argument { text, complete })
+    let required = argument.get("isRequired").and_then(Value::as_bool).unwrap_or(false);
+    Some(Argument { text: words.join(" "), complete, required, words })
 }
 
 #[cfg(test)]

@@ -35,12 +35,21 @@ pub fn known(index: &Index, ecosystem: Ecosystem, installed: &Installed) -> Vec<
 
 /// What the pattern reader finds in each package of the tree, package by package.
 pub fn patterns(ecosystem: Ecosystem, installed: &Installed) -> io::Result<Vec<(String, Vec<Finding>)>> {
+    patterns_of(&tree(ecosystem, installed)?)
+}
+
+/// The packages of what was installed, each with its own files.
+pub fn tree(ecosystem: Ecosystem, installed: &Installed) -> io::Result<Vec<TreePackage>> {
+    match ecosystem {
+        Ecosystem::Npm => npm_tree(&installed.dir.join("node_modules")),
+        Ecosystem::Pypi => python_tree(&installed.dir.join("venv")),
+    }
+}
+
+/// What the pattern reader finds in each package of `tree`, package by package.
+pub fn patterns_of(tree: &[TreePackage]) -> io::Result<Vec<(String, Vec<Finding>)>> {
     let rules = Rules::new().map_err(|error| other(format!("the pattern reader does not start: {error}")))?;
-    let packages = match ecosystem {
-        Ecosystem::Npm => npm_tree(&installed.dir.join("node_modules"))?,
-        Ecosystem::Pypi => python_tree(&installed.dir.join("venv"))?,
-    };
-    Ok(packages.into_iter().map(|package| (format!("{}@{}", package.name, package.version), rules.scan(&package.files))).collect())
+    Ok(tree.iter().map(|package| (format!("{}@{}", package.name, package.version), rules.scan(&package.files))).collect())
 }
 
 /// The verdict when kindric refuses the tree before any review: a package of it known to be

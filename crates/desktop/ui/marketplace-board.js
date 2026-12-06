@@ -268,10 +268,16 @@ export function addable(server) {
   const pkg = way.package;
   if (pkg.transport !== "stdio") return { ok: false, why: "the package runs its own web server" };
   if (!pkg.version) return { ok: false, why: "no version given: nothing to pin" };
-  const open = pkg.arguments.find((argument) => !argument.complete);
+  const open = pkg.arguments.find((argument) => !argument.complete && argument.required);
   if (open) return { ok: false, why: `an argument to fill: ${open.text}` };
+  const needed = pkg.env.find((entry) => entry.required && (!entry.value || HOLE.test(entry.value)));
+  if (needed) return { ok: false, why: `needs a setting: it asks for ${needed.name}` };
   return { ok: true, why: "" };
 }
+
+// What adding a package does, said before the button is pressed (decisions 652, 653, 661, 662).
+export const PACKAGE_NOTE =
+  "Before it goes into a project, kindric installs this version into its own folder without running any install script, only with packages published at least 14 days ago (90 when it names no repository or when kindric's own reading notes something), and refuses it if any package of it is known to be malicious or kindric's reading blocks it. Then a session of Claude with no tool reads the package and its packages by the same author, up to 1.5 MB; its other dependencies are only checked by kindric. Nothing of it runs before a « safe » verdict. Optional arguments without a value are left out.";
 
 // The variables, headers or parts of the address a server asks for, one line each:
 // « NOTES_KEY · secret · required · what it is ».

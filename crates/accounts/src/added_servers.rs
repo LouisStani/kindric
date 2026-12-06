@@ -185,11 +185,19 @@ pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<St
         },
     };
     let mut asked = Vec::new();
+    let mut ready = Map::new();
     for (name, config) in &added.servers {
         let origin = added.added.get(name);
         let url = config.get("url").and_then(Value::as_str).filter(|_| config.get("type").and_then(Value::as_str) == Some("http"));
+        let installed = config.get("type").and_then(Value::as_str) == Some("stdio");
         match (origin, url) {
             (Some(origin), _) if origin.changed.is_some() => warnings.push(held_back(name, zone, origin)),
+            (Some(_), _) if installed => match missing_program(config) {
+                None => {
+                    ready.insert(name.clone(), config.clone());
+                },
+                Some(missing) => warnings.push(format!("MCP server {name} of the project {zone} not given: {missing} is gone; add it again from the marketplace")),
+            },
             (Some(origin), Some(url)) if !origin.listed.is_empty() => asked.push((name.clone(), url.to_string(), origin.listed.clone())),
             _ => warnings.push(format!("MCP server {name} of the project {zone} not given: kindric has no review of what it answers; add it again from the marketplace")),
         }
@@ -198,7 +206,7 @@ pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<St
         let running: Vec<_> = asked.into_iter().map(|(name, url, listed)| (name, listed, scope.spawn(move || mcp_http::listing(&url, START_TIMEOUT)))).collect();
         running.into_iter().map(|(name, listed, thread)| (name, listed, thread.join().unwrap_or_else(|_| Err(io::Error::other("the reading stopped"))))).collect()
     });
-    let mut given = Map::new();
+    let mut given = ready;
     let mut marked = false;
     for (name, listed, answer) in answers {
         match answer {
@@ -221,6 +229,23 @@ pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<St
         warnings.push(error.to_string());
     }
     given
+}
+
+/// What a server installed by kindric misses to start, if anything: a file its command names, or
+/// the Python its environment points to, removed since it was added (decision 661).
+fn missing_program(config: &Value) -> Option<String> {
+    let command = config.get("command").and_then(Value::as_str).into_iter();
+    let args = config.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    for path in command.chain(args).map(Path::new).filter(|path| path.is_absolute()) {
+        if !path.exists() {
+            return Some(path.display().to_string());
+        }
+        let python = path.parent().map(|bin| bin.join("python"));
+        if let Some(python) = python.filter(|python| fs::symlink_metadata(python).is_ok() && !python.exists()) {
+            return Some(format!("the Python of its environment ({})", python.display()));
+        }
+    }
+    None
 }
 
 fn held_back(name: &str, zone: &str, origin: &Origin) -> String {
@@ -343,6 +368,34 @@ mod tests {
         remove(&paths, "game", "weather").unwrap();
         assert!(!file_of(&paths, "game").exists(), "an empty file is not left behind");
         assert!(projects::zone_servers(&paths, "game").0.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_installed_server_is_given_while_its_program_and_its_python_are_there() {
+        let (root, paths) = setup("installed");
+        let bin = root.join("venv").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("weather-server");
+        fs::write(&program, "#!python").unwrap();
+        let config = json!({ "type": "stdio", "command": program.to_string_lossy(), "args": [] });
+        add(&paths, "game", "weather", config.clone(), Origin { listed: String::new(), ..origin("1.0.0") }).unwrap();
+        let (servers, warnings) = projects::zone_servers(&paths, "game");
+        assert_eq!(servers.get("weather"), Some(&config), "{warnings:?}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("gone-python"), bin.join("python")).unwrap();
+            let (servers, warnings) = projects::zone_servers(&paths, "game");
+            assert!(servers.is_empty());
+            assert!(warnings.iter().any(|warning| warning.contains("the Python of its environment")), "{warnings:?}");
+            fs::remove_file(bin.join("python")).unwrap();
+        }
+        fs::remove_file(&program).unwrap();
+        let (servers, warnings) = projects::zone_servers(&paths, "game");
+        assert!(servers.is_empty());
+        assert!(warnings.iter().any(|warning| warning.contains("weather-server is gone")), "{warnings:?}");
+        let node = json!({ "type": "stdio", "command": "node", "args": [root.join("gone.js").to_string_lossy()] });
+        assert!(missing_program(&node).is_some_and(|missing| missing.ends_with("gone.js")), "a script given to node is checked too");
         fs::remove_dir_all(root).unwrap();
     }
 

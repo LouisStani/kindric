@@ -9,6 +9,7 @@ import {
   REVIEWS,
   SOURCES,
   addable,
+  PACKAGE_NOTE,
   addedAsInstalled,
   answerLines,
   changedText,
@@ -282,11 +283,12 @@ export class MarketplaceView {
   addingLines(item) {
     const lines = [this.addTo(item)];
     const adding = this.adding?.id === item.id ? this.adding : null;
-    const reading = item.server ? "reading what it answers" : "fetching it";
+    const reading = item.server ? (item.server.kind === "remote" ? "reading what it answers" : "installing and checking it") : "fetching it";
     if (adding?.stage === "confirm") lines.push(this.confirm(item, adding));
     if (adding?.stage === "running") lines.push(element("p", "groups-note", `${reading}, then ${reviewOn(adding.account, this.usages)}: a minute or two`));
     if (adding?.stage === "done") lines.push(...this.outcome(adding));
-    if (!adding && item.server) lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none. At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session."));
+    if (!adding && item.server && item.server.kind !== "remote") lines.push(element("p", "groups-note", PACKAGE_NOTE));
+    if (!adding && item.server?.kind === "remote") lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none. At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session."));
     if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it goes into a project, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
     return lines;
   }
@@ -691,6 +693,7 @@ export class MarketplaceView {
       box.append(element("h3", "", way.remote ? `address · ${way.remote.transport}` : `${way.package.registry} package · ${way.package.transport}`));
       box.append(element("p", "market-command", commandText(server)));
       if (way.remote) box.append(element("p", "muted", "remote: can change after review"));
+      else if (server.kind !== "other") box.append(element("p", "muted", "package: this version only, installed and kept as it was read"));
       lines.push(box);
       const asked = way.remote
         ? [["headers", way.remote.headers], ["parts of the address", way.remote.variables]]
@@ -707,8 +710,7 @@ export class MarketplaceView {
     if (ways > 1) lines.push(element("p", "muted", `${ways - 1} other way${ways === 2 ? "" : "s"} to run it listed`));
     const verdict = addable(server);
     if (!verdict.ok) lines.push(element("p", "groups-project-warning", `cannot be added: ${verdict.why}`));
-    else if (server.kind === "remote") lines.push(...this.addingLines(this.serverItem(server)));
-    else lines.push(element("p", "muted", "adding a package is not ready yet: only servers that run elsewhere can be added"));
+    else lines.push(...this.addingLines(this.serverItem(server)));
     this.detail.replaceChildren(...lines);
   }
 

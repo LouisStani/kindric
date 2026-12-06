@@ -175,7 +175,10 @@ test("a server kindric cannot add says why", () => {
   assert.equal(why(server("com.example/empty", "other")), "it lists no way to run it");
   assert.equal(why(server("com.example/web", "npm", { packages: [pkg("npm", "web", { transport: "streamable-http" })] })), "the package runs its own web server");
   assert.equal(why(server("com.example/loose", "npm", { packages: [pkg("npm", "loose", { version: null })] })), "no version given: nothing to pin");
-  assert.equal(why(server("com.example/root", "pypi", { packages: [pkg("pypi", "root", { arguments: [{ text: "--root <folder>", complete: false }] })] })), "an argument to fill: --root <folder>");
+  assert.equal(why(server("com.example/root", "pypi", { packages: [pkg("pypi", "root", { arguments: [{ text: "--root <folder>", complete: false, required: true }] })] })), "an argument to fill: --root <folder>");
+  assert.equal(addable(server("com.example/opt", "pypi", { packages: [pkg("pypi", "opt", { arguments: [{ text: "--root <folder>", complete: false, required: false }] })] })).ok, true, "an optional argument without a value is left out, as the Rust side does");
+  assert.equal(why(server("com.example/key", "npm", { packages: [pkg("npm", "key", { env: [setting("API_KEY", { required: true, secret: true })] })] })), "needs a setting: it asks for API_KEY");
+  assert.equal(addable(server("com.example/log", "npm", { packages: [pkg("npm", "log", { env: [setting("LOG", { required: true, value: "warn" }), setting("TOKEN")] })] })).ok, true, "a setting with its value, or not required, does not stop it");
   assert.equal(addable(server("com.example/ok", "pypi", { packages: [pkg("pypi", "ok")] })).ok, true);
 });
 

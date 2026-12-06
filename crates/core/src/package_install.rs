@@ -38,8 +38,18 @@ fn folder_name(name: &str, version: &str) -> String {
     format!("{name}@{version}").chars().map(|letter| if letter.is_ascii_alphanumeric() || "-_.@".contains(letter) { letter } else { '_' }).collect()
 }
 
+fn registry_dir(paths: &Paths) -> io::Result<PathBuf> {
+    paths.kindric_data_dir().map(|data| data.join("registry")).ok_or_else(|| other("kindric has no data folder"))
+}
+
 fn packages_dir(paths: &Paths) -> io::Result<PathBuf> {
-    paths.kindric_data_dir().map(|data| data.join("registry").join("packages")).ok_or_else(|| other("kindric has no data folder"))
+    registry_dir(paths).map(|registry| registry.join("packages"))
+}
+
+/// Where uv keeps the Python of the servers kindric installs (decision 661): kindric's own, so
+/// that removing a Python elsewhere does not stop them.
+pub fn python_dir(paths: &Paths) -> io::Result<PathBuf> {
+    registry_dir(paths).map(|registry| registry.join("python"))
 }
 
 /// Installs `name` at `version`, every package of it at least `min_age_days` old. Installed once:
@@ -60,7 +70,7 @@ pub fn install(paths: &Paths, ecosystem: Ecosystem, name: &str, version: &str, m
         fs::create_dir_all(&dir)?;
         let installed = match ecosystem {
             Ecosystem::Npm => npm_install(&dir, &caches.join("npm"), name, version, min_age_days),
-            Ecosystem::Pypi => uv_install(&dir, &caches.join("uv"), name, version, min_age_days),
+            Ecosystem::Pypi => uv_install(&dir, &caches.join("uv"), &python_dir(paths)?, name, version, min_age_days),
         };
         if let Err(error) = installed {
             let _ = fs::remove_dir_all(&dir);
@@ -77,7 +87,11 @@ pub fn install(paths: &Paths, ecosystem: Ecosystem, name: &str, version: &str, m
 /// Runs `program` with `args`; its output when it succeeded, else what it said. A program missing
 /// from the machine is named with how to get it.
 fn run(program: &str, args: &[&str], dir: &Path, missing: &str) -> io::Result<Output> {
-    let output = Command::new(program).args(args).current_dir(dir).output().map_err(|error| {
+    run_with(program, args, &[], dir, missing)
+}
+
+fn run_with(program: &str, args: &[&str], envs: &[(&str, &Path)], dir: &Path, missing: &str) -> io::Result<Output> {
+    let output = Command::new(program).args(args).envs(envs.iter().copied()).current_dir(dir).output().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound { other(format!("{program} is needed to add this package: {missing}")) } else { other(format!("{program} did not start: {error}")) }
     })?;
     if output.status.success() { Ok(output) } else { Err(other(failure(program, &String::from_utf8_lossy(&output.stderr)))) }
@@ -149,14 +163,16 @@ fn lock_packages(lock: &Value, name: &str, version: &str) -> Vec<(String, String
     packages
 }
 
-fn uv_install(dir: &Path, cache: &Path, name: &str, version: &str, min_age_days: u32) -> io::Result<()> {
+/// The environment is made with a Python uv keeps in `python` (downloaded the first time), and its
+/// files are compiled as they are installed: running the server writes nothing in what was read.
+fn uv_install(dir: &Path, cache: &Path, python: &Path, name: &str, version: &str, min_age_days: u32) -> io::Result<()> {
     let (venv, cache) = (dir.join("venv"), cache.to_string_lossy().into_owned());
     let missing = "install it from https://docs.astral.sh/uv/";
-    run("uv", &["venv", &venv.to_string_lossy(), "--cache-dir", &cache, "--quiet"], dir, missing)?;
+    run_with("uv", &["venv", &venv.to_string_lossy(), "--cache-dir", &cache, "--managed-python", "--quiet"], &[("UV_PYTHON_INSTALL_DIR", python)], dir, missing)?;
     let wanted = format!("{name}=={version}");
     let before = iso(now() - i64::from(min_age_days) * 86_400);
     let python = venv_python(&venv);
-    let args = ["pip", "install", &wanted, "--python", &python.to_string_lossy(), "--only-binary", ":all:", "--exclude-newer", &before, "--cache-dir", &cache, "--quiet"];
+    let args = ["pip", "install", &wanted, "--python", &python.to_string_lossy(), "--only-binary", ":all:", "--exclude-newer", &before, "--cache-dir", &cache, "--compile-bytecode", "--quiet"];
     run("uv", &args, dir, missing).map(|_| ())
 }
 
@@ -336,6 +352,13 @@ mod tests {
             assert_eq!(installed.packages[0], (name.to_string(), version.to_string()));
             assert!(installed.packages.len() > 10, "its dependencies are listed");
             assert!(Path::new(installed.command.last().unwrap()).is_file(), "{:?}", installed.command);
+            if ecosystem == Ecosystem::Pypi {
+                let config = fs::read_to_string(installed.dir.join("venv").join("pyvenv.cfg")).unwrap();
+                let home = config.lines().find_map(|line| line.strip_prefix("home = ")).unwrap();
+                assert!(Path::new(home).starts_with(python_dir(&paths).unwrap()), "kindric's own Python: {home}");
+                let files = kindric_accounts::files::files_under(&installed.dir).unwrap();
+                assert!(files.iter().any(|file| file.extension().is_some_and(|extension| extension == "pyc")), "compiled as installed");
+            }
             assert_eq!(install(&paths, ecosystem, name, version, 7).unwrap(), installed, "installed once, read again");
             let error = install(&paths, ecosystem, name, version, 3650).unwrap_err().to_string();
             assert!(error.starts_with("it, or one of its dependencies, is too recent"), "a larger age is asked again: {error}");

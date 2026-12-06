@@ -162,7 +162,7 @@ fn review_input(server: &RegistryServer, listing: &Listing) -> io::Result<String
 }
 
 /// The folder of the reviews of `name` at `version` in kindric's data folder.
-fn reviews_dir(paths: &Paths, name: &str, version: &str) -> io::Result<PathBuf> {
+pub(crate) fn reviews_dir(paths: &Paths, name: &str, version: &str) -> io::Result<PathBuf> {
     let folder: String = format!("{name}@{version}").chars().map(|letter| if letter.is_ascii_alphanumeric() || "-_.@".contains(letter) { letter } else { '_' }).collect();
     paths.kindric_data_dir().map(|data| data.join("registry").join(folder)).ok_or_else(|| other("kindric has no data folder"))
 }
@@ -177,6 +177,9 @@ fn review_file(dir: &std::path::Path, input: &str) -> PathBuf {
 /// in the project `zone` when the verdict is « safe ».
 pub fn add(paths: &Paths, account: &str, zone: &str, name: &str, version: &str) -> io::Result<ServerAddResult> {
     let server = entry(name, version)?;
+    if matches!(server.kind, Kind::Npm | Kind::Pypi) {
+        return crate::package_add::add(paths, account, zone, &server);
+    }
     let remote = remote_to_add(&server).map_err(|why| other(format!("{name} cannot be added: {why}")))?;
     let key = server_key(name);
     added_servers::check(paths, zone, &key, name).map_err(library)?;

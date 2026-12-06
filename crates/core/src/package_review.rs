@@ -239,10 +239,11 @@ pub fn parts(packages: &[&TreePackage]) -> io::Result<Vec<Part>> {
     Ok(found)
 }
 
-/// What the review of part `index` (from 0) of `count` reads, its files between tags named `tag`.
-fn render(part: &Part, index: usize, count: usize, read: &[String], tag: &str) -> String {
+/// What the review of part `index` (from 0) of `count` reads: which part, what kindric's pattern
+/// reader noted (`notes`, the same for every part), then its files between tags named `tag`.
+fn render(part: &Part, index: usize, count: usize, read: &[String], notes: &str, tag: &str) -> String {
     let asked = read.first().map_or("", String::as_str);
-    let mut text = format!("Part {} of {count} of the package {asked}, read with its packages by the same author: {}.\n", index + 1, read.join(", "));
+    let mut text = format!("Part {} of {count} of the package {asked}, read with its packages by the same author: {}.\n{notes}", index + 1, read.join(", "));
     for piece in &part.pieces {
         let cut = piece.cut.map_or(String::new(), |(this, of)| format!(" piece=\"{this} of {of}\""));
         match &piece.text {
@@ -260,10 +261,12 @@ fn review_file(dir: &Path, rendered_with_a_fixed_tag: &str) -> PathBuf {
 
 /// Reviews `packages` part by part with `run` (the review of one input: its verdict, cost, and
 /// whether it answered), keeping each answered review in `dir`; stops at the first part flagged.
+/// `notes`: what the pattern reader noted, given to every part.
 pub fn review(
     dir: &Path,
     account: &str,
     packages: &[&TreePackage],
+    notes: &str,
     now: i64,
     mut run: impl FnMut(String) -> io::Result<(Verdict, Option<f64>, bool)>,
 ) -> io::Result<PackageReview> {
@@ -272,7 +275,7 @@ pub fn review(
     fs::create_dir_all(dir)?;
     let (mut cached, mut cost) = (0, None::<f64>);
     for (index, part) in parts.iter().enumerate() {
-        let kept = review_file(dir, &render(part, index, parts.len(), &read, "file"));
+        let kept = review_file(dir, &render(part, index, parts.len(), &read, notes, "file"));
         let verdict = match read_review(&kept) {
             Some(review) => {
                 cached += 1;
@@ -280,7 +283,7 @@ pub fn review(
             },
             None => {
                 let tag = format!("file-{}", marketplace::boundary());
-                let (verdict, spent, answered) = run(render(part, index, parts.len(), &read, &tag))?;
+                let (verdict, spent, answered) = run(render(part, index, parts.len(), &read, notes, &tag))?;
                 if let Some(spent) = spent {
                     cost = Some(cost.unwrap_or(0.0) + spent);
                 }
@@ -388,7 +391,7 @@ mod tests {
         let hidden: Vec<&Piece> = found.iter().flat_map(|part| &part.pieces).filter(|piece| piece.text.is_err()).collect();
         let hidden: Vec<&str> = hidden.iter().map(|piece| piece.path.as_str()).collect();
         assert_eq!(hidden, ["a@1.0.0/index.js.map", "a@1.0.0/Logo.PNG"], "a real source map and a picture only named; a .map or .d.ts with code is shown");
-        let text = render(&found[2], 2, 3, &["a@1.0.0".into()], "file-x");
+        let text = render(&found[2], 2, 3, &["a@1.0.0".into()], "", "file-x");
         assert!(text.starts_with("Part 3 of 3 of the package a@1.0.0"));
         assert!(text.contains("<file-x path=\"a@1.0.0/big.js\" piece=\"2 of 2\">"));
         assert!(text.contains("<file-x path=\"a@1.0.0/Logo.PNG\" not-shown=\"4 bytes, binary, not shown\"/>"));
@@ -397,9 +400,10 @@ mod tests {
         let mut bytes = b"steal(); //".to_vec();
         bytes.push(0xff);
         let invalid = TreePackage { name: "t".into(), version: "1".into(), files: vec![("index.js".into(), bytes)] };
-        let shown = render(&parts(&[&hiding, &invalid]).unwrap()[0], 0, 1, &["s@1.0.0".into()], "f");
+        let shown = render(&parts(&[&hiding, &invalid]).unwrap()[0], 0, 1, &["s@1.0.0".into()], "noted: x\n", "f");
         assert!(shown.contains("\u{fffd}steal();\u{fffd}") && shown.contains("steal(); //\u{fffd}"), "a NUL or a byte that is not text does not hide a file");
         assert!(shown.contains("path=\"s@1.0.0/x_y__z_.js\""), "a path cannot end its attribute or its line");
+        assert!(shown.contains("by the same author: s@1.0.0.\nnoted: x\n<f path="), "the pattern reader's notes come before the files");
         let huge = package("h", &[("a.js", &"a".repeat(REVIEW_SIZE_LIMIT + 1))]);
         assert!(parts(&[&huge]).unwrap_err().to_string().contains("too big to review"));
         assert_eq!(parts(&[&package("e", &[])]).unwrap().len(), 1, "an empty package is still read once");
@@ -410,7 +414,7 @@ mod tests {
         let dir = fresh("parts");
         let a = package("a", &[("one.js", &"1".repeat(PART_SIZE)), ("two.js", "2"), ("three.js", "3")]);
         let inputs = RefCell::new(Vec::new());
-        let done = review(&dir, "louis", &[&a], 7, |input| {
+        let done = review(&dir, "louis", &[&a], "", 7, |input| {
             inputs.borrow_mut().push(input);
             safe()
         })
@@ -418,12 +422,12 @@ mod tests {
         assert_eq!((done.verdict.verdict, done.parts, done.cached, done.cost_usd), (Safety::Safe, 2, 0, Some(1.0)));
         assert!(inputs.borrow()[0].contains("one.js") && inputs.borrow()[1].contains("two.js") && inputs.borrow()[1].contains("three.js"));
         assert!(!inputs.borrow()[0].contains("<file path="), "the review reads tags it cannot guess");
-        let again = review(&dir, "louis", &[&a], 8, |_| panic!("kept parts are not read again")).unwrap();
+        let again = review(&dir, "louis", &[&a], "", 8, |_| panic!("kept parts are not read again")).unwrap();
         assert_eq!((again.cached, again.cost_usd), (2, None));
 
         let b = package("b", &[("one.js", &"1".repeat(PART_SIZE)), ("two.js", "evil"), ("three.js", &"3".repeat(PART_SIZE))]);
         let asked = RefCell::new(0);
-        let flagged = review(&dir, "louis", &[&b], 9, |input| {
+        let flagged = review(&dir, "louis", &[&b], "", 9, |input| {
             *asked.borrow_mut() += 1;
             if input.contains("evil") {
                 let finding = Finding { file: "b@1.0.0/two.js".into(), line: None, kind: "code".into(), why: "sends keys".into() };
@@ -437,9 +441,9 @@ mod tests {
         assert_eq!(flagged.verdict.findings.len(), 1);
         assert_eq!(*asked.borrow(), 2, "the third part is not paid for");
 
-        let unanswered = review(&dir, "louis", &[&package("c", &[("x.js", "x")])], 10, |_| Ok((Verdict::flagged("no answer"), None, false))).unwrap();
+        let unanswered = review(&dir, "louis", &[&package("c", &[("x.js", "x")])], "", 10, |_| Ok((Verdict::flagged("no answer"), None, false))).unwrap();
         assert_eq!(unanswered.verdict.verdict, Safety::Flagged);
-        let retried = review(&dir, "louis", &[&package("c", &[("x.js", "x")])], 11, |_| safe()).unwrap();
+        let retried = review(&dir, "louis", &[&package("c", &[("x.js", "x")])], "", 11, |_| safe()).unwrap();
         assert_eq!((retried.verdict.verdict, retried.cached), (Safety::Safe, 0), "a review that did not answer is not kept");
         let _ = fs::remove_dir_all(dir);
     }

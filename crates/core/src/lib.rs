@@ -28,6 +28,7 @@ pub mod opencode_history;
 pub mod opencode_request;
 pub mod origins;
 pub mod overview;
+pub mod package_add;
 pub mod package_check;
 pub mod package_install;
 pub mod package_review;
