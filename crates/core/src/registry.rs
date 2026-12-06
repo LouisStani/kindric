@@ -254,7 +254,8 @@ fn variable_of(name: &str, variable: &Value) -> Setting {
 fn argument_of(argument: &Value) -> Option<Argument> {
     let value = text(argument, "value").or_else(|| text(argument, "default"));
     let hint = || format!("<{}>", text(argument, "valueHint").or_else(|| text(argument, "name")).unwrap_or_else(|| "value".to_owned()));
-    let complete = value.is_some();
+    // A value with a `{name}` part is the publisher's template, not a value: still to fill.
+    let complete = value.as_deref().is_some_and(|value| !value.contains('{'));
     let value = value.unwrap_or_else(hint);
     let words = match argument.get("type").and_then(Value::as_str) {
         Some("named") => vec![text(argument, "name")?, value],
@@ -304,7 +305,8 @@ mod tests {
                                 "packageArguments": [
                                     {"type": "positional", "value": "serve"},
                                     {"type": "named", "name": "--port", "value": "8080"},
-                                    {"type": "named", "name": "--root", "valueHint": "folder"}
+                                    {"type": "named", "name": "--root", "valueHint": "folder"},
+                                    {"type": "named", "name": "--dir", "value": "{workspace}", "isRequired": true}
                                 ],
                                 "environmentVariables": [
                                     {"name": "NOTES_KEY", "isRequired": true, "isSecret": true},
@@ -358,7 +360,8 @@ mod tests {
         assert_eq!(notes.repository.as_deref(), Some("https://github.com/someone/notes"));
         let npm = &notes.packages[1];
         let arguments: Vec<(&str, bool)> = npm.arguments.iter().map(|argument| (argument.text.as_str(), argument.complete)).collect();
-        assert_eq!(arguments, [("serve", true), ("--port 8080", true), ("--root <folder>", false)]);
+        assert_eq!(arguments, [("serve", true), ("--port 8080", true), ("--root <folder>", false), ("--dir {workspace}", false)], "a value with a part to fill is no value");
+        assert_eq!(npm.arguments.iter().map(|argument| argument.required).collect::<Vec<_>>(), [false, false, false, true]);
         assert_eq!(npm.env.iter().filter(|variable| variable.secret).map(|variable| variable.name.as_str()).collect::<Vec<_>>(), ["NOTES_KEY"]);
         assert_eq!(page.servers[2].kind, Kind::Other, "an image alone cannot be added");
     }

@@ -106,10 +106,12 @@ fn failure(program: &str, said: &str) -> String {
     format!("{program} refused: {line}")
 }
 
+/// The age goes as `--before <date>`, which every npm reads; `--min-release-age` only exists from
+/// npm 11.10, and an older npm would skip it with a warning `--loglevel error` hides.
 fn npm_install(dir: &Path, cache: &Path, name: &str, version: &str, min_age_days: u32) -> io::Result<()> {
     let wanted = format!("{name}@{version}");
-    let (prefix, cache, age) = (dir.to_string_lossy(), cache.to_string_lossy(), min_age_days.to_string());
-    let args = ["install", &wanted, "--prefix", &prefix, "--cache", &cache, "--ignore-scripts", "--min-release-age", &age, "--no-audit", "--no-fund", "--no-update-notifier", "--loglevel", "error"];
+    let (prefix, cache, before) = (dir.to_string_lossy(), cache.to_string_lossy(), iso(now() - i64::from(min_age_days) * 86_400));
+    let args = ["install", &wanted, "--prefix", &prefix, "--cache", &cache, "--ignore-scripts", "--before", &before, "--no-audit", "--no-fund", "--no-update-notifier", "--loglevel", "error"];
     run(NPM, &args, dir, "install Node.js, which brings npm").map(|_| ())
 }
 
@@ -150,14 +152,19 @@ fn bin_of(manifest: &Value, name: &str) -> Option<String> {
     }
 }
 
-/// `packages` of a lock file: `node_modules/a/node_modules/@b/c` is `@b/c`.
+/// `packages` of a lock file: `node_modules/a/node_modules/@b/c` is `@b/c`. A dependency installed
+/// under another name (`"a": "npm:b@1.0.0"`) is listed under both: the list of malicious packages
+/// knows it by its own name, `name` in its entry.
 fn lock_packages(lock: &Value, name: &str, version: &str) -> Vec<(String, String)> {
     let mut packages = vec![(name.to_string(), version.to_string())];
     for (path, entry) in lock.get("packages").and_then(Value::as_object).into_iter().flatten() {
         let Some(found) = path.rsplit_once("node_modules/").map(|(_, found)| found) else { continue };
         let Some(found_version) = entry.get("version").and_then(Value::as_str) else { continue };
-        if (found, found_version) != (name, version) {
-            packages.push((found.to_string(), found_version.to_string()));
+        let own = entry.get("name").and_then(Value::as_str).filter(|own| *own != found);
+        for found in std::iter::once(found).chain(own) {
+            if (found, found_version) != (name, version) {
+                packages.push((found.to_string(), found_version.to_string()));
+            }
         }
     }
     packages
@@ -298,9 +305,13 @@ mod tests {
             "node_modules/fs-mcp": { "version": "1.2.2" },
             "node_modules/zod": { "version": "3.25.0" },
             "node_modules/a/node_modules/@scope/b": { "version": "0.1.0" },
-            "node_modules/linked": { "link": true }
+            "node_modules/linked": { "link": true },
+            "node_modules/harmless": { "name": "evil-pkg", "version": "1.0.0" }
         } });
-        assert_eq!(lock_packages(&lock, "fs-mcp", "1.2.2"), [("fs-mcp".into(), "1.2.2".into()), ("@scope/b".into(), "0.1.0".into()), ("zod".into(), "3.25.0".into())]);
+        let listed = lock_packages(&lock, "fs-mcp", "1.2.2");
+        assert_eq!(listed[..3], [("fs-mcp".into(), "1.2.2".into()), ("@scope/b".into(), "0.1.0".into()), ("harmless".into(), "1.0.0".into())]);
+        assert!(listed.contains(&("evil-pkg".into(), "1.0.0".into())), "a package installed under another name is listed under its own too: {listed:?}");
+        assert_eq!(listed.len(), 5);
     }
 
     #[test]
