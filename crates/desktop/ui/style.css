@@ -1778,8 +1778,27 @@ input:focus, select:focus {
   gap: 10px;
 }
 
-.market-kinds {
+.market-kinds,
+.market-sources {
   align-self: flex-start;
+}
+
+.market-kinds-bar[hidden],
+.market-reviews[hidden] {
+  display: none;
+}
+
+.market-command {
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-strong);
+  background: var(--raised);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.market-secret {
+  color: var(--waiting);
 }
 
 .market-kinds-note {
@@ -2045,6 +2064,15 @@ button.market-group:hover:not(:disabled) {
   padding-right: 2px;
   color: var(--done);
   border-color: var(--done);
+}
+
+.market-group-held {
+  color: var(--waiting);
+  border-color: var(--waiting);
+}
+
+.market-again {
+  margin-left: 6px;
 }
 
 .market-confirm {

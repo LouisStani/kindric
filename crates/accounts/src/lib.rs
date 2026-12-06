@@ -7,6 +7,7 @@
 //! makes no network requests: it only talks to the local daemon of a Codex account.
 
 pub mod account;
+pub mod added_servers;
 pub mod agent;
 pub mod codex;
 pub mod codex_project;
@@ -20,6 +21,7 @@ pub mod isolation;
 pub mod launch;
 pub mod marketplace;
 pub mod mcp;
+pub mod mcp_http;
 pub mod memory;
 pub mod opencode;
 pub mod opencode_project;
@@ -28,6 +30,7 @@ pub mod project_skills;
 pub mod projects;
 pub mod provider;
 pub mod registry;
+pub mod scan;
 pub mod shared;
 pub mod status;
 pub mod theme;

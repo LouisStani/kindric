@@ -5,6 +5,9 @@
 //! of git through `.git/info/exclude`. Every OpenCode account working in the folder reads it: it
 //! is laid only when every one of them is admitted by the zone.
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -12,6 +15,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::Agent;
 use crate::codex_project::{Placed, agent_accounts, place_link, refused};
 use crate::memory::{Holder, Memory};
+use crate::opencode;
 use crate::paths::Paths;
 use crate::projects;
 
@@ -88,7 +92,37 @@ fn servers_for_opencode(paths: &Paths, holder: &Holder, accounts: &[(String, boo
     if mcp.is_empty() {
         return None;
     }
+    match account_servers(paths, accounts) {
+        Ok(taken) => warnings.extend(mcp.keys().filter_map(|name| {
+            taken.get(name).map(|account| {
+                format!("MCP server {name} of the project {} replaces, for OpenCode, the server of that name of the account {account}", holder.zone)
+            })
+        })),
+        Err(error) => warnings.push(format!("project {}: {error}", holder.zone)),
+    }
     serde_json::to_string_pretty(&json!({ "mcp": mcp })).ok().map(|text| format!("{text}\n"))
+}
+
+/// The MCP servers the OpenCode `accounts` declare in their own configuration, each with the first
+/// account declaring it. OpenCode takes a project's server in place of the account's one of the
+/// same name, without a word.
+fn account_servers(paths: &Paths, accounts: &[(String, bool)]) -> Result<BTreeMap<String, String>, String> {
+    let mut taken = BTreeMap::new();
+    for (account, _) in accounts {
+        let folder = opencode::config_dir(&paths.account_dir(account));
+        let (json, jsonc) = (folder.join("opencode.json"), folder.join("opencode.jsonc"));
+        let file = if jsonc.exists() && !json.exists() { jsonc } else { json };
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot read which MCP servers {} has: {error}", file.display())),
+        };
+        let config: Value = serde_json::from_str(&text).map_err(|error| format!("cannot read which MCP servers {} has: {error}", file.display()))?;
+        for name in config.get("mcp").and_then(Value::as_object).into_iter().flat_map(Map::keys) {
+            taken.entry(name.clone()).or_insert_with(|| account.clone());
+        }
+    }
+    Ok(taken)
 }
 
 /// The `mcp` entries of `servers`, written as Claude Code reads them in `.mcp.json`. A server
@@ -238,6 +272,23 @@ mod tests {
     }
 
     const ECHO: &str = r#"{"mcpServers": {"echo": {"command": "echo", "args": ["-v"]}}}"#;
+
+    #[test]
+    fn a_server_replacing_one_of_an_opencode_account_is_named_in_a_warning() {
+        let (root, paths) = setup("taken", &[("oc", Agent::OpenCode), ("oc2", Agent::OpenCode)]);
+        servers(&paths, r#"{"echo": {"command": "e"}, "free": {"command": "f"}}"#);
+        write(&opencode::config_dir(&paths.account_dir("oc")).join("opencode.json"), r#"{"mcp": {"kindric": {"type": "local"}, "echo": {"type": "remote", "url": "https://mine"}}}"#);
+        write(&opencode::config_dir(&paths.account_dir("oc2")).join("opencode.jsonc"), "{\"mcp\": {}}");
+        let warnings = links(&paths, &root.join("home/repo/api"));
+        assert_eq!(warnings, ["MCP server echo of the project api replaces, for OpenCode, the server of that name of the account oc"]);
+        assert!(fs::read_to_string(link(&root)).unwrap().contains("\"echo\""), "the server is still given: OpenCode takes it whole");
+
+        write(&opencode::config_dir(&paths.account_dir("oc2")).join("opencode.jsonc"), "{\"mcp\": {} // mine\n}");
+        let warnings = links(&paths, &root.join("home/repo/api"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("project api: cannot read which MCP servers"), "{warnings:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_stdio_server_becomes_a_local_command_with_its_environment() {
