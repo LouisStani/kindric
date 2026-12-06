@@ -240,12 +240,18 @@ fn missing_program(config: &Value) -> Option<String> {
         if !path.exists() {
             return Some(path.display().to_string());
         }
-        let python = path.parent().map(|bin| bin.join("python"));
-        if let Some(python) = python.filter(|python| fs::symlink_metadata(python).is_ok() && !python.exists()) {
-            return Some(format!("the Python of its environment ({})", python.display()));
+        if let Some(home) = python_home(path).filter(|home| !home.exists()) {
+            return Some(format!("the Python of its environment ({})", home.display()));
         }
     }
     None
+}
+
+/// The folder of the Python an environment's program runs on: `home` of the `pyvenv.cfg` beside
+/// the folder of the program (`bin`, or `Scripts` on Windows); `None` outside an environment.
+fn python_home(program: &Path) -> Option<PathBuf> {
+    let config = fs::read_to_string(program.parent()?.parent()?.join("pyvenv.cfg")).ok()?;
+    config.lines().find_map(|line| line.split_once('=').filter(|(key, _)| key.trim() == "home").map(|(_, value)| PathBuf::from(value.trim())))
 }
 
 fn held_back(name: &str, zone: &str, origin: &Origin) -> String {
@@ -378,18 +384,17 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         let program = bin.join("weather-server");
         fs::write(&program, "#!python").unwrap();
-        let config = json!({ "type": "stdio", "command": program.to_string_lossy(), "args": [] });
-        add(&paths, "game", "weather", config.clone(), Origin { listed: String::new(), ..origin("1.0.0") }).unwrap();
+        let config_value = |program: &Path| json!({ "type": "stdio", "command": program.to_string_lossy(), "args": [] });
+        add(&paths, "game", "weather", config_value(&program), Origin { listed: String::new(), ..origin("1.0.0") }).unwrap();
         let (servers, warnings) = projects::zone_servers(&paths, "game");
-        assert_eq!(servers.get("weather"), Some(&config), "{warnings:?}");
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(root.join("gone-python"), bin.join("python")).unwrap();
-            let (servers, warnings) = projects::zone_servers(&paths, "game");
-            assert!(servers.is_empty());
-            assert!(warnings.iter().any(|warning| warning.contains("the Python of its environment")), "{warnings:?}");
-            fs::remove_file(bin.join("python")).unwrap();
-        }
+        assert_eq!(servers.get("weather"), Some(&config_value(&program)), "{warnings:?}");
+        let config = root.join("venv").join("pyvenv.cfg");
+        fs::write(&config, format!("home = {}\nversion_info = 3.14\n", root.join("gone-python").display())).unwrap();
+        let (servers, warnings) = projects::zone_servers(&paths, "game");
+        assert!(servers.is_empty());
+        assert!(warnings.iter().any(|warning| warning.contains("the Python of its environment")), "{warnings:?}");
+        fs::write(&config, format!("home = {}\n", root.display())).unwrap();
+        assert_eq!(projects::zone_servers(&paths, "game").0.get("weather"), Some(&config_value(&program)), "its Python is there again");
         fs::remove_file(&program).unwrap();
         let (servers, warnings) = projects::zone_servers(&paths, "game");
         assert!(servers.is_empty());

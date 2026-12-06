@@ -227,7 +227,8 @@ mod tests {
     /// `KINDRIC_REVIEW_ACCOUNT=<account> cargo test -p kindric-core real_package -- --ignored --nocapture`:
     /// adds a real PyPI server of the registry to the project `kindric` of a configuration of its
     /// own: installed, checked and reviewed on the account, in a data folder of its own; only the
-    /// accounts are the machine's, through a link.
+    /// accounts are the machine's, through a link (made here on Unix only).
+    #[cfg(unix)]
     #[test]
     #[ignore = "installs a real package, fetches the list of malicious packages and runs a review on a real account"]
     fn real_package_is_installed_checked_reviewed_and_added() {
@@ -236,7 +237,6 @@ mod tests {
         let data = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), std::path::PathBuf::from);
         let root = std::env::temp_dir().join(format!("kindric-package-real-{}", std::process::id()));
         fs::create_dir_all(root.join("data")).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(data.join("kindric-accounts"), root.join("data").join("kindric-accounts")).unwrap();
         let paths = Paths::from_roots(root.join("config"), root.join("data"), home);
         fs::create_dir_all(&paths.config_dir).unwrap();
