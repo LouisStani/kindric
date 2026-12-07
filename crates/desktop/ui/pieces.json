@@ -88,7 +88,8 @@
     "categories": { "selector": ".settings-categories", "what": "the list of categories on the left (Up and Down still go through them)" },
     "memory": { "selector": ".settings-section[data-category=\"memory\"], .settings-categories > [data-category=\"memory\"]", "what": "the memory category, and its line in the list" },
     "sessions": { "selector": ".settings-section[data-category=\"sessions\"], .settings-categories > [data-category=\"sessions\"]", "what": "the sessions category, and its line in the list" },
-    "shortcuts": { "selector": ".settings-section[data-category=\"shortcuts\"], .settings-categories > [data-category=\"shortcuts\"]", "what": "the shortcuts category, and its line in the list" }
+    "shortcuts": { "selector": ".settings-section[data-category=\"shortcuts\"], .settings-categories > [data-category=\"shortcuts\"]", "what": "the shortcuts category, and its line in the list" },
+    "agents": { "selector": ".settings-section[data-category=\"agents\"], .settings-categories > [data-category=\"agents\"]", "what": "the agents category, and its line in the list" }
   },
   "groups": {
     "groups": { "selector": ".groups-view[data-view=\"groups\"], .groups-groups", "what": "the groups view, and its tab (F5 skips a hidden view)" },

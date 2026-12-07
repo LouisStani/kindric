@@ -246,7 +246,7 @@ Above the tabs, **mcp registry** switches the view to the official MCP Registry 
 | `F3` | Usage: weekly limits, tokens by project and session |
 | `F4` | Stats: big numbers, graphs, records |
 | `F5` | Groups and projects: what kindric gives a session |
-| `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts |
+| `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts, agents |
 | `Ctrl+Shift+E` | Next theme |
 | `Ctrl+Alt+E` | Next theme of this project, then kindric's again |
 | `F1` | Setup checklist and these shortcuts |
@@ -266,6 +266,8 @@ The memory section sets the size above which a session is warned about the memor
 The sessions section purges the sessions idle for more than 31 or 7 days, hidden or not. kindric first says how many will go, by account, and asks to confirm. Each one is removed with `claude rm`: it leaves kindric, its conversation stays in `claude --resume`. A session that works or asks you something stays, and so does one whose last activity is unknown. When Claude Code refuses one, the reason it gives is shown under the button.
 
 The shortcuts section changes the key of an action: press **change**, then the new keys. A key needs Ctrl or Alt (F1 to F12 alone are fine), and one already taken is refused with the name of its action. **reset** gives the action its own key back. Changed keys are kept in `settings.json`.
+
+The agents section lists the agents a session can hand a task to, and writes them. On the left, each agent with where it goes (**all sessions**, or a project) and three letters: what Claude Code (**C**), Codex (**X**) and OpenCode (**O**) get of it, green when they get it, orange when Codex gets it only in a project it trusts, grey when they do not. An agent of all sessions goes to Claude Code only. On the right, the agent picked, or a new one (**+ new agent…**): its name, where it goes, its description, which tells a session when to call it, what it may do (**reads only**, **edits files**, **runs commands**, or **every tool**; the tools behind each are written below), and its instructions. The checks below run as you type: a name that is not free there, or a description missing or too short to say when to call it, stops the saving (in red, with `!`); the notes say what Codex does with it and which fields only Claude Code reads. **add** or **save** writes `<name>.md` in Claude Code's format in `global/agents/` or `projects/<zone>/agents/` of kindric-accounts' configuration, keeping the fields of its header the page does not show (`model`, `color`…). Moving an agent to another place takes it out of the first one. **remove** takes it out after a second click. Sessions get the change from their next start.
 
 ## Themes
 

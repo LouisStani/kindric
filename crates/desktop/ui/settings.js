@@ -1,10 +1,11 @@
 // The settings window (Ctrl+,). The accounts of kindric-accounts: their state, adding one,
 // logging one in, taking one off the list, and whether an isolated one shows in the statistics
 // (stats.js). The memory: the size above which a session is warned about what it opens at startup. The sessions: purging those idle for more than 31 or 7 days.
-// The shortcuts: a new key for one, or its own back.
+// The shortcuts: a new key for one, or its own back. The agents: agents-view.js.
 // One category shows at a time; typing in the search shows what matches in all of them. Rust does each change and reads
 // the accounts back (accounts.rs); the session list sees the change by itself (refresher.rs).
 
+import { AgentsView } from "./agents-view.js";
 import { expiresWithin, inHowLong, timeLeft } from "./expiry.js";
 import { logIn } from "./helper.js";
 import { purgeQuestion, purgeResult, refusalLine } from "./purge.js";
@@ -162,6 +163,7 @@ export class SettingsWindow {
       dialog.close();
       onGroups();
     });
+    this.agents = new AgentsView(dialog.querySelector(".agents-box"));
     this.search = dialog.querySelector(".settings-search");
     this.content = dialog.querySelector(".settings-content");
     this.sections = [...dialog.querySelectorAll(".settings-section")];
@@ -188,6 +190,8 @@ export class SettingsWindow {
         event.preventDefault();
         this.search.value = "";
         this.filter();
+      } else if (this.category === "agents" && this.agents.unsaved()) {
+        event.preventDefault();
       }
     });
     dialog.addEventListener("close", () => (this.capturing = null));
@@ -242,7 +246,7 @@ export class SettingsWindow {
     this.drawShortcuts();
     this.dialog.showModal();
     this.search.focus();
-    await Promise.all([this.reload(), this.loadMemoryWarning()]);
+    await Promise.all([this.reload(), this.loadMemoryWarning(), this.agents.load().then(() => this.filter())]);
   }
 
   async loadMemoryWarning() {

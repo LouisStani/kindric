@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use kindric_accounts::agents::{AgentInput, AgentView, Previous};
 pub use kindric_accounts::registry::DEFAULT_ACCOUNT;
 pub use kindric_accounts::status::AccountStatus;
 use kindric_accounts::agent::{self, Agent};
@@ -710,6 +711,25 @@ pub fn agent_of(name: &str) -> Agent {
         return Agent::ClaudeCode;
     }
     agent::read(&paths.account_dir(name)).unwrap_or_default()
+}
+
+/// The agents of every session, then those of each project (settings, category « agents »).
+pub fn agents() -> io::Result<Vec<AgentView>> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::agents::list(&paths).map_err(library_error)
+}
+
+/// Writes an agent of the project `zone`, or of every session, in place of `previous` when one is
+/// changed, here or in another place.
+pub fn save_agent(zone: Option<&str>, previous: Option<&Previous>, input: &AgentInput) -> io::Result<()> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::agents::save(&paths, zone, previous, input).map(|_| ()).map_err(library_error)
+}
+
+/// Takes the agent of the file `<file>.md` out of the project `zone`, or out of every session.
+pub fn remove_agent(zone: Option<&str>, file: &str) -> io::Result<()> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::agents::remove(&paths, zone, file).map_err(library_error)
 }
 
 /// What a session of `account` started in `directory` receives from kindric, item by item with

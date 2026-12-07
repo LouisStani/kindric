@@ -9,6 +9,7 @@
 pub mod account;
 pub mod added_servers;
 pub mod agent;
+pub mod agents;
 pub mod codex;
 pub mod codex_project;
 pub mod effective;
