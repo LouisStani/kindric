@@ -4,7 +4,7 @@
 // typed, and one marked « ! » in red stops the saving. Rust writes the files (agents.rs).
 // « try it » asks haiku which agent it would hand a few typical requests to (agent_try.rs).
 
-import { ROLES, changed, checks, placeName, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, modelChoices, placeName, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -20,6 +20,13 @@ function button(text, onClick, className) {
   node.type = "button";
   node.addEventListener("click", onClick);
   return node;
+}
+
+// The system draws a select in its own grey: drawn like a field, with an arrow of the theme.
+function themed(select) {
+  const box = element("span", "agents-select");
+  box.append(select);
+  return box;
 }
 
 const LETTERS = [
@@ -100,7 +107,7 @@ export class AgentsView {
     this.picked = null;
     this.tried = null;
     this.warned = false;
-    this.draft = { name: "", zone: null, description: "", tools: ROLES[0].tools, role: "read", custom: null, others: [], instructions: "" };
+    this.draft = { name: "", zone: null, description: "", tools: ROLES[0].tools, role: "read", custom: null, model: null, others: [], instructions: "" };
     this.confirming = false;
     this.notice = "";
     this.draw();
@@ -171,6 +178,15 @@ export class AgentsView {
     }
     place.addEventListener("change", () => this.change({ zone: place.value || null }));
 
+    const model = element("select");
+    for (const choice of modelChoices(draft.model)) {
+      const option = element("option", "", choice.label);
+      option.value = choice.value ?? "";
+      option.selected = choice.value === (draft.model ?? null);
+      model.append(option);
+    }
+    model.addEventListener("change", () => this.change({ model: model.value || null }));
+
     const description = element("textarea", "agents-short");
     description.value = draft.description;
     description.rows = 2;
@@ -207,7 +223,8 @@ export class AgentsView {
     }
     form.append(
       field("name", name),
-      field("for", place),
+      field("for", themed(place)),
+      field("model", themed(model)),
       field("when should a session call it? (its description)", description),
       field("what it may do", roles),
       toolLine,
@@ -251,7 +268,7 @@ export class AgentsView {
       const usages = await invoke("account_usage", { accounts: accounts.map((account) => account.name) }).catch(() => []);
       const account = tryAccount(accounts, usages);
       if (!account) throw new Error("no Claude Code account outside a closed group to try on");
-      const agent = { name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools, instructions: draft.instructions };
+      const agent = { name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools, model: draft.model ?? null, instructions: draft.instructions };
       const requests = this.requests.split("\n");
       this.tried = { result: await invoke("agent_try", { account, zone: draft.zone, previous: this.picked, agent, requests }) };
     } catch (error) {
@@ -281,7 +298,7 @@ export class AgentsView {
   // place, once the new one is written. On an error the list is read again: part of it may be done.
   async save() {
     const draft = this.draft;
-    const agent = { name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools, instructions: draft.instructions };
+    const agent = { name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools, model: draft.model ?? null, instructions: draft.instructions };
     try {
       await invoke("agent_save", { zone: draft.zone, previous: this.picked, agent });
       this.picked = { zone: draft.zone, file: agent.name };

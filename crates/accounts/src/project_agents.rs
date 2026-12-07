@@ -26,7 +26,11 @@ pub struct AgentFile {
     pub description: String,
     /// The tools it may use; none when the file does not say, so every tool.
     pub tools: Option<Vec<String>>,
-    /// The other fields of its header, which neither Codex nor OpenCode receives.
+    /// The model it runs on, as written (`sonnet`, `inherit`, an id…); none when the file does
+    /// not say. Neither Codex nor OpenCode receives it: their models have other names.
+    pub model: Option<String>,
+    /// The other fields of its header, `model` among them, which neither Codex nor OpenCode
+    /// receives.
     pub dropped: Vec<String>,
     pub instructions: String,
 }
@@ -36,7 +40,7 @@ pub struct AgentFile {
 /// keeps their lines, `>` and a plain value join them), `tools` a list after commas, in `[...]`
 /// or on `- ` lines; then the instructions. Its `name:` is kept when it can name a file.
 pub fn parse(name: &str, text: &str) -> AgentFile {
-    let mut agent = AgentFile { name: name.to_string(), description: String::new(), tools: None, dropped: Vec::new(), instructions: text.to_string() };
+    let mut agent = AgentFile { name: name.to_string(), description: String::new(), tools: None, model: None, dropped: Vec::new(), instructions: text.to_string() };
     let bare = |line: &str| line.trim_end_matches(['\r', '\n']).to_string();
     let mut lines = text.split_inclusive('\n');
     let Some(first) = lines.next().filter(|first| bare(first) == "---") else {
@@ -84,6 +88,10 @@ pub fn parse(name: &str, text: &str) -> AgentFile {
             },
             "description" => agent.description = scalar(value, &more),
             "tools" => agent.tools = Some(tool_list(value, &more)),
+            "model" => {
+                agent.model = Some(scalar(value, &more)).filter(|model| !model.is_empty());
+                agent.dropped.push(key.to_string());
+            },
             other => agent.dropped.push(other.to_string()),
         }
     }

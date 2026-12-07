@@ -159,11 +159,11 @@ mod tests {
     use super::*;
 
     fn view(name: &str, zone: Option<&str>, description: &str) -> AgentView {
-        AgentView { name: name.into(), file: name.into(), zone: zone.map(String::from), description: description.into(), tools: None, others: Vec::new(), instructions: String::new() }
+        AgentView { name: name.into(), file: name.into(), zone: zone.map(String::from), description: description.into(), tools: None, model: None, others: Vec::new(), instructions: String::new() }
     }
 
     fn draft(name: &str) -> AgentInput {
-        AgentInput { name: name.into(), description: "Reviews a diff.\nUse it after a change.".into(), tools: Some(vec!["Read".into(), "Grep".into()]), instructions: String::new() }
+        AgentInput { name: name.into(), description: "Reviews a diff.\nUse it after a change.".into(), tools: Some(vec!["Read".into(), "Grep".into()]), model: None, instructions: String::new() }
     }
 
     #[test]
@@ -210,6 +210,7 @@ mod tests {
             name: "migrations".into(),
             description: "Writes and checks SQL migrations for the database: use it whenever a table, column or index has to change.".into(),
             tools: Some(vec!["Read".into(), "Edit".into(), "Write".into()]),
+            model: None,
             instructions: "Write the migration.".into(),
         };
         let requests = ["add a column email to the users table".to_string(), "what is the capital of France?".to_string()];
