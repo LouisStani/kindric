@@ -17,7 +17,10 @@ use crate::project_agents::{AgentFile, parse};
 use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, project_dir};
 
 /// The fields of the header the settings write; any other is kept as it is.
-const WRITTEN: [&str; 3] = ["name", "description", "tools"];
+const WRITTEN: [&str; 4] = ["name", "description", "tools", "model"];
+
+/// What Claude Code reads as « the model of the session », as no `model` field does.
+const INHERIT: &str = "inherit";
 
 /// An agent as the settings show it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -30,7 +33,9 @@ pub struct AgentView {
     pub description: String,
     /// None: every tool.
     pub tools: Option<Vec<String>>,
-    /// The other fields of its header (`model`, `color`…), which only Claude Code reads.
+    /// The model it runs on (`sonnet`, an id…); none for the model of the session.
+    pub model: Option<String>,
+    /// The other fields of its header (`color`…), which only Claude Code reads.
     pub others: Vec<String>,
     pub instructions: String,
 }
@@ -48,6 +53,9 @@ pub struct AgentInput {
     pub name: String,
     pub description: String,
     pub tools: Option<Vec<String>>,
+    /// None: the model of the session.
+    #[serde(default)]
+    pub model: Option<String>,
     pub instructions: String,
 }
 
@@ -87,8 +95,10 @@ pub fn list(paths: &Paths) -> Result<Vec<AgentView>> {
 fn view(file: &Path, zone: Option<String>) -> Option<AgentView> {
     let text = fs::read_to_string(file).ok()?;
     let stem = file.file_stem()?.to_string_lossy().into_owned();
-    let AgentFile { name, description, tools, dropped, instructions } = parse(&stem, &text);
-    Some(AgentView { name, file: stem, zone, description, tools, others: dropped, instructions })
+    let AgentFile { name, description, tools, model, dropped, instructions } = parse(&stem, &text);
+    let model = model.filter(|model| model != INHERIT);
+    let others = dropped.into_iter().filter(|field| field != "model").collect();
+    Some(AgentView { name, file: stem, zone, description, tools, model, others, instructions })
 }
 
 /// The agent file `<file>.md` of `dir`, when it is there; a name that would leave `dir` is not.
@@ -106,6 +116,11 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && !name.starts_with(['.', '-']) && name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter))
 }
 
+/// An alias (`sonnet`) or an id (`claude-sonnet-5-5`, `sonnet[1m]`): one word, written as it is.
+fn valid_model(model: &str) -> bool {
+    !model.is_empty() && model.len() <= 100 && model.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_.[]".contains(letter))
+}
+
 /// Writes `input` as an agent of the project `zone`, or of every session: in place of the agent
 /// `previous` when it is one being changed, here or in another place (renamed or moved, its file
 /// goes once the new one is written), keeping the fields of its header the settings do not write.
@@ -116,6 +131,9 @@ pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&Previous>, inpu
     }
     if input.description.trim().is_empty() {
         return fail("an agent needs a description: it is how a session knows when to call it");
+    }
+    if let Some(model) = input.model.as_deref().filter(|model| !valid_model(model)) {
+        return fail(format!("{model:?} cannot name a model: an alias as sonnet, or an id as claude-sonnet-5-5"));
     }
     let dir = agents_dir(paths, zone)?;
     let before = match previous {
@@ -155,12 +173,15 @@ pub fn remove(paths: &Paths, zone: Option<&str>, file: &str) -> Result<()> {
     fs::remove_file(&path).map_err(|error| Error(format!("cannot remove {}: {error}", path.display())))
 }
 
-/// The agent in Claude Code's format: `name`, `description`, `tools` when it has a list, the
-/// fields `kept` as they were, then the instructions.
+/// The agent in Claude Code's format: `name`, `description`, `tools` when it has a list, `model`
+/// when it has one, the fields `kept` as they were, then the instructions.
 fn text_of(input: &AgentInput, kept: &str) -> String {
     let mut text = format!("---\nname: {}\ndescription: {}\n", input.name, quoted(input.description.trim()));
     if let Some(tools) = &input.tools {
         text.push_str(&format!("tools: {}\n", tools.join(", ")));
+    }
+    if let Some(model) = input.model.as_deref().filter(|model| *model != INHERIT) {
+        text.push_str(&format!("model: {model}\n"));
     }
     text.push_str(kept);
     text.push_str("---\n");
@@ -214,7 +235,7 @@ mod tests {
     }
 
     fn input(name: &str, description: &str) -> AgentInput {
-        AgentInput { name: name.into(), description: description.into(), tools: Some(vec!["Read".into(), "Grep".into()]), instructions: "Review.\n".into() }
+        AgentInput { name: name.into(), description: description.into(), tools: Some(vec!["Read".into(), "Grep".into()]), model: None, instructions: "Review.\n".into() }
     }
 
     #[test]
@@ -240,10 +261,30 @@ mod tests {
         let dir = project_dir(&paths, "api").join("agents");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("old.md"), "---\nname: old\ndescription: d\nmodel: haiku\ncolor: |\n  red\n---\nDo.\n").unwrap();
-        save(&paths, Some("api"), Some(&previous(Some("api"), "old")), &input("new", "New one")).unwrap();
+        assert_eq!(list(&paths).unwrap()[0].model.as_deref(), Some("haiku"));
+        assert_eq!(list(&paths).unwrap()[0].others, ["color"], "the model is a field of its own");
+        save(&paths, Some("api"), Some(&previous(Some("api"), "old")), &AgentInput { model: Some("opus".into()), ..input("new", "New one") }).unwrap();
         assert!(!dir.join("old.md").exists());
-        assert_eq!(fs::read_to_string(dir.join("new.md")).unwrap(), "---\nname: new\ndescription: \"New one\"\ntools: Read, Grep\nmodel: haiku\ncolor: |\n  red\n---\nReview.\n");
-        assert_eq!(list(&paths).unwrap()[0].others, ["model", "color"]);
+        assert_eq!(fs::read_to_string(dir.join("new.md")).unwrap(), "---\nname: new\ndescription: \"New one\"\ntools: Read, Grep\nmodel: opus\ncolor: |\n  red\n---\nReview.\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_model_of_the_session_writes_no_model_and_a_bad_model_is_refused() {
+        let (root, paths) = setup("model");
+        let global = global_agents_dir(&paths);
+        fs::create_dir_all(&global).unwrap();
+        fs::write(global.join("rev.md"), "---\nname: rev\ndescription: d\nmodel: inherit\n---\nDo.\n").unwrap();
+        assert_eq!(list(&paths).unwrap()[0].model, None, "inherit is the model of the session");
+        save(&paths, None, Some(&previous(None, "rev")), &input("rev", "Reviews")).unwrap();
+        assert_eq!(fs::read_to_string(global.join("rev.md")).unwrap(), "---\nname: rev\ndescription: \"Reviews\"\ntools: Read, Grep\n---\nReview.\n");
+        save(&paths, None, Some(&previous(None, "rev")), &AgentInput { model: Some("sonnet[1m]".into()), ..input("rev", "Reviews") }).unwrap();
+        assert_eq!(list(&paths).unwrap()[0].model.as_deref(), Some("sonnet[1m]"));
+        for bad in ["", "opus\ncolor: red", "a b", "x:y"] {
+            let error = save(&paths, None, Some(&previous(None, "rev")), &AgentInput { model: Some(bad.into()), ..input("rev", "Reviews") }).unwrap_err();
+            assert!(error.to_string().contains("cannot name a model"), "{bad:?}");
+        }
+        assert!(fs::read_to_string(global.join("rev.md")).unwrap().contains("model: sonnet[1m]\n"), "left as it was");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -273,10 +314,11 @@ mod tests {
         fs::create_dir_all(&global).unwrap();
         fs::write(global.join("rev.md"), "---\nname: rev\ndescription: d\nmodel: haiku\ntools:\n- Read\n- Grep\n---\nDo.\n").unwrap();
         assert_eq!(list(&paths).unwrap()[0].tools, Some(vec!["Read".to_string(), "Grep".to_string()]), "a list at the start of the lines");
-        save(&paths, Some("api"), Some(&previous(None, "rev")), &input("rev", "Moved")).unwrap();
+        let shown = list(&paths).unwrap().remove(0);
+        save(&paths, Some("api"), Some(&previous(None, "rev")), &AgentInput { model: shown.model, ..input("rev", "Moved") }).unwrap();
         assert!(!global.join("rev.md").exists(), "moved, not copied");
         let moved = fs::read_to_string(project_dir(&paths, "api").join("agents/rev.md")).unwrap();
-        assert_eq!(moved, "---\nname: rev\ndescription: \"Moved\"\ntools: Read, Grep\nmodel: haiku\n---\nReview.\n", "model kept, no stray tool line");
+        assert_eq!(moved, "---\nname: rev\ndescription: \"Moved\"\ntools: Read, Grep\nmodel: haiku\n---\nReview.\n", "the model shown sent back, no stray tool line");
 
         fs::write(global.join("a.md"), "---\nname: twin\ndescription: first\n---\nA.\n").unwrap();
         fs::write(global.join("twin.md"), "---\nname: twin\ndescription: second\n---\nB.\n").unwrap();

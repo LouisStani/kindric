@@ -159,6 +159,17 @@ fn verdict_of(output: &str) -> (Verdict, Option<f64>, bool) {
 /// `claude -p` on `account` with `instructions`, without tools, MCP servers, settings, hooks,
 /// plugins or commands, in an empty folder, reading `input` on its standard input.
 pub(crate) fn run_review(paths: &Paths, account: &str, instructions: &str, input: String, cwd: &Path) -> io::Result<(Verdict, Option<f64>, bool)> {
+    let schema = marketplace::verdict_schema().to_string();
+    match claude_json(paths, account, instructions, &schema, input, cwd, REVIEW_TIMEOUT)? {
+        Some(output) => Ok(verdict_of(&output)),
+        None => Ok((Verdict::flagged("the review took more than 10 minutes and was stopped"), None, false)),
+    }
+}
+
+/// What `claude -p` on `account` writes, `--output-format json`, its answer held to `schema`:
+/// haiku with `instructions` and no tool, MCP server, settings, hooks, plugins or commands, in
+/// `cwd`, reading `input` on its standard input. None when it runs longer than `timeout` (stopped).
+pub(crate) fn claude_json(paths: &Paths, account: &str, instructions: &str, schema: &str, input: String, cwd: &Path, timeout: Duration) -> io::Result<Option<String>> {
     let claude = launch::require_claude().map_err(library)?;
     let mut command = claude_command(claude);
     if is_implicit(paths, account)? {
@@ -166,31 +177,30 @@ pub(crate) fn run_review(paths: &Paths, account: &str, instructions: &str, input
     } else {
         command.env("CLAUDE_CONFIG_DIR", dir_of(paths, account, false));
     }
-    let schema = marketplace::verdict_schema().to_string();
     command
         .current_dir(cwd)
         .args(["-p", "--model", MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", ""])
         .args(["--disable-slash-commands", "--no-session-persistence", "--output-format", "json"])
-        .args(["--json-schema", &schema, "--system-prompt", instructions])
+        .args(["--json-schema", schema, "--system-prompt", instructions])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     git::hide_console(&mut command);
     let mut child = command.spawn()?;
-    let mut stdin = child.stdin.take().ok_or_else(|| other("no input for the review"))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| other("no input for claude"))?;
     let writer = thread::spawn(move || stdin.write_all(input.as_bytes()));
     let started = Instant::now();
     while child.try_wait()?.is_none() {
-        if started.elapsed() > REVIEW_TIMEOUT {
+        if started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok((Verdict::flagged("the review took more than 10 minutes and was stopped"), None, false));
+            return Ok(None);
         }
         thread::sleep(Duration::from_millis(200));
     }
     let _ = writer.join();
     let output = child.wait_with_output()?;
-    Ok(verdict_of(&String::from_utf8_lossy(&output.stdout)))
+    Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
 pub(crate) fn read_review(file: &Path) -> Option<Review> {

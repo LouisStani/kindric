@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ROLES, changed, checks, placeName, reachOf, roleOf, savable, searchText, toolsOf } from "./agents-board.js";
+import { ROLES, changed, checks, modelChoices, placeName, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const agents = [
   { name: "explainer", file: "explainer", zone: null, description: "Explains code to a beginner, one idea at a time.", tools: null, others: [], instructions: "" },
@@ -55,6 +55,45 @@ test("a draft is changed once it differs from the agent it was read from", () =>
   assert.ok(changed({ ...agents[1], instructions: "new" }, agents[1]));
   assert.ok(!changed({ name: "", zone: null, description: "", tools: ["Read"], instructions: "" }, null), "a new one left empty");
   assert.ok(changed({ name: "x", zone: null, description: "", tools: ["Read"], instructions: "" }, null));
+});
+
+test("the model: the session's by default, the aliases, and a model written by hand kept", () => {
+  assert.deepEqual(modelChoices(null).map((choice) => choice.value), [null, "sonnet", "opus", "haiku", "fable"]);
+  assert.equal(modelChoices(null)[0].label, "same as the session");
+  assert.deepEqual(modelChoices("claude-opus-5-5").at(-1), { value: "claude-opus-5-5", label: "claude-opus-5-5 (as written)" });
+  assert.equal(modelChoices("opus").length, 5, "an alias is not listed twice");
+  const agent = { name: "rev", zone: "api", description: "Reviews a diff for bugs.", tools: null, model: null, instructions: "" };
+  assert.equal(changed({ ...agent }, agent), false);
+  assert.equal(changed({ ...agent, model: "haiku" }, agent), true);
+  assert.equal(changed({ ...agent, model: undefined }, agent), false, "no model either way");
+  const notes = (draft) => checks(draft, [], null).map((check) => check.text).filter((text) => text.startsWith("model"));
+  assert.deepEqual(notes({ ...agent, model: "haiku" }), ["model haiku: Claude Code only, Codex and OpenCode keep their own"]);
+  assert.deepEqual(notes({ ...agent, zone: null, model: "haiku" }), [], "all sessions: Claude Code only already said");
+  assert.deepEqual(notes(agent), []);
+});
+
+test("a try says, request by request, whether the agent written gets it", () => {
+  const result = { expected: "project:reviewer", account: "louis", costUsd: 0.00983, choices: [
+    { request: "review my commit", agent: "project:reviewer" },
+    { request: "is it right?", agent: null },
+    { request: "find the file", agent: "Explore" },
+  ] };
+  assert.deepEqual(tryLines(result).map((line) => line.tone), ["good", "bad", "bad"]);
+  assert.equal(tryLines(result)[1].text, "« is it right? » → none: the session does it itself · say it in the description");
+  assert.equal(tryNote(result), "3 requests · haiku on louis · 0.0098 $ · a signal, not a proof");
+  assert.equal(tryNote({ ...result, choices: [result.choices[0]], costUsd: null }), "1 request · haiku on louis · a signal, not a proof");
+});
+
+test("a try runs on the open Claude Code account that used the least of its five hours", () => {
+  const accounts = [
+    { name: "pro", agent: "claude-code", isolated: true },
+    { name: "louis", agent: "claude-code", isolated: false },
+    { name: "lystriq", agent: "claude-code", isolated: false },
+    { name: "cx", agent: "codex", isolated: false },
+  ];
+  assert.equal(tryAccount(accounts, [{ name: "louis", five_hour: 40 }, { name: "lystriq", five_hour: 12 }, { name: "pro", five_hour: 0 }]), "lystriq");
+  assert.equal(tryAccount(accounts, []), "louis", "without figures, the first open one");
+  assert.equal(tryAccount([accounts[0], accounts[3]], []), null);
 });
 
 test("the search finds an agent by its name, place and description", () => {

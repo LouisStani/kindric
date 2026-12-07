@@ -4412,6 +4412,9 @@ span.groups-blocked {
 .agents-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .agents-field { display: flex; flex-direction: column; gap: 3px; }
 .agents-field textarea, .agents-field input, .agents-field select { font: inherit; color: var(--text); background: var(--terminal); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; }
+.agents-select { position: relative; display: flex; }
+.agents-select select { appearance: none; flex: 1; padding-right: 26px; }
+.agents-select::after { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; content: "▾"; }
 .agents-instructions { min-height: 120px; resize: vertical; }
 .agents-short { resize: vertical; }
 .agents-roles { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -4425,3 +4428,9 @@ span.groups-blocked {
 .agents-actions { display: flex; gap: 8px; }
 .agents-notice { margin: 0; }
 .agents-actions button:disabled { opacity: 0.45; cursor: default; }
+.agents-try { display: flex; flex-direction: column; gap: 5px; border: 1px dashed var(--line-strong); border-radius: var(--radius); padding: 8px 10px; }
+.agents-try p { margin: 0; }
+.agents-try-head { display: flex; gap: 8px; align-items: baseline; }
+.agents-try-head span:first-child { font-weight: 700; color: var(--text-strong); white-space: nowrap; }
+.agents-try-requests { font: inherit; color: var(--text); background: var(--terminal); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; resize: vertical; }
+.agents-try button { align-self: flex-start; cursor: pointer; }

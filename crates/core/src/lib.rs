@@ -1,6 +1,7 @@
 pub mod account_limits;
 pub mod accounts;
 pub mod activity;
+pub mod agent_try;
 pub mod artifacts;
 pub mod atlas;
 pub mod attach;

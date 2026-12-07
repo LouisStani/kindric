@@ -9,9 +9,20 @@ export const ROLES = [
   { id: "run", label: "runs commands", tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash"] },
 ];
 
+// The models an agent may be given in Claude Code, by their alias; none is the model of the session.
+export const MODELS = ["sonnet", "opus", "haiku", "fable"];
+
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 // Below this, a description seldom says when to call the agent.
 const SHORT = 30;
+
+// The choices of the menu « model »: the model of the session, the aliases, and the model of the
+// file when it is none of them, kept « as written ». Each { value, label }, value null for the session.
+export function modelChoices(model) {
+  const choices = [{ value: null, label: "same as the session" }, ...MODELS.map((alias) => ({ value: alias, label: alias }))];
+  if (model && !MODELS.includes(model)) choices.push({ value: model, label: `${model} (as written)` });
+  return choices;
+}
 
 // "all sessions", or the project.
 export function placeName(zone) {
@@ -68,6 +79,7 @@ export function checks(draft, agents, previous) {
     found.push({ tone: "note", text: "Codex reads it only in a project you trust" });
     if (draft.tools) found.push({ tone: "note", text: "Codex: its tools are not limited (Codex has no such field)" });
   }
+  if (draft.model && draft.zone !== null) found.push({ tone: "note", text: `model ${draft.model}: Claude Code only, Codex and OpenCode keep their own` });
   if (draft.others?.length) found.push({ tone: "note", text: `${draft.others.join(", ")}: kept, for Claude Code only` });
   return found;
 }
@@ -79,8 +91,33 @@ export function savable(found) {
 
 // Whether `draft` differs from `agent`, the one it was read from (null for a new one).
 export function changed(draft, agent) {
-  const base = agent ?? { name: "", zone: draft.zone, description: "", tools: draft.tools, instructions: "" };
-  return draft.name !== base.name || draft.zone !== base.zone || draft.description !== base.description || draft.instructions !== base.instructions || JSON.stringify(draft.tools) !== JSON.stringify(base.tools);
+  const base = agent ?? { name: "", zone: draft.zone, description: "", tools: draft.tools, model: null, instructions: "" };
+  return draft.name !== base.name || draft.zone !== base.zone || draft.description !== base.description || draft.instructions !== base.instructions || JSON.stringify(draft.tools) !== JSON.stringify(base.tools) || (draft.model ?? null) !== (base.model ?? null);
+}
+
+// The lines of a try (`agent_try`): each request with the agent chosen, « good » when it is the
+// agent being written, « bad » when another one or none would get it.
+export function tryLines(result) {
+  return result.choices.map((choice) => {
+    const chosen = choice.agent ?? "none: the session does it itself";
+    const good = choice.agent === result.expected;
+    return { tone: good ? "good" : "bad", text: `« ${choice.request} » → ${chosen}${good ? "" : " · say it in the description"}` };
+  });
+}
+
+// « 2 requests · haiku on louis · 0.0098 $ · a signal, not a proof ».
+export function tryNote(result) {
+  const count = result.choices.length;
+  const cost = result.costUsd === null || result.costUsd === undefined ? "" : ` · ${result.costUsd.toFixed(4)} $`;
+  return `${count} request${count === 1 ? "" : "s"} · haiku on ${result.account}${cost} · a signal, not a proof`;
+}
+
+// The account a try runs on: a Claude Code account outside every closed group (`isolated`), the
+// one that used the least of its five hours, as the review of the marketplace.
+export function tryAccount(accounts, usages) {
+  const used = (name) => usages.find((usage) => usage.name === name)?.five_hour ?? Number.POSITIVE_INFINITY;
+  const open = accounts.filter((account) => (account.agent ?? "claude-code") === "claude-code" && !account.isolated);
+  return [...open].sort((a, b) => used(a.name) - used(b.name))[0]?.name ?? null;
 }
 
 // The words the search of the settings finds an agent by.
