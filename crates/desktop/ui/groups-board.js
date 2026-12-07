@@ -1,7 +1,7 @@
 // What the page of the groups shows of `effective` (Rust, kindric-accounts): what kindric adds to a
 // session of an account in a folder, item by item with where it comes from. No browser needed.
 
-export const KINDS = ["skill", "mcp", "mod"];
+export const KINDS = ["skill", "mcp", "agent", "mod"];
 
 const LETTERS = { "claude-code": "C", codex: "X", opencode: "O" };
 
@@ -25,7 +25,7 @@ export function stateText(state) {
   return { text: "?", tone: "blocked" };
 }
 
-// The items, skills first, then servers, then mods, each kind in the order kindric gives them.
+// The items, skills first, then servers, agents and mods, each kind in the order kindric gives them.
 export function rows(effective) {
   return KINDS.flatMap((kind) => effective.items.filter((item) => item.kind === kind));
 }

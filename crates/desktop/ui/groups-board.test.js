@@ -16,6 +16,7 @@ const claude = {
     item("skill", "luau-style", { project: "Roblox" }, { shadowed: { project: "obby" } }),
     item("mcp", "studio", { project: "Roblox" }),
     item("mod", "tools", { project: "obby" }),
+    item("agent", "tester", "global"),
   ],
   warnings: [],
 };
@@ -33,10 +34,10 @@ test("each origin and state reads as a few words", () => {
   assert.equal(agentLetter("opencode"), "O");
 });
 
-test("rows come skills first, then servers, then mods, in the order kindric gives them", () => {
+test("rows come skills first, then servers, agents and mods, in the order kindric gives them", () => {
   assert.deepEqual(
     rows(claude).map((row) => `${row.kind} ${row.name}`),
-    ["skill graphify", "skill rust", "skill luau-style", "skill luau-style", "mcp studio", "mod tools"],
+    ["skill graphify", "skill rust", "skill luau-style", "skill luau-style", "mcp studio", "agent tester", "mod tools"],
   );
   assert.deepEqual(rows({ agent: "codex", zone: null, items: [], warnings: [] }), []);
 });
@@ -58,7 +59,7 @@ test("another agent shows what it does not get, and what it has not at all", () 
   };
   const found = differences(claude, codex);
   assert.deepEqual(found.notGiven.map((row) => row.name), ["studio", "old"]);
-  assert.deepEqual(found.missing.map((row) => `${row.kind} ${row.name}`), ["skill graphify", "skill rust", "mod tools"]);
+  assert.deepEqual(found.missing.map((row) => `${row.kind} ${row.name}`), ["skill graphify", "skill rust", "mod tools", "agent tester"]);
   assert.deepEqual(differences(claude, claude), { notGiven: [], missing: [] });
 });
 

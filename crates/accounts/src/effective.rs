@@ -30,6 +30,7 @@ pub enum Kind {
     Skill,
     Mcp,
     Mod,
+    Agent,
 }
 
 /// Where an item comes from.
@@ -139,7 +140,7 @@ fn memory_skills(memory: &Memory, home: &Path, directory: &Path, reader: Reader,
 }
 
 /// The projects as the plugin `project` and the mods, the deepest first winning a name, then the
-/// global mods, a project's mod of the same name winning.
+/// global agents and mods, a project's one of the same name winning.
 fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Effective) {
     let (sources, warnings) = projects::sources(paths, account, directory);
     out.warnings.extend(warnings);
@@ -155,14 +156,27 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
         }
     }
     for (zone, dir) in &sources {
+        for agent in projects::agents_in(&dir.join(projects::AGENTS)) {
+            push_project(out, Kind::Agent, &projects::agent_name(&agent), zone);
+        }
+    }
+    for (zone, dir) in &sources {
         for name in folder_names(&dir.join(projects::MODS)) {
             push_project(out, Kind::Mod, &name, zone);
         }
     }
-    for name in folder_names(&projects::global_mods_dir(paths)) {
-        let project = out.items.iter().find(|item| item.kind == Kind::Mod && item.name == name && item.state == State::Given).map(|item| item.origin.clone());
-        out.push(Kind::Mod, name, Origin::Global, project.map_or(State::Given, State::Shadowed));
+    for agent in projects::agents_in(&projects::global_agents_dir(paths)) {
+        push_global(out, Kind::Agent, projects::agent_name(&agent));
     }
+    for name in folder_names(&projects::global_mods_dir(paths)) {
+        push_global(out, Kind::Mod, name);
+    }
+}
+
+/// Given, or shadowed by a project that gave the name.
+fn push_global(out: &mut Effective, kind: Kind, name: String) {
+    let project = out.items.iter().find(|item| item.kind == kind && item.name == name && item.state == State::Given).map(|item| item.origin.clone());
+    out.push(kind, name, Origin::Global, project.map_or(State::Given, State::Shadowed));
 }
 
 /// Given, or shadowed by a deeper project that gave the name first.
@@ -507,6 +521,10 @@ mod tests {
         fs::create_dir_all(project_dir(&paths, "game").join("plugins/tools")).unwrap();
         fs::create_dir_all(projects::global_mods_dir(&paths).join("tools")).unwrap();
         fs::create_dir_all(projects::global_mods_dir(&paths).join("lint")).unwrap();
+        write(&project_dir(&paths, "roblox").join("agents/tester.md"), "---\nname: tester\n---\n");
+        write(&project_dir(&paths, "game").join("agents/tester.md"), "---\nname: tester\n---\n");
+        write(&projects::global_agents_dir(&paths).join("tester.md"), "---\nname: tester\n---\n");
+        write(&projects::global_agents_dir(&paths).join("reviewer.md"), "---\nname: reviewer\n---\n");
         write(&project_dir(&paths, "roblox").join(MCP_FILE), r#"{"studio": {"command": "s"}}"#);
         let directory = root.join("home/Roblox/game/src");
 
@@ -527,11 +545,19 @@ mod tests {
         let mut launched_servers: Vec<String> = servers["mcpServers"].as_object().unwrap().keys().cloned().collect();
         launched_servers.sort();
         assert_eq!(given(Kind::Mcp), launched_servers);
+        let global_plugin = PathBuf::from(&args[3]);
+        let agents_in = |dir: &Path| projects::agents_in(&dir.join("agents")).iter().map(|agent| projects::agent_name(agent)).collect::<Vec<String>>();
+        let mut launched_agents = [agents_in(&plugin), agents_in(&global_plugin)].concat();
+        launched_agents.sort();
+        assert_eq!(given(Kind::Agent), launched_agents);
         let mut launched_mods: Vec<String> =
-            args.chunks(2).skip(1).map(|pair| Path::new(&pair[1]).file_name().unwrap().to_string_lossy().into_owned()).collect();
+            args.chunks(2).skip(2).map(|pair| Path::new(&pair[1]).file_name().unwrap().to_string_lossy().into_owned()).collect();
         launched_mods.sort();
         assert_eq!(given(Kind::Mod), launched_mods);
-        assert_eq!(args.iter().filter(|arg| *arg == &OsString::from("--plugin-dir")).count(), 4);
+        assert_eq!(args.iter().filter(|arg| *arg == &OsString::from("--plugin-dir")).count(), 5);
+        assert_eq!(find(&got, Kind::Agent, "tester", &Origin::Project("roblox".into())), &State::Shadowed(Origin::Project("game".into())));
+        assert_eq!(find(&got, Kind::Agent, "tester", &Origin::Global), &State::Shadowed(Origin::Project("game".into())));
+        assert_eq!(find(&got, Kind::Agent, "reviewer", &Origin::Global), &State::Given);
         assert_eq!(find(&got, Kind::Mod, "lint", &Origin::Global), &State::Given);
         assert_eq!(find(&got, Kind::Mod, "tools", &Origin::Global), &State::Shadowed(Origin::Project("game".into())));
         fs::remove_dir_all(root).unwrap();
