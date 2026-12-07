@@ -9,8 +9,9 @@ export function agentLetter(agent) {
   return LETTERS[agent] ?? "?";
 }
 
-// `{ project: "game" }` → "project game".
+// `{ project: "game" }` → "project game"; "global", what every session gets → "all sessions".
 export function originText(origin) {
+  if (origin === "global") return "all sessions";
   const [kind, name] = Object.entries(origin)[0] ?? ["", ""];
   return `${kind} ${name}`;
 }

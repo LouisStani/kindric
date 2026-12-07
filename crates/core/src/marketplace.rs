@@ -198,9 +198,10 @@ pub(crate) fn read_review(file: &Path) -> Option<Review> {
 }
 
 /// Fetches the plugin `id` of the directory, lists what it holds, has it reviewed on `account`
-/// (once per commit) and puts it among the mods of the project `zone` when the verdict is « safe ». The plugin is read from
+/// (once per commit) and puts it among the mods of the project `zone`, or of every session when it
+/// is none, when the verdict is « safe ». The plugin is read from
 /// the directory again: the page only names it.
-pub fn add(paths: &Paths, account: &str, zone: &str, id: &str) -> io::Result<AddResult> {
+pub fn add(paths: &Paths, account: &str, zone: Option<&str>, id: &str) -> io::Result<AddResult> {
     let plugin = listed(paths, id)?;
     let cache = cache_dir(paths, &plugin)?;
     let root = fetch(&plugin, &cache)?;
@@ -250,8 +251,8 @@ pub fn contents(paths: &Paths, id: &str) -> io::Result<Contents> {
     Ok(marketplace::inspect(&root)?.into())
 }
 
-/// Takes a plugin kindric added out of the project `zone`.
-pub fn remove(paths: &Paths, zone: &str, slug: &str) -> io::Result<()> {
+/// Takes a plugin kindric added out of the project `zone`, or out of every session when it is none.
+pub fn remove(paths: &Paths, zone: Option<&str>, slug: &str) -> io::Result<()> {
     marketplace::remove(paths, zone, slug).map_err(library)
 }
 
@@ -302,13 +303,13 @@ mod tests {
     fn real_plugin_is_fetched_reviewed_and_added() {
         let root = std::env::temp_dir().join(format!("kindric-market-real-{}", std::process::id()));
         let paths = real_paths(&root);
-        let result = add(&paths, &account(), "kindric", "plugin_016WkCjDZNAp2VwfqCc2ys5r").unwrap();
+        let result = add(&paths, &account(), Some("kindric"), "plugin_016WkCjDZNAp2VwfqCc2ys5r").unwrap();
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
         assert_eq!(result.installed, result.verdict.verdict == Safety::Safe);
         if result.installed {
             let dir = kindric_accounts::projects::mods_dir(&paths, "kindric").join("frontend-design");
             assert!(dir.join(marketplace::MARKER).is_file());
-            remove(&paths, "kindric", "frontend-design").unwrap();
+            remove(&paths, Some("kindric"), "frontend-design").unwrap();
             assert!(!dir.exists());
         }
         fs::remove_dir_all(root).unwrap();

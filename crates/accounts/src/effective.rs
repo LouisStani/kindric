@@ -39,6 +39,8 @@ pub enum Origin {
     Project(String),
     /// The memory zone, through its `skills.md` (Claude Code only).
     Memory(String),
+    /// What kindric gives every Claude Code session (`global/plugins/`).
+    Global,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -136,7 +138,8 @@ fn memory_skills(memory: &Memory, home: &Path, directory: &Path, reader: Reader,
     }
 }
 
-/// The projects as the plugin `project` and the mods, the deepest first winning a name.
+/// The projects as the plugin `project` and the mods, the deepest first winning a name, then the
+/// global mods, a project's mod of the same name winning.
 fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Effective) {
     let (sources, warnings) = projects::sources(paths, account, directory);
     out.warnings.extend(warnings);
@@ -155,6 +158,10 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
         for name in folder_names(&dir.join(projects::MODS)) {
             push_project(out, Kind::Mod, &name, zone);
         }
+    }
+    for name in folder_names(&projects::global_mods_dir(paths)) {
+        let project = out.items.iter().find(|item| item.kind == Kind::Mod && item.name == name && item.state == State::Given).map(|item| item.origin.clone());
+        out.push(Kind::Mod, name, Origin::Global, project.map_or(State::Given, State::Shadowed));
     }
 }
 
@@ -498,6 +505,8 @@ mod tests {
         fs::create_dir_all(project_dir(&paths, "roblox").join("plugins/theme")).unwrap();
         fs::create_dir_all(project_dir(&paths, "game").join("plugins/theme")).unwrap();
         fs::create_dir_all(project_dir(&paths, "game").join("plugins/tools")).unwrap();
+        fs::create_dir_all(projects::global_mods_dir(&paths).join("tools")).unwrap();
+        fs::create_dir_all(projects::global_mods_dir(&paths).join("lint")).unwrap();
         write(&project_dir(&paths, "roblox").join(MCP_FILE), r#"{"studio": {"command": "s"}}"#);
         let directory = root.join("home/Roblox/game/src");
 
@@ -506,7 +515,7 @@ mod tests {
 
         let given = |kind: Kind| -> Vec<String> {
             let mut names: Vec<String> =
-                got.items.iter().filter(|item| item.kind == kind && item.state == State::Given && matches!(item.origin, Origin::Project(_))).map(|item| item.name.clone()).collect();
+                got.items.iter().filter(|item| item.kind == kind && item.state == State::Given && matches!(item.origin, Origin::Project(_) | Origin::Global)).map(|item| item.name.clone()).collect();
             names.sort();
             names
         };
@@ -522,7 +531,9 @@ mod tests {
             args.chunks(2).skip(1).map(|pair| Path::new(&pair[1]).file_name().unwrap().to_string_lossy().into_owned()).collect();
         launched_mods.sort();
         assert_eq!(given(Kind::Mod), launched_mods);
-        assert_eq!(args.iter().filter(|arg| *arg == &OsString::from("--plugin-dir")).count(), 3);
+        assert_eq!(args.iter().filter(|arg| *arg == &OsString::from("--plugin-dir")).count(), 4);
+        assert_eq!(find(&got, Kind::Mod, "lint", &Origin::Global), &State::Given);
+        assert_eq!(find(&got, Kind::Mod, "tools", &Origin::Global), &State::Shadowed(Origin::Project("game".into())));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,8 +1,9 @@
 //! What a project gives the sessions started in its folders: skills, MCP servers and mods, in
 //! `projects/<zone>/` of the configuration, one folder per zone of kindric's memory. A session
 //! receives the folder of its zone and those of the zones above it, as one plugin named
-//! `project`, plus the mods one by one. Nothing here stops a session from starting: what goes
-//! wrong comes back as a warning.
+//! `project`, plus the mods one by one, then the global mods of `global/plugins/` that every
+//! Claude Code session gets. Nothing here stops a session from starting: what goes wrong comes
+//! back as a warning.
 
 use std::ffi::OsString;
 use std::fs;
@@ -22,6 +23,8 @@ use crate::shared;
 pub const PLUGIN_NAME: &str = "project";
 const SKILLS: &str = "skills";
 pub(crate) const MODS: &str = "plugins";
+/// In the configuration, beside `projects/`: what kindric gives every session.
+const GLOBAL: &str = "global";
 const MCP_FILE: &str = ".mcp.json";
 const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
 /// In kindric's data folder: the plugins put together for the sessions, by account and zone.
@@ -37,42 +40,56 @@ pub fn mods_dir(paths: &Paths, zone: &str) -> PathBuf {
     project_dir(paths, zone).join(MODS)
 }
 
-/// The options that give a conversation of `account` in `directory` what its projects hold: the
-/// plugin `project`, then each mod. A member of a closed group gets only the projects whose zone
-/// names it, as for the memory.
+/// The folder of the mods kindric gives every Claude Code session, whatever its folder and its
+/// account, one folder each.
+pub fn global_mods_dir(paths: &Paths) -> PathBuf {
+    paths.config_dir.join(GLOBAL).join(MODS)
+}
+
+/// The options that give a conversation of `account` in `directory` what its projects hold, the
+/// plugin `project` then each mod, and the global mods after them. A member of a closed group gets
+/// only the projects whose zone names it, as for the memory; the global mods go to every account.
+/// A global mod with the name of a project's mod is left out: the project's copy is the one given.
 pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsString>, Vec<String>) {
+    let (built, mut mods, warnings) = project_plugins(paths, account, directory);
+    let globals: Vec<PathBuf> =
+        shared::skills_in(&global_mods_dir(paths)).into_iter().filter(|global| mods.iter().all(|taken| taken.file_name() != global.file_name())).collect();
+    mods.extend(globals);
+    let args = built.into_iter().chain(mods).flat_map(|dir| [OsString::from("--plugin-dir"), dir.into_os_string()]).collect();
+    (args, warnings)
+}
+
+/// What the projects give a conversation of `account` in `directory`: the plugin `project` put
+/// together, if it holds anything, the mods, and what went wrong.
+fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> (Option<PathBuf>, Vec<PathBuf>, Vec<String>) {
     let (Some(home), Some(data_dir)) = (paths.home(), paths.kindric_data_dir()) else {
-        return (Vec::new(), Vec::new());
+        return (None, Vec::new(), Vec::new());
     };
     let memory = match Memory::default_root_for(paths) {
         Ok(root) => Memory::at(root),
-        Err(error) => return (Vec::new(), vec![format!("projects not loaded: {error}")]),
+        Err(error) => return (None, Vec::new(), vec![format!("projects not loaded: {error}")]),
     };
     if !memory.exists() {
-        return (Vec::new(), Vec::new());
+        return (None, Vec::new(), Vec::new());
     }
     let (sources, mut warnings) = sources_in(paths, &memory, home, account, directory);
     let Some((deepest, _)) = sources.first() else {
-        return (Vec::new(), warnings);
+        return (None, Vec::new(), warnings);
     };
     let target = data_dir.join(BUILT_DIR).join(account).join(deepest);
-    let mut args = Vec::new();
-    match assemble(&sources, &target) {
-        Ok((true, problems)) => {
+    let built = match assemble(&sources, &target) {
+        Ok((holds, problems)) => {
             warnings.extend(problems);
-            args.push(OsString::from("--plugin-dir"));
-            args.push(target.into_os_string());
+            holds.then_some(target)
         },
-        Ok((false, problems)) => warnings.extend(problems),
-        Err(error) => warnings.push(format!("plugin of the projects not loaded: {}: {error}", target.display())),
-    }
+        Err(error) => {
+            warnings.push(format!("plugin of the projects not loaded: {}: {error}", target.display()));
+            None
+        },
+    };
     let (mods, problems) = mod_dirs(&sources);
     warnings.extend(problems);
-    for dir in mods {
-        args.push(OsString::from("--plugin-dir"));
-        args.push(dir.into_os_string());
-    }
-    (args, warnings)
+    (built, mods, warnings)
 }
 
 /// The projects `account` receives in `directory`: `(zone, folder of the project)`, the deepest
@@ -339,6 +356,33 @@ mod tests {
         assert!(plugin_args(&paths, "pro", &root.join("home/Dev")).0.is_empty());
         let (args, _) = plugin_args(&paths, "me", &root.join("home/Pro"));
         assert_eq!(args, vec![OsString::from("--plugin-dir"), built(&paths, "me", "home").into_os_string()], "another account: the zone above");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_global_mod_goes_to_every_session_of_every_account_after_the_projects() {
+        let (root, paths) = setup("global", &["pro", "me"]);
+        crate::groups::update(&paths, |groups| groups.remove(crate::groups::ALL, "pro")?.create("work", true)?.add("work", "pro")).unwrap();
+        zone(&root, "work", "directory: ~/Pro\naccounts: pro");
+        let global = global_mods_dir(&paths);
+        assert_eq!(global, paths.config_dir.join("global").join("plugins"));
+        fs::create_dir_all(global.join("lint")).unwrap();
+        fs::create_dir_all(global.join("tools")).unwrap();
+        fs::create_dir_all(project_dir(&paths, "work").join("plugins").join("tools")).unwrap();
+        let dir = |path: PathBuf| path.into_os_string();
+
+        let (args, warnings) = plugin_args(&paths, "me", &root.join("home/elsewhere"));
+        assert_eq!(args, vec!["--plugin-dir".into(), dir(global.join("lint")), "--plugin-dir".into(), dir(global.join("tools"))], "outside every project");
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (args, _) = plugin_args(&paths, "pro", &root.join("home/Pro"));
+        let expected: Vec<OsString> = vec![
+            "--plugin-dir".into(),
+            dir(project_dir(&paths, "work").join("plugins").join("tools")),
+            "--plugin-dir".into(),
+            dir(global.join("lint")),
+        ];
+        assert_eq!(args, expected, "a closed group gets them too, and the project's tools win over the global ones");
         fs::remove_dir_all(root).unwrap();
     }
 }
