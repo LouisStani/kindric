@@ -15,7 +15,7 @@ import time
 import unittest
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, F6, SHIFT, TAB, Driver, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -3959,9 +3959,11 @@ class ProjectLeftOutOfAll(Journey):
 AGENTS_DIR = os.path.join(HOME, ".config/kindric-accounts/global/agents")
 
 
-class AgentWrittenFromSettings(Journey):
-    """The settings write an agent for all sessions: a description too short stops it, a longer one
-    adds it in Claude Code's format, and remove takes it out after a second click."""
+class AgentWrittenFromItsPage(Journey):
+    """F6 opens the agents page on « manage »; « + add here » of all sessions opens « write », where
+    a description too short stops the saving and a longer one adds the agent in Claude Code's
+    format; Escape comes back to « manage », where its card is, and its « ⋯ » removes it after a
+    second click; Escape in « manage » closes the page."""
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -3969,35 +3971,53 @@ class AgentWrittenFromSettings(Journey):
         shutil.rmtree(os.path.dirname(AGENTS_DIR), ignore_errors=True)
 
     def checks(self) -> str:
-        return self.driver.text(self.driver.find("#settings .agents-checks"))
+        return self.driver.text(self.driver.find("#agents .agents-checks"))
+
+    def view(self) -> str:
+        return str(self.driver.script("return document.querySelector('#agents .agents-view-tab[aria-selected=\"true\"]')?.dataset.view ?? ''"))
 
     def test_add_then_remove_an_agent(self) -> None:
         driver = self.driver
-        driver.press(CONTROL, ",")
-        wait_until("the settings", lambda: dialog_open(driver, "settings"))
-        click_text(driver, "#settings .settings-categories li", "agents")
-        wait_until("the editor of a new agent", lambda: driver.find_all("#settings .agents-editor input") or None)
-        self.assertEqual(driver.script("return document.querySelector('#settings .agents-editor select').value"), "", "a new agent goes to all sessions")
-        driver.type_into(driver.find("#settings .agents-editor input"), "reviewer")
-        description = driver.find("#settings .agents-editor textarea.agents-short")
+        driver.press(F6)
+        wait_until("the agents page", lambda: dialog_open(driver, "agents"))
+        wait_until("on manage", lambda: self.view() == "manage" or None)
+        wait_until("the column of all sessions", lambda: driver.find_all("#agents .agents-column .agents-add-here") or None)
+        driver.click(driver.find_all("#agents .agents-column .agents-add-here")[0])
+        wait_until("write, on a new agent", lambda: self.view() == "write" or None)
+        self.assertEqual(driver.text(driver.find("#agents .agents-title")), "new agent for all sessions")
+        self.assertEqual(driver.script("return document.querySelector('#agents .agents-editor select').value"), "", "a new agent of all sessions")
+        driver.type_into(driver.find("#agents .agents-editor input"), "reviewer")
+        description = driver.find("#agents .agents-editor textarea.agents-short")
         wait_until("no description refused", lambda: "no description" in self.checks() or None)
-        self.assertEqual(driver.attribute(driver.find("#settings .agents-actions button[type='submit']"), "disabled"), "true")
+        self.assertEqual(driver.attribute(driver.find("#agents .agents-actions button[type='submit']"), "disabled"), "true")
 
         driver.type_into(description, "reviews a diff for bugs, when asked to review code")
-        driver.type_into(driver.find("#settings .agents-instructions"), "List the bugs.")
+        driver.type_into(driver.find("#agents .agents-instructions"), "List the bugs.")
         wait_until("the checks pass", lambda: "description says what it does" in self.checks() or None)
-        driver.screenshot(os.path.join(OUT, "AgentWrittenFromSettings-draft.png"))
-        driver.click(driver.find("#settings .agents-actions button[type='submit']"))
+        driver.screenshot(os.path.join(OUT, "AgentWrittenFromItsPage-write.png"))
+        driver.click(driver.find("#agents .agents-actions button[type='submit']"))
         written = os.path.join(AGENTS_DIR, "reviewer.md")
         wait_until("the agent written", lambda: os.path.exists(written) or None)
         with open(written, encoding="utf-8") as file:
             self.assertEqual(file.read(), '---\nname: reviewer\ndescription: "reviews a diff for bugs, when asked to review code"\ntools: Read, Grep, Glob\n---\nList the bugs.\n')
-        wait_until("listed", lambda: "reviewer" in driver.text(driver.find("#settings .agents-list")) or None)
-        self.assertIn("all sessions", driver.text(driver.find("#settings .agents-item.chosen")))
 
-        click_text(driver, "#settings .agents-actions button", "remove")
-        click_text(driver, "#settings .agents-actions button", "remove reviewer: sure?")
+        driver.press(ESCAPE)
+        try:
+            wait_until("back to manage", lambda: self.view() == "manage" or None, timeout=5)
+        except AssertionError:
+            state = driver.script("return { open: document.getElementById('agents').open, view: document.querySelector('#agents .agents-view-tab[aria-selected=\"true\"]')?.dataset.view, active: document.activeElement?.className + ' ' + document.activeElement?.tagName, notice: document.querySelector('#agents .agents-notice')?.textContent, title: document.querySelector('#agents .agents-title')?.textContent }")
+            driver.screenshot(os.path.join(OUT, "AgentWrittenFromItsPage-escape.png"))
+            raise AssertionError(f"Escape did not go back to manage: {state}")
+        self.assertTrue(dialog_open(driver, "agents"), "Escape in write only goes back")
+        wait_until("its card", lambda: "reviewer" in driver.text(driver.find_all("#agents .agents-column")[0]) or None)
+        driver.screenshot(os.path.join(OUT, "AgentWrittenFromItsPage-manage.png"))
+        driver.click(driver.find("#agents .agents-card .agents-more"))
+        click_text(driver, "#agents .agents-menu button", "remove")
+        click_text(driver, "#agents .agents-menu button", "remove reviewer: sure?")
         wait_until("the agent removed", lambda: not os.path.exists(written) or None)
+        wait_until("its card gone", lambda: not driver.find_all("#agents .agents-card") or None)
+        driver.press(ESCAPE)
+        wait_until("the page closed", lambda: not dialog_open(driver, "agents"))
 
 
 if __name__ == "__main__":

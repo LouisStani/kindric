@@ -1457,7 +1457,10 @@ input:focus, select:focus {
   display: flex;
 }
 
-.groups-views {
+/* The tabs of the views: those of the groups' page (F5), of the marketplace, and of the agents
+   page (F6), which has classes of its own so as not to be taken for the groups' tabs. */
+.groups-views,
+.agents-views {
   display: flex;
   gap: 3px;
   padding: 3px;
@@ -1466,7 +1469,8 @@ input:focus, select:focus {
   border-radius: var(--radius-pane);
 }
 
-.groups-view {
+.groups-view,
+.agents-view-tab {
   min-height: 34px;
   padding: 0 14px;
   color: var(--muted);
@@ -1475,7 +1479,8 @@ input:focus, select:focus {
   border-radius: var(--radius);
 }
 
-.groups-view[aria-selected="true"] {
+.groups-view[aria-selected="true"],
+.agents-view-tab[aria-selected="true"] {
   color: var(--text-strong);
   background: var(--line);
   border-color: var(--waiting);
@@ -4395,8 +4400,60 @@ span.groups-blocked {
 }
 
 /* Settings, category « agents » (agents-view.js): the list on the left, the agent on the right. */
-.agents-body { display: grid; grid-template-columns: minmax(200px, 36%) 1fr; gap: 14px; align-items: start; }
-.agents-list { display: flex; flex-direction: column; gap: 6px; }
+/* The agents page (F6): its window, as the page F5, and its two views. */
+#agents { width: min(1280px, 96vw); height: 90vh; max-height: 90vh; outline: none; display: none; flex-direction: column; gap: 12px; padding: 16px 18px; }
+#agents[open] { display: flex; }
+.agents-head { align-items: center; }
+.agents-legend { flex: 1; margin: 0; font-size: 12px; }
+.agents-legend b { font-weight: 700; }
+.agents-search { width: 220px; }
+.agents-manage-box, .agents-write-box { flex: 1; min-height: 0; display: flex; position: relative; }
+.agents-manage-box[hidden], .agents-write-box[hidden] { display: none; }
+.agents-hint { margin: 0; font-size: 11px; }
+.agents-model { border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; font-size: 11px; color: var(--muted); }
+.agents-empty { margin: 0; color: var(--faint-text); }
+.agents-instead { font-size: 11px; color: var(--waiting); }
+
+/* « manage »: a column per place, a card per agent. */
+.agents-manage { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.agents-intro { margin: 0; font-size: 12px; }
+.agents-banner { margin: 0; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--waiting); }
+.agents-columns { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(240px, 1fr); gap: 12px; overflow-x: auto; }
+.agents-column { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; background: var(--surface); border: var(--stroke) solid var(--line); border-radius: var(--radius-pane); padding: 10px; }
+.agents-column.over { border-color: var(--active); }
+.agents-column-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.agents-column-head .agents-reach { margin-left: 0; }
+.agents-column-title { display: flex; align-items: baseline; gap: 8px; }
+.agents-count, .agents-where { font-size: 11px; }
+.agents-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents-inherited { margin: 0; font-size: 11px; }
+.agents-card { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); color: var(--text); cursor: pointer; }
+.agents-card:hover { border-color: var(--line-strong); }
+.agents-card:focus-visible { outline: 2px solid var(--text-strong); outline-offset: 2px; }
+.agents-card-description { font-size: 12px; color: var(--faint-text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.agents-role { font-size: 11px; color: var(--faint-text); }
+.agents-more { margin-left: auto; padding: 0 7px; min-height: 20px; line-height: 1; cursor: pointer; background: transparent; border-color: transparent; color: var(--muted); }
+.agents-more:hover { border-color: var(--line-strong); }
+.agents-menu { position: absolute; top: 30px; right: 8px; z-index: 2; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--raised); border: var(--stroke) solid var(--line-strong); border-radius: var(--radius); box-shadow: 0 10px 24px rgb(0 0 0 / 40%); }
+.agents-menu button { text-align: left; border-color: transparent; background: transparent; cursor: pointer; white-space: nowrap; }
+.agents-menu button:hover { background: var(--line); }
+.agents-menu .danger { color: var(--error); }
+.agents-add-here { align-self: flex-start; margin-top: auto; cursor: pointer; }
+
+/* « write »: the list by place, the agent, then who gets it, the checks and « try it ». */
+.agents-write { flex: 1; min-height: 0; display: grid; grid-template-columns: 290px minmax(0, 1fr) 340px; gap: 18px; }
+.agents-list, .agents-editor-column, .agents-side { min-height: 0; overflow: auto; }
+.agents-list { display: flex; flex-direction: column; gap: 14px; padding-right: 6px; }
+.agents-place-list { display: flex; flex-direction: column; gap: 6px; }
+.agents-place-head { display: flex; align-items: center; gap: 8px; }
+.agents-place-title, .agents-side-title { margin: 0; font-size: 11px; font-weight: 700; color: var(--faint-text); }
+.agents-add { margin-left: auto; padding: 0 8px; min-height: 22px; line-height: 1; cursor: pointer; }
+.agents-editor-column { padding-right: 6px; }
+.agents-title { margin: 0 0 8px; font-size: 16px; color: var(--text-strong); }
+.agents-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.agents-side { display: flex; flex-direction: column; gap: 8px; border-left: var(--stroke) solid var(--line); padding-left: 16px; }
+.agents-reach-lines p { margin: 2px 0; font-size: 12px; }
+.agents-side .agents-try { margin-top: 6px; }
 .agents-item { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; color: var(--text); cursor: pointer; }
 .agents-item.chosen { border-color: var(--active); }
 .agents-item-head { display: flex; align-items: baseline; gap: 6px; }
