@@ -688,6 +688,28 @@ fn registry_added(shared: State<'_, Shared>) -> Result<Vec<kindric_core::registr
     kindric_core::registry_add::added(&paths).map_err(|error| error.to_string())
 }
 
+/// The agents of every session, then those of each project (settings, category « agents »).
+#[tauri::command(async)]
+fn agents_list(shared: State<'_, Shared>) -> Result<Vec<accounts::AgentView>, String> {
+    let _span = shared.trace.span("agents_list");
+    accounts::agents().map_err(|error| error.to_string())
+}
+
+/// Writes an agent of the project `zone`, or of every session when it is none, in place of
+/// `previous` when one is changed.
+#[tauri::command(async)]
+fn agent_save(shared: State<'_, Shared>, zone: Option<String>, previous: Option<String>, agent: accounts::AgentInput) -> Result<(), String> {
+    let _span = shared.trace.span("agent_save");
+    accounts::save_agent(zone.as_deref(), previous.as_deref(), &agent).map_err(|error| error.to_string())
+}
+
+/// Takes the agent `name` out of the project `zone`, or out of every session when it is none.
+#[tauri::command(async)]
+fn agent_remove(shared: State<'_, Shared>, zone: Option<String>, name: String) -> Result<(), String> {
+    let _span = shared.trace.span("agent_remove");
+    accounts::remove_agent(zone.as_deref(), &name).map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2242,6 +2264,9 @@ fn main() -> ExitCode {
             account_agents,
             session_effective,
             projects_overview,
+            agents_list,
+            agent_save,
+            agent_remove,
             groups_overview,
             groups_change,
             groups_undo,

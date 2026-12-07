@@ -3955,5 +3955,50 @@ class ProjectLeftOutOfAll(Journey):
         self.assertEqual(in_all_toggle(driver, "project"), "true")
         self.assertEqual(kept_out_of_all(), [])
 
+
+AGENTS_DIR = os.path.join(HOME, ".config/kindric-accounts/global/agents")
+
+
+class AgentWrittenFromSettings(Journey):
+    """The settings write an agent for all sessions: a description too short stops it, a longer one
+    adds it in Claude Code's format, and remove takes it out after a second click."""
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        shutil.rmtree(os.path.dirname(AGENTS_DIR), ignore_errors=True)
+
+    def checks(self) -> str:
+        return self.driver.text(self.driver.find("#settings .agents-checks"))
+
+    def test_add_then_remove_an_agent(self) -> None:
+        driver = self.driver
+        driver.press(CONTROL, ",")
+        wait_until("the settings", lambda: dialog_open(driver, "settings"))
+        click_text(driver, "#settings .settings-categories li", "agents")
+        wait_until("the editor of a new agent", lambda: driver.find_all("#settings .agents-editor input") or None)
+        driver.type_into(driver.find("#settings .agents-editor input"), "reviewer")
+        description = driver.find("#settings .agents-editor textarea.agents-short")
+        driver.type_into(description, "reviews")
+        wait_until("the short description refused", lambda: "description too short" in self.checks() or None)
+        self.assertEqual(driver.attribute(driver.find("#settings .agents-actions button[type='submit']"), "disabled"), "true")
+
+        driver.type_into(description, " a diff for bugs, when asked to review code")
+        driver.type_into(driver.find("#settings .agents-instructions"), "List the bugs.")
+        wait_until("the checks pass", lambda: "description says what it does" in self.checks() or None)
+        driver.screenshot(os.path.join(OUT, "AgentWrittenFromSettings-draft.png"))
+        driver.click(driver.find("#settings .agents-actions button[type='submit']"))
+        written = os.path.join(AGENTS_DIR, "reviewer.md")
+        wait_until("the agent written", lambda: os.path.exists(written) or None)
+        with open(written, encoding="utf-8") as file:
+            self.assertEqual(file.read(), '---\nname: reviewer\ndescription: "reviews a diff for bugs, when asked to review code"\ntools: Read, Grep, Glob\n---\nList the bugs.\n')
+        wait_until("listed", lambda: "reviewer" in driver.text(driver.find("#settings .agents-list")) or None)
+        self.assertIn("all sessions", driver.text(driver.find("#settings .agents-item.chosen")))
+
+        click_text(driver, "#settings .agents-actions button", "remove")
+        click_text(driver, "#settings .agents-actions button", "remove reviewer: sure?")
+        wait_until("the agent removed", lambda: not os.path.exists(written) or None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

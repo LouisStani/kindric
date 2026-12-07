@@ -1,0 +1,240 @@
+//! The agents kindric gives the sessions, as the settings show and write them: those of every
+//! session in `global/agents/`, and those of each project in `projects/<zone>/agents/`, one
+//! `<name>.md` each in Claude Code's format. `projects.rs` gives them to Claude Code and
+//! `project_agents.rs` to Codex and OpenCode.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::codex_project::quoted;
+use crate::error::{Error, Result, fail};
+use crate::files;
+use crate::memory::Memory;
+use crate::paths::Paths;
+use crate::project_agents::{AgentFile, parse};
+use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, project_dir};
+
+/// The fields of the header the settings write; any other is kept as it is.
+const WRITTEN: [&str; 3] = ["name", "description", "tools"];
+
+/// An agent as the settings show it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentView {
+    pub name: String,
+    /// The project that gives it; none for every session.
+    pub zone: Option<String>,
+    pub description: String,
+    /// None: every tool.
+    pub tools: Option<Vec<String>>,
+    /// The other fields of its header (`model`, `color`…), which only Claude Code reads.
+    pub others: Vec<String>,
+    pub instructions: String,
+}
+
+/// What the settings write for an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AgentInput {
+    pub name: String,
+    pub description: String,
+    pub tools: Option<Vec<String>>,
+    pub instructions: String,
+}
+
+/// The zones of the memory, sorted; none without a memory.
+fn zones(paths: &Paths) -> Result<Vec<String>> {
+    let Some(memory) = Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists) else {
+        return Ok(Vec::new());
+    };
+    let mut names = memory.zone_names().map_err(|error| Error(format!("cannot read the projects of the memory: {error}")))?;
+    names.sort();
+    Ok(names)
+}
+
+/// The folder of the agents of the project `zone`, or of every session; refused for a zone the
+/// memory does not have.
+fn agents_dir(paths: &Paths, zone: Option<&str>) -> Result<PathBuf> {
+    match zone {
+        None => Ok(global_agents_dir(paths)),
+        Some(zone) if zones(paths)?.iter().any(|known| known == zone) => Ok(project_dir(paths, zone).join(AGENTS)),
+        Some(zone) => fail(format!("no project {zone} in the memory")),
+    }
+}
+
+/// Every agent: those of every session, then those of each project, each in name order.
+pub fn list(paths: &Paths) -> Result<Vec<AgentView>> {
+    let places = std::iter::once(None).chain(zones(paths)?.into_iter().map(Some));
+    let mut found = Vec::new();
+    for zone in places {
+        let dir = agents_dir(paths, zone.as_deref())?;
+        let mut views: Vec<AgentView> = agents_in(&dir).iter().filter_map(|file| view(file, zone.clone())).collect();
+        views.sort_by(|a, b| a.name.cmp(&b.name));
+        found.extend(views);
+    }
+    Ok(found)
+}
+
+fn view(file: &Path, zone: Option<String>) -> Option<AgentView> {
+    let text = fs::read_to_string(file).ok()?;
+    let stem = file.file_stem()?.to_string_lossy().into_owned();
+    let AgentFile { name, description, tools, dropped, instructions } = parse(&stem, &text);
+    Some(AgentView { name, zone, description, tools, others: dropped, instructions })
+}
+
+/// The file of the agent `name` in `dir`: the one whose header, or else whose file, names it.
+fn file_of(dir: &Path, name: &str) -> Option<PathBuf> {
+    agents_in(dir).into_iter().find(|file| agent_name(file) == name)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && !name.starts_with(['.', '-']) && name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter))
+}
+
+/// Writes `input` as an agent of the project `zone`, or of every session: in place of the agent
+/// `previous` when it is one being changed (renamed, its file goes), keeping the fields of its
+/// header the settings do not write. Refused when another agent there has the name.
+pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&str>, input: &AgentInput) -> Result<PathBuf> {
+    if !valid_name(&input.name) {
+        return fail(format!("{:?} cannot name an agent: letters, digits, - _ and . only, up to 64", input.name));
+    }
+    if input.description.trim().is_empty() {
+        return fail("an agent needs a description: it is how a session knows when to call it");
+    }
+    let dir = agents_dir(paths, zone)?;
+    let before = previous.and_then(|previous| file_of(&dir, previous));
+    if let Some(taken) = file_of(&dir, &input.name)
+        && Some(&taken) != before.as_ref()
+    {
+        return fail(format!("{} already has an agent named {}", zone.unwrap_or("all sessions"), input.name));
+    }
+    let kept = match &before {
+        Some(file) => fs::read_to_string(file).map(|text| other_fields(&text)).map_err(|error| Error(format!("cannot read {}: {error}", file.display())))?,
+        None => String::new(),
+    };
+    let target = dir.join(format!("{}.md", input.name));
+    if before.as_ref() != Some(&target) && target.exists() {
+        return fail(format!("{} exists and is not the agent {}: left as it is", target.display(), input.name));
+    }
+    files::create_private_dir(&dir).map_err(|error| Error(format!("cannot create {}: {error}", dir.display())))?;
+    files::write_atomic(&target, &text_of(input, &kept)).map_err(|error| Error(format!("cannot write {}: {error}", target.display())))?;
+    if let Some(old) = before.filter(|old| *old != target) {
+        fs::remove_file(&old).map_err(|error| Error(format!("cannot remove {}: {error}", old.display())))?;
+    }
+    Ok(target)
+}
+
+/// Takes the agent `name` out of the project `zone`, or out of every session.
+pub fn remove(paths: &Paths, zone: Option<&str>, name: &str) -> Result<()> {
+    let dir = agents_dir(paths, zone)?;
+    let Some(file) = file_of(&dir, name) else {
+        return fail(format!("{} has no agent named {name}", zone.unwrap_or("all sessions")));
+    };
+    fs::remove_file(&file).map_err(|error| Error(format!("cannot remove {}: {error}", file.display())))
+}
+
+/// The agent in Claude Code's format: `name`, `description`, `tools` when it has a list, the
+/// fields `kept` as they were, then the instructions.
+fn text_of(input: &AgentInput, kept: &str) -> String {
+    let mut text = format!("---\nname: {}\ndescription: {}\n", input.name, quoted(input.description.trim()));
+    if let Some(tools) = &input.tools {
+        text.push_str(&format!("tools: {}\n", tools.join(", ")));
+    }
+    text.push_str(kept);
+    text.push_str("---\n");
+    text.push_str(input.instructions.trim_end());
+    text.push('\n');
+    text
+}
+
+/// The lines of the header of `text` that belong to fields the settings do not write, each with
+/// the indented lines that go on below it.
+fn other_fields(text: &str) -> String {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return String::new();
+    }
+    let mut kept = String::new();
+    let mut keeping = false;
+    for line in lines {
+        if line.trim_end() == "---" {
+            return kept;
+        }
+        if !line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+            let key = line.split_once(':').map_or("", |(key, _)| key.trim());
+            keeping = !WRITTEN.contains(&key);
+        }
+        if keeping {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    // Never closed: the file had no header.
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::test_dir;
+
+    fn setup(label: &str) -> (PathBuf, Paths) {
+        let root = test_dir::fresh(&format!("agents-{label}"));
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        fs::create_dir_all(root.join("home/.kindric/memory/projets/api")).unwrap();
+        (root, paths)
+    }
+
+    fn input(name: &str, description: &str) -> AgentInput {
+        AgentInput { name: name.into(), description: description.into(), tools: Some(vec!["Read".into(), "Grep".into()]), instructions: "Review.\n".into() }
+    }
+
+    #[test]
+    fn an_agent_is_written_in_claude_codes_format_and_listed_with_its_place() {
+        let (root, paths) = setup("save");
+        let file = save(&paths, Some("api"), None, &input("reviewer", "Reviews a diff: use it \"after\" a change")).unwrap();
+        assert_eq!(file, project_dir(&paths, "api").join("agents/reviewer.md"));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "---\nname: reviewer\ndescription: \"Reviews a diff: use it \\\"after\\\" a change\"\ntools: Read, Grep\n---\nReview.\n"
+        );
+        save(&paths, None, None, &AgentInput { tools: None, ..input("helper", "Helps") }).unwrap();
+        let listed = list(&paths).unwrap();
+        assert_eq!(listed.iter().map(|agent| (agent.name.as_str(), agent.zone.as_deref())).collect::<Vec<_>>(), [("helper", None), ("reviewer", Some("api"))]);
+        assert_eq!(listed[1].description, "Reviews a diff: use it \"after\" a change", "read back as written");
+        assert_eq!(listed[0].tools, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_change_keeps_the_other_fields_and_a_rename_takes_the_old_file_away() {
+        let (root, paths) = setup("change");
+        let dir = project_dir(&paths, "api").join("agents");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("old.md"), "---\nname: old\ndescription: d\nmodel: haiku\ncolor: |\n  red\n---\nDo.\n").unwrap();
+        save(&paths, Some("api"), Some("old"), &input("new", "New one")).unwrap();
+        assert!(!dir.join("old.md").exists());
+        assert_eq!(fs::read_to_string(dir.join("new.md")).unwrap(), "---\nname: new\ndescription: \"New one\"\ntools: Read, Grep\nmodel: haiku\ncolor: |\n  red\n---\nReview.\n");
+        assert_eq!(list(&paths).unwrap()[0].others, ["model", "color"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_name_taken_a_bad_name_an_empty_description_or_an_unknown_project_is_refused() {
+        let (root, paths) = setup("refused");
+        save(&paths, Some("api"), None, &input("reviewer", "Reviews")).unwrap();
+        assert!(save(&paths, Some("api"), None, &input("reviewer", "again")).unwrap_err().to_string().contains("already has an agent named reviewer"));
+        save(&paths, Some("api"), Some("reviewer"), &input("reviewer", "changed")).unwrap();
+        save(&paths, Some("api"), None, &input("other", "Other")).unwrap();
+        assert!(save(&paths, Some("api"), Some("other"), &input("reviewer", "x")).is_err(), "renamed onto another agent");
+        for bad in ["", "../up", ".hidden", "a b", "-x"] {
+            assert!(save(&paths, None, None, &input(bad, "d")).is_err(), "{bad:?}");
+        }
+        assert!(save(&paths, None, None, &input("ok", "  ")).unwrap_err().to_string().contains("needs a description"));
+        assert!(save(&paths, Some("nowhere"), None, &input("ok", "d")).unwrap_err().to_string().contains("no project nowhere"));
+        remove(&paths, Some("api"), "other").unwrap();
+        assert!(remove(&paths, Some("api"), "other").is_err());
+        assert_eq!(list(&paths).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

@@ -4393,3 +4393,35 @@ span.groups-blocked {
   margin-top: 8px;
   font-size: 11px;
 }
+
+/* Settings, category « agents » (agents-view.js): the list on the left, the agent on the right. */
+.agents-body { display: grid; grid-template-columns: minmax(200px, 36%) 1fr; gap: 14px; align-items: start; }
+.agents-list { display: flex; flex-direction: column; gap: 6px; }
+.agents-item { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius); background: transparent; color: var(--text); cursor: pointer; }
+.agents-item.chosen { border-color: var(--active); }
+.agents-item-head { display: flex; align-items: baseline; gap: 6px; }
+.agents-name { font-weight: 700; color: var(--text-strong); }
+.agents-place { border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; font-size: 11px; color: var(--faint-text); }
+.agents-reach { margin-left: auto; letter-spacing: 2px; font-size: 11px; }
+.agents-reach-given { color: var(--done); }
+.agents-reach-trust { color: var(--waiting); }
+.agents-reach-none { color: var(--faint); }
+.agents-description { font-size: 12px; color: var(--faint-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents-bad, .agents-check-bad, .agents-error { color: var(--error); }
+.agents-new { align-self: flex-start; cursor: pointer; }
+.agents-editor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agents-field { display: flex; flex-direction: column; gap: 3px; }
+.agents-field textarea, .agents-field input, .agents-field select { font: inherit; color: var(--text); background: var(--terminal); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; }
+.agents-instructions { min-height: 120px; resize: vertical; }
+.agents-short { resize: vertical; }
+.agents-roles { display: flex; flex-wrap: wrap; gap: 6px; }
+.agents-roles button { cursor: pointer; }
+.agents-roles button[aria-pressed="true"] { border-color: var(--active); color: var(--waiting); }
+.agents-tools { margin: 0; font-size: 11px; }
+.agents-checks { border-left: 3px solid var(--line); padding: 2px 10px; }
+.agents-checks p { margin: 2px 0; }
+.agents-check-good { color: var(--done); }
+.agents-check-note { color: var(--faint-text); }
+.agents-actions { display: flex; gap: 8px; }
+.agents-notice { margin: 0; }
+.agents-actions button:disabled { opacity: 0.45; cursor: default; }
