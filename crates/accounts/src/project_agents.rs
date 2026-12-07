@@ -31,59 +31,131 @@ pub struct AgentFile {
     pub instructions: String,
 }
 
-/// Reads `text`, an agent named `name` in Claude Code's format: a header between `---` lines,
-/// `key: value` each, `tools` a list after commas or `- ` lines, then the instructions.
+/// Reads `text`, an agent whose file is named `name`, in Claude Code's format: a header between
+/// two lines `---`, `key: value` each, a value going on over the indented lines below it (`|`
+/// keeps their lines, `>` and a plain value join them), `tools` a list after commas, in `[...]`
+/// or on `- ` lines; then the instructions. Its `name:` is kept when it can name a file.
 pub fn parse(name: &str, text: &str) -> AgentFile {
     let mut agent = AgentFile { name: name.to_string(), description: String::new(), tools: None, dropped: Vec::new(), instructions: text.to_string() };
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+    let bare = |line: &str| line.trim_end_matches(['\r', '\n']).to_string();
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next().filter(|first| bare(first) == "---") else {
         return agent;
     };
-    let Some(end) = rest.find("\n---") else {
+    let mut consumed = first.len();
+    let mut header: Vec<String> = Vec::new();
+    let mut closed = false;
+    for line in lines {
+        consumed += line.len();
+        if bare(line) == "---" {
+            closed = true;
+            break;
+        }
+        header.push(bare(line));
+    }
+    if !closed {
         return agent;
-    };
-    let header = &rest[..end];
-    let after = &rest[end + 4..];
-    agent.instructions = after.strip_prefix("\r\n").or_else(|| after.strip_prefix('\n')).unwrap_or(after).to_string();
-    let mut tools = Vec::new();
-    let mut listing_tools = false;
-    for line in header.lines() {
-        if let Some(item) = line.trim_start().strip_prefix("- ") {
-            if listing_tools {
-                tools.push(unquoted(item));
-            }
+    }
+    agent.instructions = text[consumed..].to_string();
+    let continues = |line: &str| line.starts_with([' ', '\t']) || line.trim().is_empty();
+    let mut index = 0;
+    while index < header.len() {
+        let line = &header[index];
+        index += 1;
+        if continues(line) {
             continue;
         }
-        listing_tools = false;
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
+        let mut more: Vec<&str> = Vec::new();
+        while index < header.len() && continues(&header[index]) {
+            more.push(header[index].trim());
+            index += 1;
+        }
         match key {
-            "name" => {},
-            "description" => agent.description = unquoted(value),
-            "tools" => {
-                listing_tools = value.is_empty();
-                tools.extend(value.split(',').map(unquoted).filter(|tool| !tool.is_empty()));
-                agent.tools = Some(Vec::new());
+            "name" => {
+                let named = unquoted(value);
+                if is_file_name(&named) {
+                    agent.name = named;
+                }
             },
-            "" => {},
+            "description" => agent.description = scalar(value, &more),
+            "tools" => agent.tools = Some(tool_list(value, &more)),
             other => agent.dropped.push(other.to_string()),
         }
     }
-    if agent.tools.is_some() {
-        agent.tools = Some(tools);
-    }
     agent
+}
+
+/// A name that can name a file of its own: letters, digits, `-`, `_` and `.`, not first.
+fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter))
+}
+
+/// A value of the header with the lines that go on below it.
+fn scalar(value: &str, more: &[&str]) -> String {
+    let filled = || more.iter().copied().filter(|line| !line.is_empty());
+    if value.starts_with('|') {
+        return more.join("\n").trim_end().to_string();
+    }
+    if value.starts_with('>') {
+        return filled().collect::<Vec<_>>().join(" ");
+    }
+    let mut text = unquoted(value);
+    for line in filled() {
+        text.push(' ');
+        text.push_str(line);
+    }
+    text
+}
+
+/// The tools of `tools:`: `Read, Grep`, `[Read, Grep]` or `- Read` lines.
+fn tool_list(value: &str, more: &[&str]) -> Vec<String> {
+    let inline = value.trim_start_matches('[').trim_end_matches(']');
+    let listed = more.iter().filter_map(|line| line.strip_prefix("- ").or_else(|| line.strip_prefix('-')));
+    inline.split(',').chain(listed).map(unquoted).filter(|tool| !tool.is_empty()).collect()
 }
 
 fn label(agent: Agent) -> &'static str {
     if agent == Agent::Codex { "Codex" } else { "OpenCode" }
 }
 
+/// `text` without its quotes, the escapes of a double-quoted value read.
 fn unquoted(text: &str) -> String {
     let text = text.trim();
-    let inner = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')).or_else(|| text.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')));
-    inner.unwrap_or(text).to_string()
+    if let Some(inner) = text.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) {
+        return inner.replace("''", "'");
+    }
+    let Some(inner) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
+        return text.to_string();
+    };
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(letter) = chars.next() {
+        if letter != '\\' {
+            out.push(letter);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// What the description says, or when it is empty the first line of the instructions, or the
+/// name: Codex and OpenCode want one to tell when to call the agent.
+fn description_of(agent: &AgentFile) -> String {
+    if !agent.description.trim().is_empty() {
+        return agent.description.clone();
+    }
+    let first = agent.instructions.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(&agent.name);
+    first.chars().take(200).collect()
 }
 
 /// The agent as Codex reads it: `name`, `description`, `developer_instructions`. Its tools are not
@@ -92,7 +164,7 @@ pub fn codex_toml(agent: &AgentFile) -> String {
     format!(
         "name = {}\ndescription = {}\ndeveloper_instructions = {}\n",
         quoted(&agent.name),
-        quoted(&agent.description),
+        quoted(&description_of(agent)),
         quoted(&agent.instructions)
     )
 }
@@ -100,9 +172,10 @@ pub fn codex_toml(agent: &AgentFile) -> String {
 /// The agent as OpenCode reads it: a subagent with its description and instructions. A list of
 /// tools without a tool that writes or runs commands turns those off.
 pub fn opencode_md(agent: &AgentFile) -> String {
-    let mut header = format!("---\ndescription: {}\nmode: subagent\n", quoted(&agent.description));
+    let mut header = format!("---\ndescription: {}\nmode: subagent\n", quoted(&description_of(agent)));
     if let Some(tools) = &agent.tools {
-        let has = |names: &[&str]| tools.iter().any(|tool| names.contains(&tool.as_str()));
+        // `Bash(git:*)` is Bash, for some commands.
+        let has = |names: &[&str]| tools.iter().any(|tool| names.contains(&tool.split('(').next().unwrap_or(tool).trim()));
         let mut off = Vec::new();
         if !has(&["Write", "Edit", "MultiEdit", "NotebookEdit"]) {
             off.extend(["write", "edit"]);
@@ -211,6 +284,7 @@ fn sync(holder: &Holder, outer: &Path, inner: &str, extension: &str, built: &Pat
             if !wanted.iter().any(|(wanted, _)| wanted == name) {
                 // Not kindric's: `place_link` leaves it.
                 let _ = place_link(outer, inner, &file, &built.join(&file), None);
+                let _ = fs::remove_file(built.join(&file));
             }
         }
     }
@@ -285,7 +359,41 @@ mod tests {
         );
         let writer = parse("writer", "---\ndescription: d\ntools: Read, Edit, Bash\n---\nWrite.\n");
         assert_eq!(opencode_md(&writer), "---\ndescription: \"d\"\nmode: subagent\n---\nWrite.\n");
-        assert_eq!(opencode_md(&parse("bare", "Do.\n")), "---\ndescription: \"\"\nmode: subagent\n---\nDo.\n", "no list: every tool");
+        assert_eq!(opencode_md(&parse("bare", "Do.\n")), "---\ndescription: \"Do.\"\nmode: subagent\n---\nDo.\n", "no list: every tool");
+    }
+
+    #[test]
+    fn a_header_reads_its_name_folded_and_quoted_values_and_its_lists() {
+        let text = "---\nname: tester\ndescription: |\n  Runs the tests.\n  Use it after a change.\ntools: [Read, \"Bash(git:*)\"]\n---\nTest.\n";
+        let agent = parse("file-name", text);
+        assert_eq!(agent.name, "tester");
+        assert_eq!(agent.description, "Runs the tests.\nUse it after a change.");
+        assert_eq!(agent.tools, Some(vec!["Read".to_string(), "Bash(git:*)".to_string()]));
+        assert!(!opencode_md(&agent).contains("bash: false"), "Bash(git:*) is Bash");
+        let folded = parse("f", "---\ndescription: >\n  one\n  two\n---\n");
+        assert_eq!(folded.description, "one two");
+        let escaped = parse("e", "---\ndescription: \"say \\\"hi\\\"\\nthen go\"\n---\nGo.\n");
+        assert_eq!(escaped.description, "say \"hi\"\nthen go");
+        assert_eq!(parse("p", "---\nname: ../escape\n---\n").name, "p", "a name that cannot name a file is not kept");
+    }
+
+    #[test]
+    fn only_a_line_of_three_dashes_closes_the_header() {
+        assert_eq!(parse("a", "---\n---\nBody.\n").instructions, "Body.\n", "an empty header");
+        let open = parse("b", "---\ndescription: d\n----\nBody.\n");
+        assert_eq!(open.description, "", "never closed: the whole file is the instructions");
+        assert_eq!(open.instructions, "---\ndescription: d\n----\nBody.\n");
+    }
+
+    #[test]
+    fn an_empty_description_takes_the_first_line_and_del_is_escaped_for_toml() {
+        let bare = parse("helper", "\nHelp with the release.\nThen stop.\n");
+        let toml: toml::Value = toml::from_str(&codex_toml(&bare)).unwrap();
+        assert_eq!(toml["description"].as_str(), Some("Help with the release."));
+        assert!(opencode_md(&bare).contains("description: \"Help with the release.\""));
+        let del = parse("d", "---\ndescription: a\u{7f}b\n---\nx\n");
+        let toml: toml::Value = toml::from_str(&codex_toml(&del)).unwrap();
+        assert_eq!(toml["description"].as_str(), Some("a\u{7f}b"));
     }
 
     fn codex_link(root: &Path, name: &str) -> PathBuf {

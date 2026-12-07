@@ -131,7 +131,7 @@ fn global_plugin(paths: &Paths, account: &str, taken: &[String], warnings: &mut 
     let target = paths.kindric_data_dir()?.join(BUILT_GLOBAL_DIR).join(account);
     let built = (|| {
         let building = start_plugin(&target, GLOBAL_PLUGIN_NAME)?;
-        copy_agents(&building.join(AGENTS), &agents)?;
+        copy_agents(&building.join(AGENTS), &agents, warnings)?;
         finish_plugin(&building, &target)
     })();
     match built {
@@ -156,20 +156,28 @@ pub(crate) fn agents_in(dir: &Path) -> Vec<PathBuf> {
     agents
 }
 
-/// The name a session knows an agent by: its file's name without `.md`.
+/// The name a session knows an agent by: the `name:` of its header, or its file's name without
+/// `.md`.
 pub(crate) fn agent_name(agent: &Path) -> String {
-    agent.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+    let stem = agent.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    match fs::read_to_string(agent) {
+        Ok(text) => crate::project_agents::parse(&stem, &text).name,
+        Err(_) => stem,
+    }
 }
 
-/// Copies `agents` into `dir`: a copy, not a link, so that it reads the same on every system.
-fn copy_agents(dir: &Path, agents: &[PathBuf]) -> io::Result<()> {
+/// Copies `agents` into `dir`: a copy, not a link, so that it reads the same on every system. An
+/// agent that cannot be copied is left out with a warning, the others still come.
+fn copy_agents(dir: &Path, agents: &[PathBuf], warnings: &mut Vec<String>) -> io::Result<()> {
     if agents.is_empty() {
         return Ok(());
     }
     files::create_private_dir(dir)?;
     for agent in agents {
-        if let Some(name) = agent.file_name() {
-            fs::copy(agent, dir.join(name))?;
+        if let Some(name) = agent.file_name()
+            && let Err(error) = fs::copy(agent, dir.join(name))
+        {
+            warnings.push(format!("agent {} left out: {error}", agent.display()));
         }
     }
     Ok(())
@@ -178,7 +186,10 @@ fn copy_agents(dir: &Path, agents: &[PathBuf]) -> io::Result<()> {
 /// A fresh folder beside `target` holding the manifest of a plugin named `name`.
 fn start_plugin(target: &Path, name: &str) -> io::Result<PathBuf> {
     let folder = target.file_name().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
-    let building = target.with_file_name(format!(".{folder}.{}.tmp", std::process::id()));
+    // The window starts several sessions at once in one process: the time tells them apart.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_nanos()).unwrap_or_default();
+    let thread = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect::<String>();
+    let building = target.with_file_name(format!(".{folder}.{}.{thread}.{nanos}.tmp", std::process::id()));
     remove_if_present(&building)?;
     let manifest = building.join(".claude-plugin");
     files::create_private_dir(&manifest)?;
@@ -249,13 +260,13 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<Assemble
         for agent in agents_in(&dir.join(AGENTS)) {
             let name = agent_name(&agent);
             if agents.iter().any(|taken| agent_name(taken) == name) {
-                warnings.push(format!("agent {name} of the project {zone} left out: a deeper project has one of that name"));
+                warnings.push(format!("agent {name} of the project {zone} left out: another agent named {name} comes first ({})", agent.display()));
             } else {
                 agents.push(agent);
             }
         }
     }
-    copy_agents(&building.join(AGENTS), &agents)?;
+    copy_agents(&building.join(AGENTS), &agents, &mut warnings)?;
 
     finish_plugin(&building, target)?;
     let holds = !skills.is_empty() || !servers.is_empty() || !agents.is_empty();
@@ -501,7 +512,7 @@ mod tests {
         assert_eq!(fs::read_to_string(plugin.join("agents/tester.md")).unwrap(), "---\nname: tester\ndescription: game\n---\nDo it.\n", "the deeper project wins");
         assert!(plugin.join("agents/builder.md").is_file());
         assert!(!plugin.join("agents/notes.txt").exists(), "only .md files are agents");
-        assert!(warnings.iter().any(|warning| warning == "agent tester of the project roblox left out: a deeper project has one of that name"), "{warnings:?}");
+        assert!(warnings.iter().any(|warning| warning.starts_with("agent tester of the project roblox left out: another agent named tester comes first")), "{warnings:?}");
         let manifest: Value = serde_json::from_str(&fs::read_to_string(global_plugin.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
         assert_eq!(manifest["name"], "global");
         assert!(global_plugin.join("agents/reviewer.md").is_file());
@@ -514,6 +525,22 @@ mod tests {
 
         fs::remove_dir_all(&global).unwrap();
         assert!(plugin_args(&paths, "me", &root.join("home/elsewhere")).0.is_empty(), "no global agent, no plugin global");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_is_known_by_the_name_of_its_header_and_two_of_one_name_give_one() {
+        let (root, paths) = setup("agent-names", &["me"]);
+        zone(&root, "api", "directory: ~/api");
+        write(&project_dir(&paths, "api").join("agents/a.md"), "---\nname: tester\ndescription: first\n---\n");
+        write(&project_dir(&paths, "api").join("agents/b.md"), "---\nname: tester\ndescription: second\n---\n");
+        write(&project_dir(&paths, "api").join("agents/c.md"), "no header\n");
+        assert_eq!(agent_name(&project_dir(&paths, "api").join("agents/a.md")), "tester");
+        assert_eq!(agent_name(&project_dir(&paths, "api").join("agents/c.md")), "c");
+        let (_, warnings) = plugin_args(&paths, "me", &root.join("home/api"));
+        let plugin = built(&paths, "me", "api");
+        assert!(plugin.join("agents/a.md").is_file() && !plugin.join("agents/b.md").exists(), "one agent named tester");
+        assert!(warnings.iter().any(|warning| warning.contains("another agent named tester comes first")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }
 

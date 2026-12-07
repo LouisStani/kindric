@@ -95,6 +95,10 @@ pub fn effective(paths: &Paths, account: &str, directory: &Path) -> Effective {
                 }
                 agent_projects(paths, memory, home, directory, Reader { account, closed }, agent, &mut out);
             }
+            for file in projects::agents_in(&projects::global_agents_dir(paths)) {
+                let state = State::Blocked("kindric gives the agents of all sessions to Claude Code only".into());
+                out.push(Kind::Agent, projects::agent_name(&file), Origin::Global, state);
+            }
         },
     }
     out
