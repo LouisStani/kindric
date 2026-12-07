@@ -57,7 +57,8 @@ pub fn parse(name: &str, text: &str) -> AgentFile {
         return agent;
     }
     agent.instructions = text[consumed..].to_string();
-    let continues = |line: &str| line.starts_with([' ', '\t']) || line.trim().is_empty();
+    // `- item` at the start of a line goes on the key above, as YAML reads a list.
+    let continues = |line: &str| line.starts_with([' ', '\t', '-']) || line.trim().is_empty();
     let mut index = 0;
     while index < header.len() {
         let line = &header[index];
@@ -141,6 +142,16 @@ fn unquoted(text: &str) -> String {
         match chars.next() {
             Some('n') => out.push('\n'),
             Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('u') => {
+                let code: String = chars.by_ref().take(4).collect();
+                match u32::from_str_radix(&code, 16).ok().and_then(char::from_u32) {
+                    Some(letter) => out.push(letter),
+                    None => out.push_str(&format!("\\u{code}")),
+                }
+            },
             Some(other) => out.push(other),
             None => out.push('\\'),
         }

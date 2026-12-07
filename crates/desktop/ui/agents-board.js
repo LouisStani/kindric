@@ -40,12 +40,12 @@ export function reachOf(agent) {
 }
 
 // The checks on `draft` ({ name, zone, description, tools, others }) among `agents`, the agent
-// being changed being `previous` ({ name, zone }) or null: each { tone: "good" | "bad" | "note",
-// text }. A "bad" one stops the saving.
+// being changed being `previous` ({ zone, file }) or null: each { tone: "good" | "bad" | "note",
+// text }. A "bad" one stops the saving, as Rust would refuse it.
 export function checks(draft, agents, previous) {
   const found = [];
   const name = draft.name.trim();
-  const others = agents.filter((agent) => !(previous && agent.name === previous.name && agent.zone === previous.zone));
+  const others = agents.filter((agent) => !(previous && agent.file === previous.file && agent.zone === previous.zone));
   if (!NAME.test(name)) {
     found.push({ tone: "bad", text: "a name of letters, digits, - _ and . only" });
   } else if (others.some((agent) => agent.name === name && agent.zone === draft.zone)) {
@@ -60,7 +60,7 @@ export function checks(draft, agents, previous) {
   }
   const description = draft.description.trim();
   if (!description) found.push({ tone: "bad", text: "no description: a session cannot tell when to call it" });
-  else if (description.length < SHORT) found.push({ tone: "bad", text: "description too short to tell when to call it: say what it does and when" });
+  else if (description.length < SHORT) found.push({ tone: "note", text: "description short: say what it does and when to call it" });
   else found.push({ tone: "good", text: "description says what it does" });
   if (draft.zone === null) {
     found.push({ tone: "note", text: "Codex and OpenCode do not get the agents of all sessions" });
@@ -75,6 +75,12 @@ export function checks(draft, agents, previous) {
 // Whether `found` lets the draft be saved.
 export function savable(found) {
   return found.every((check) => check.tone !== "bad");
+}
+
+// Whether `draft` differs from `agent`, the one it was read from (null for a new one).
+export function changed(draft, agent) {
+  const base = agent ?? { name: "", zone: draft.zone, description: "", tools: draft.tools, instructions: "" };
+  return draft.name !== base.name || draft.zone !== base.zone || draft.description !== base.description || draft.instructions !== base.instructions || JSON.stringify(draft.tools) !== JSON.stringify(base.tools);
 }
 
 // The words the search of the settings finds an agent by.

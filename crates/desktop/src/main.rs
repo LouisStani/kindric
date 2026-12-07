@@ -696,18 +696,19 @@ fn agents_list(shared: State<'_, Shared>) -> Result<Vec<accounts::AgentView>, St
 }
 
 /// Writes an agent of the project `zone`, or of every session when it is none, in place of
-/// `previous` when one is changed.
+/// `previous` (its place and file) when one is changed or moved.
 #[tauri::command(async)]
-fn agent_save(shared: State<'_, Shared>, zone: Option<String>, previous: Option<String>, agent: accounts::AgentInput) -> Result<(), String> {
+fn agent_save(shared: State<'_, Shared>, zone: Option<String>, previous: Option<accounts::Previous>, agent: accounts::AgentInput) -> Result<(), String> {
     let _span = shared.trace.span("agent_save");
-    accounts::save_agent(zone.as_deref(), previous.as_deref(), &agent).map_err(|error| error.to_string())
+    accounts::save_agent(zone.as_deref(), previous.as_ref(), &agent).map_err(|error| error.to_string())
 }
 
-/// Takes the agent `name` out of the project `zone`, or out of every session when it is none.
+/// Takes the agent of the file `<file>.md` out of the project `zone`, or out of every session
+/// when it is none.
 #[tauri::command(async)]
-fn agent_remove(shared: State<'_, Shared>, zone: Option<String>, name: String) -> Result<(), String> {
+fn agent_remove(shared: State<'_, Shared>, zone: Option<String>, file: String) -> Result<(), String> {
     let _span = shared.trace.span("agent_remove");
-    accounts::remove_agent(zone.as_deref(), &name).map_err(|error| error.to_string())
+    accounts::remove_agent(zone.as_deref(), &file).map_err(|error| error.to_string())
 }
 
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).

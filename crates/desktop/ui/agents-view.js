@@ -3,7 +3,7 @@
 // get of it; on the right the agent picked, to change, or a new one. The checks run as it is
 // typed, and one marked « ! » in red stops the saving. Rust writes the files (agents.rs).
 
-import { ROLES, checks, placeName, reachOf, roleOf, savable, searchText, toolsOf } from "./agents-board.js";
+import { ROLES, changed, checks, placeName, reachOf, roleOf, savable, searchText, toolsOf } from "./agents-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -33,8 +33,10 @@ export class AgentsView {
     this.box = box;
     this.agents = [];
     this.zones = [];
-    // The agent being changed, { name, zone }, or null for a new one.
+    // The agent being changed, { zone, file }, or null for a new one.
     this.picked = null;
+    // Whether Escape was pressed once with changes not saved.
+    this.warned = false;
     this.draft = null;
     // The removal waiting for its yes.
     this.confirming = false;
@@ -52,15 +54,33 @@ export class AgentsView {
       this.agents = [];
       this.error = `${error}`;
     }
-    const kept = this.picked && this.agents.findIndex((agent) => agent.name === this.picked.name && agent.zone === this.picked.zone);
+    const kept = this.picked && this.agents.findIndex((agent) => this.isPicked(agent));
     if (kept !== null && kept >= 0) this.pick(kept);
     else if (this.agents.length) this.pick(0);
     else this.startNew();
   }
 
+  isPicked(agent) {
+    return Boolean(this.picked) && agent.file === this.picked.file && agent.zone === this.picked.zone;
+  }
+
+  // The agent the draft was read from, or null for a new one.
+  original() {
+    return this.agents.find((agent) => this.isPicked(agent)) ?? null;
+  }
+
+  // Changes not saved; once Escape was pressed with them, the next one closes.
+  unsaved() {
+    if (!this.draft || !changed(this.draft, this.original()) || this.warned) return false;
+    this.warned = true;
+    this.setNotice("not saved: Escape again to close without saving.");
+    return true;
+  }
+
   pick(index) {
     const agent = this.agents[index];
-    this.picked = { name: agent.name, zone: agent.zone };
+    this.picked = { zone: agent.zone, file: agent.file };
+    this.warned = false;
     this.draft = { ...agent, tools: agent.tools, role: roleOf(agent.tools), custom: agent.tools };
     this.confirming = false;
     this.notice = "";
@@ -69,7 +89,8 @@ export class AgentsView {
 
   startNew() {
     this.picked = null;
-    this.draft = { name: "", zone: this.zones[0] ?? null, description: "", tools: ROLES[0].tools, role: "read", custom: null, others: [], instructions: "" };
+    this.warned = false;
+    this.draft = { name: "", zone: null, description: "", tools: ROLES[0].tools, role: "read", custom: null, others: [], instructions: "" };
     this.confirming = false;
     this.notice = "";
     this.draw();
@@ -88,7 +109,7 @@ export class AgentsView {
     const column = element("div", "agents-list");
     if (!this.agents.length) column.append(element("p", "muted", "no agent yet."));
     this.agents.forEach((agent, index) => {
-      const picked = this.picked && agent.name === this.picked.name && agent.zone === this.picked.zone;
+      const picked = this.isPicked(agent);
       const item = element("button", `agents-item${picked ? " chosen" : ""}`);
       item.type = "button";
       const head = element("span", "agents-item-head");
@@ -172,7 +193,7 @@ export class AgentsView {
     this.saveButton.type = "submit";
     actions.append(this.saveButton);
     if (this.picked) {
-      actions.append(button(this.confirming ? `remove ${this.picked.name}: sure?` : "remove", () => this.remove(), this.confirming ? "danger" : ""));
+      actions.append(button(this.confirming ? `remove ${this.draft.name}: sure?` : "remove", () => this.remove(), this.confirming ? "danger" : ""));
     }
     form.append(
       field("name", name),
@@ -191,6 +212,7 @@ export class AgentsView {
   change(fields) {
     Object.assign(this.draft, fields);
     this.confirming = false;
+    this.warned = false;
     this.drawChecks();
   }
 
@@ -203,18 +225,18 @@ export class AgentsView {
     this.saveButton.disabled = !savable(found);
   }
 
-  // A change of place is a new agent there and the old one taken out.
+  // Rust writes it in its place and takes the file it was read from away, here or in another
+  // place, once the new one is written. On an error the list is read again: part of it may be done.
   async save() {
     const draft = this.draft;
     const agent = { name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools, instructions: draft.instructions };
-    const moved = this.picked && this.picked.zone !== draft.zone;
     try {
-      await invoke("agent_save", { zone: draft.zone, previous: moved ? null : (this.picked?.name ?? null), agent });
-      if (moved) await invoke("agent_remove", { zone: this.picked.zone, name: this.picked.name });
-      this.picked = { name: agent.name, zone: draft.zone };
+      await invoke("agent_save", { zone: draft.zone, previous: this.picked, agent });
+      this.picked = { zone: draft.zone, file: agent.name };
       await this.load();
       this.setNotice("saved: sessions get it from their next start.");
     } catch (error) {
+      await this.load();
       this.setNotice(`${error}`);
     }
   }
@@ -226,7 +248,7 @@ export class AgentsView {
       return;
     }
     try {
-      await invoke("agent_remove", { zone: this.picked.zone, name: this.picked.name });
+      await invoke("agent_remove", { zone: this.picked.zone, file: this.picked.file });
       this.picked = null;
       await this.load();
       this.setNotice("removed: sessions lose it from their next start.");

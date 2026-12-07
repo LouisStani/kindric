@@ -23,6 +23,8 @@ const WRITTEN: [&str; 3] = ["name", "description", "tools"];
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AgentView {
     pub name: String,
+    /// Its file's name without `.md`: what tells two agents of one name apart.
+    pub file: String,
     /// The project that gives it; none for every session.
     pub zone: Option<String>,
     pub description: String,
@@ -31,6 +33,13 @@ pub struct AgentView {
     /// The other fields of its header (`model`, `color`…), which only Claude Code reads.
     pub others: Vec<String>,
     pub instructions: String,
+}
+
+/// The agent being changed: where it is, and its file's name without `.md`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Previous {
+    pub zone: Option<String>,
+    pub file: String,
 }
 
 /// What the settings write for an agent.
@@ -79,12 +88,18 @@ fn view(file: &Path, zone: Option<String>) -> Option<AgentView> {
     let text = fs::read_to_string(file).ok()?;
     let stem = file.file_stem()?.to_string_lossy().into_owned();
     let AgentFile { name, description, tools, dropped, instructions } = parse(&stem, &text);
-    Some(AgentView { name, zone, description, tools, others: dropped, instructions })
+    Some(AgentView { name, file: stem, zone, description, tools, others: dropped, instructions })
 }
 
-/// The file of the agent `name` in `dir`: the one whose header, or else whose file, names it.
-fn file_of(dir: &Path, name: &str) -> Option<PathBuf> {
-    agents_in(dir).into_iter().find(|file| agent_name(file) == name)
+/// The agent file `<file>.md` of `dir`, when it is there; a name that would leave `dir` is not.
+fn existing(dir: &Path, file: &str) -> Option<PathBuf> {
+    let path = dir.join(format!("{file}.md"));
+    (Path::new(file).file_name().is_some_and(|name| name == file) && path.is_file()).then_some(path)
+}
+
+/// Whether `a` and `b` are one file, as a disk that ignores case sees them too.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -92,9 +107,10 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// Writes `input` as an agent of the project `zone`, or of every session: in place of the agent
-/// `previous` when it is one being changed (renamed, its file goes), keeping the fields of its
-/// header the settings do not write. Refused when another agent there has the name.
-pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&str>, input: &AgentInput) -> Result<PathBuf> {
+/// `previous` when it is one being changed, here or in another place (renamed or moved, its file
+/// goes once the new one is written), keeping the fields of its header the settings do not write.
+/// Refused when another agent there has the name.
+pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&Previous>, input: &AgentInput) -> Result<PathBuf> {
     if !valid_name(&input.name) {
         return fail(format!("{:?} cannot name an agent: letters, digits, - _ and . only, up to 64", input.name));
     }
@@ -102,10 +118,15 @@ pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&str>, input: &A
         return fail("an agent needs a description: it is how a session knows when to call it");
     }
     let dir = agents_dir(paths, zone)?;
-    let before = previous.and_then(|previous| file_of(&dir, previous));
-    if let Some(taken) = file_of(&dir, &input.name)
-        && Some(&taken) != before.as_ref()
-    {
+    let before = match previous {
+        Some(previous) => Some(
+            existing(&agents_dir(paths, previous.zone.as_deref())?, &previous.file)
+                .ok_or_else(|| Error(format!("the agent {} is no longer there: read the list again", previous.file)))?,
+        ),
+        None => None,
+    };
+    let is_before = |file: &Path| before.as_deref().is_some_and(|before| same_file(file, before));
+    if agents_in(&dir).iter().any(|file| agent_name(file) == input.name && !is_before(file)) {
         return fail(format!("{} already has an agent named {}", zone.unwrap_or("all sessions"), input.name));
     }
     let kept = match &before {
@@ -113,24 +134,25 @@ pub fn save(paths: &Paths, zone: Option<&str>, previous: Option<&str>, input: &A
         None => String::new(),
     };
     let target = dir.join(format!("{}.md", input.name));
-    if before.as_ref() != Some(&target) && target.exists() {
+    let replaces = is_before(&target);
+    if !replaces && target.exists() {
         return fail(format!("{} exists and is not the agent {}: left as it is", target.display(), input.name));
     }
     files::create_private_dir(&dir).map_err(|error| Error(format!("cannot create {}: {error}", dir.display())))?;
     files::write_atomic(&target, &text_of(input, &kept)).map_err(|error| Error(format!("cannot write {}: {error}", target.display())))?;
-    if let Some(old) = before.filter(|old| *old != target) {
-        fs::remove_file(&old).map_err(|error| Error(format!("cannot remove {}: {error}", old.display())))?;
+    if let Some(old) = before.filter(|_| !replaces) {
+        fs::remove_file(&old).map_err(|error| Error(format!("{} written, but {} could not be removed: {error}", target.display(), old.display())))?;
     }
     Ok(target)
 }
 
-/// Takes the agent `name` out of the project `zone`, or out of every session.
-pub fn remove(paths: &Paths, zone: Option<&str>, name: &str) -> Result<()> {
+/// Takes the agent of the file `<file>.md` out of the project `zone`, or out of every session.
+pub fn remove(paths: &Paths, zone: Option<&str>, file: &str) -> Result<()> {
     let dir = agents_dir(paths, zone)?;
-    let Some(file) = file_of(&dir, name) else {
-        return fail(format!("{} has no agent named {name}", zone.unwrap_or("all sessions")));
+    let Some(path) = existing(&dir, file) else {
+        return fail(format!("{} has no agent file {file}.md", zone.unwrap_or("all sessions")));
     };
-    fs::remove_file(&file).map_err(|error| Error(format!("cannot remove {}: {error}", file.display())))
+    fs::remove_file(&path).map_err(|error| Error(format!("cannot remove {}: {error}", path.display())))
 }
 
 /// The agent in Claude Code's format: `name`, `description`, `tools` when it has a list, the
@@ -160,9 +182,11 @@ fn other_fields(text: &str) -> String {
         if line.trim_end() == "---" {
             return kept;
         }
-        if !line.starts_with([' ', '\t']) && !line.trim().is_empty() {
-            let key = line.split_once(':').map_or("", |(key, _)| key.trim());
-            keeping = !WRITTEN.contains(&key);
+        // A line of its own key; `- item` at the start of a line goes on the key above.
+        if !line.starts_with([' ', '\t', '-'])
+            && let Some((key, _)) = line.split_once(':')
+        {
+            keeping = !WRITTEN.contains(&key.trim());
         }
         if keeping {
             kept.push_str(line);
@@ -183,6 +207,10 @@ mod tests {
         let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
         fs::create_dir_all(root.join("home/.kindric/memory/projets/api")).unwrap();
         (root, paths)
+    }
+
+    fn previous(zone: Option<&str>, file: &str) -> Previous {
+        Previous { zone: zone.map(String::from), file: file.into() }
     }
 
     fn input(name: &str, description: &str) -> AgentInput {
@@ -212,7 +240,7 @@ mod tests {
         let dir = project_dir(&paths, "api").join("agents");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("old.md"), "---\nname: old\ndescription: d\nmodel: haiku\ncolor: |\n  red\n---\nDo.\n").unwrap();
-        save(&paths, Some("api"), Some("old"), &input("new", "New one")).unwrap();
+        save(&paths, Some("api"), Some(&previous(Some("api"), "old")), &input("new", "New one")).unwrap();
         assert!(!dir.join("old.md").exists());
         assert_eq!(fs::read_to_string(dir.join("new.md")).unwrap(), "---\nname: new\ndescription: \"New one\"\ntools: Read, Grep\nmodel: haiku\ncolor: |\n  red\n---\nReview.\n");
         assert_eq!(list(&paths).unwrap()[0].others, ["model", "color"]);
@@ -224,9 +252,9 @@ mod tests {
         let (root, paths) = setup("refused");
         save(&paths, Some("api"), None, &input("reviewer", "Reviews")).unwrap();
         assert!(save(&paths, Some("api"), None, &input("reviewer", "again")).unwrap_err().to_string().contains("already has an agent named reviewer"));
-        save(&paths, Some("api"), Some("reviewer"), &input("reviewer", "changed")).unwrap();
+        save(&paths, Some("api"), Some(&previous(Some("api"), "reviewer")), &input("reviewer", "changed")).unwrap();
         save(&paths, Some("api"), None, &input("other", "Other")).unwrap();
-        assert!(save(&paths, Some("api"), Some("other"), &input("reviewer", "x")).is_err(), "renamed onto another agent");
+        assert!(save(&paths, Some("api"), Some(&previous(Some("api"), "other")), &input("reviewer", "x")).is_err(), "renamed onto another agent");
         for bad in ["", "../up", ".hidden", "a b", "-x"] {
             assert!(save(&paths, None, None, &input(bad, "d")).is_err(), "{bad:?}");
         }
@@ -235,6 +263,29 @@ mod tests {
         remove(&paths, Some("api"), "other").unwrap();
         assert!(remove(&paths, Some("api"), "other").is_err());
         assert_eq!(list(&paths).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_move_keeps_the_other_fields_and_two_files_of_one_name_are_told_apart() {
+        let (root, paths) = setup("move");
+        let global = global_agents_dir(&paths);
+        fs::create_dir_all(&global).unwrap();
+        fs::write(global.join("rev.md"), "---\nname: rev\ndescription: d\nmodel: haiku\ntools:\n- Read\n- Grep\n---\nDo.\n").unwrap();
+        assert_eq!(list(&paths).unwrap()[0].tools, Some(vec!["Read".to_string(), "Grep".to_string()]), "a list at the start of the lines");
+        save(&paths, Some("api"), Some(&previous(None, "rev")), &input("rev", "Moved")).unwrap();
+        assert!(!global.join("rev.md").exists(), "moved, not copied");
+        let moved = fs::read_to_string(project_dir(&paths, "api").join("agents/rev.md")).unwrap();
+        assert_eq!(moved, "---\nname: rev\ndescription: \"Moved\"\ntools: Read, Grep\nmodel: haiku\n---\nReview.\n", "model kept, no stray tool line");
+
+        fs::write(global.join("a.md"), "---\nname: twin\ndescription: first\n---\nA.\n").unwrap();
+        fs::write(global.join("twin.md"), "---\nname: twin\ndescription: second\n---\nB.\n").unwrap();
+        let twins: Vec<String> = list(&paths).unwrap().into_iter().filter(|agent| agent.name == "twin").map(|agent| agent.file).collect();
+        assert_eq!(twins, ["a", "twin"]);
+        remove(&paths, None, "twin").unwrap();
+        assert!(global.join("a.md").exists() && !global.join("twin.md").exists(), "the file picked goes, not the first of the name");
+        assert!(remove(&paths, None, "../api/agents/rev").is_err(), "a file name only");
+        assert!(save(&paths, None, Some(&previous(None, "gone")), &input("x", "d")).unwrap_err().to_string().contains("no longer there"));
         fs::remove_dir_all(root).unwrap();
     }
 }

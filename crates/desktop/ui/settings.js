@@ -190,6 +190,8 @@ export class SettingsWindow {
         event.preventDefault();
         this.search.value = "";
         this.filter();
+      } else if (this.category === "agents" && this.agents.unsaved()) {
+        event.preventDefault();
       }
     });
     dialog.addEventListener("close", () => (this.capturing = null));
