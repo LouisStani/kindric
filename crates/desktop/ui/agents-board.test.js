@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ROLES, changed, checks, modelChoices, placeName, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, givesOwnInstead, inheritedIn, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const agents = [
   { name: "explainer", file: "explainer", zone: null, description: "Explains code to a beginner, one idea at a time.", tools: null, others: [], instructions: "" },
@@ -94,6 +94,40 @@ test("a try runs on the open Claude Code account that used the least of its five
   assert.equal(tryAccount(accounts, [{ name: "louis", five_hour: 40 }, { name: "lystriq", five_hour: 12 }, { name: "pro", five_hour: 0 }]), "lystriq");
   assert.equal(tryAccount(accounts, []), "louis", "without figures, the first open one");
   assert.equal(tryAccount([accounts[0], accounts[3]], []), null);
+});
+
+test("a project gets the agents of all sessions it does not give its own of", () => {
+  const agents = [
+    { name: "reviewer", zone: null },
+    { name: "explainer", zone: null },
+    { name: "reviewer", zone: "api" },
+    { name: "tester", zone: "web" },
+  ];
+  assert.deepEqual(inheritedIn(agents, "api").map((agent) => agent.name), ["explainer"]);
+  assert.deepEqual(inheritedIn(agents, "web").map((agent) => agent.name), ["reviewer", "explainer"]);
+  assert.deepEqual(givesOwnInstead(agents[0], agents), ["api"]);
+  assert.deepEqual(givesOwnInstead(agents[1], agents), []);
+  assert.deepEqual(givesOwnInstead(agents[2], agents), [], "only an agent of all sessions is replaced");
+});
+
+test("an agent moves to a place where its name is free", () => {
+  const agents = [
+    { name: "reviewer", zone: null },
+    { name: "reviewer", zone: "api" },
+    { name: "tester", zone: "web" },
+  ];
+  assert.equal(moveRefusal(agents[2], "api", agents), null);
+  assert.equal(moveRefusal(agents[2], null, agents), null);
+  assert.equal(moveRefusal(agents[0], "api", agents), "api already has an agent named reviewer");
+  assert.equal(moveRefusal(agents[1], null, agents), "all sessions already has an agent named reviewer");
+  assert.equal(moveRefusal(agents[2], "web", agents), "tester is already in web");
+});
+
+test("who gets an agent, in words, with the tone of each letter", () => {
+  assert.deepEqual(reachLines(null).map((line) => line.tone), ["given", "none", "none"]);
+  assert.deepEqual(reachLines("api").map((line) => line.tone), ["given", "trust", "given"]);
+  assert.equal(reachLines("api")[1].text, "X Codex: sessions started in a folder of api, once Codex trusts the folder");
+  assert.deepEqual(reachLines("api").map((line) => line.tone), Object.values(reachOf({ zone: "api" })), "the same as the letters");
 });
 
 test("the search finds an agent by its name, place and description", () => {

@@ -50,6 +50,43 @@ export function reachOf(agent) {
   return { claude: "given", codex: "trust", opencode: "given" };
 }
 
+// What a session started in `zone` gets of an agent of that place, in words: a line each for
+// Claude Code, Codex and OpenCode, with the tone of its letter.
+export function reachLines(zone) {
+  if (zone === null) {
+    return [
+      { tone: "given", text: "C Claude Code: every session, whatever its folder" },
+      { tone: "none", text: "X Codex: not given, only the agents of a project go to Codex" },
+      { tone: "none", text: "O OpenCode: not given, only the agents of a project go to OpenCode" },
+    ];
+  }
+  const sessions = `sessions started in a folder of ${zone}`;
+  return [
+    { tone: "given", text: `C Claude Code: ${sessions}` },
+    { tone: "trust", text: `X Codex: ${sessions}, once Codex trusts the folder` },
+    { tone: "given", text: `O OpenCode: ${sessions}` },
+  ];
+}
+
+// The agents of all sessions that the sessions of the project `zone` get: those its own agents
+// do not hide by having the same name.
+export function inheritedIn(agents, zone) {
+  return agents.filter((agent) => agent.zone === null && !agents.some((own) => own.zone === zone && own.name === agent.name));
+}
+
+// The projects that give their own agent in place of `agent`, one of all sessions.
+export function givesOwnInstead(agent, agents) {
+  if (agent.zone !== null) return [];
+  return agents.filter((own) => own.zone !== null && own.name === agent.name).map((own) => own.zone);
+}
+
+// Why `agent` cannot go to `zone` (null for all sessions), or null when it can.
+export function moveRefusal(agent, zone, agents) {
+  if (agent.zone === zone) return `${agent.name} is already in ${placeName(zone)}`;
+  if (agents.some((other) => other !== agent && other.zone === zone && other.name === agent.name)) return `${placeName(zone)} already has an agent named ${agent.name}`;
+  return null;
+}
+
 // The checks on `draft` ({ name, zone, description, tools, others }) among `agents`, the agent
 // being changed being `previous` ({ zone, file }) or null: each { tone: "good" | "bad" | "note",
 // text }. A "bad" one stops the saving, as Rust would refuse it.

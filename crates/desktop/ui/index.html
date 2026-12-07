@@ -188,11 +188,6 @@
       <div class="shortcuts-list"></div>
       <p class="shortcuts-message muted"></p>
     </section>
-    <section class="settings-section" data-category="agents">
-      <h2>agents</h2>
-      <p class="muted agents-intro">The agents a session can hand a task to. One of a project goes to the sessions started in its folders, one of all sessions to every Claude Code session.</p>
-      <div class="agents-box" data-search="agents subagents"></div>
-    </section>
     <p class="settings-empty muted" hidden>nothing matches.</p>
     </div>
     </div>
@@ -223,6 +218,20 @@
     </div>
     <div class="usage-body"></div>
     <p class="usage-hint muted"></p>
+  </dialog>
+  <dialog id="agents" tabindex="-1" aria-label="agents">
+    <div class="usage-head agents-head">
+      <h1>agents</h1>
+      <div class="agents-views" role="tablist" aria-label="view">
+        <button type="button" role="tab" class="agents-view-tab" data-view="manage" aria-selected="true">manage</button>
+        <button type="button" role="tab" class="agents-view-tab" data-view="write" aria-selected="false">write</button>
+      </div>
+      <p class="agents-legend muted">what a session can hand a task to · <b class="agents-reach-given">C</b> Claude Code <b class="agents-reach-given">X</b> Codex <b class="agents-reach-given">O</b> OpenCode: green gets it, orange only in a folder Codex trusts, grey not</p>
+      <input class="agents-search" type="search" placeholder="search the agents" spellcheck="false" autocomplete="off" aria-label="search the agents">
+    </div>
+    <section class="agents-manage-box" aria-label="manage"></section>
+    <section class="agents-write-box" aria-label="write" hidden></section>
+    <p class="agents-hint muted">F6 the other view · esc back, then close</p>
   </dialog>
   <dialog id="groups" tabindex="-1" aria-label="groups and projects">
     <div class="usage-head">
