@@ -1,8 +1,9 @@
-//! Adding a server of the official MCP Registry that runs elsewhere to a project (decisions 631,
-//! 637): kindric asks it for its instructions, tools, prompts and resources over HTTP, calls none
+//! Adding a server of the official MCP Registry that runs elsewhere to a project, or to all
+//! sessions (decisions 631, 637): kindric asks it for its instructions, tools, prompts and resources over HTTP, calls none
 //! of them, runs its pattern reader on what it answered, and has a session of Claude without any
 //! tool read the registry's entry and that answer. Only « safe » writes it into the project's
-//! `.kindric-mcp.json`, which Claude Code, Codex and OpenCode then get.
+//! `.kindric-mcp.json`, or into `global/.kindric-mcp.json`, which Claude Code, Codex and OpenCode
+//! then get.
 
 use std::fs;
 use std::io;
@@ -174,8 +175,8 @@ fn review_file(dir: &std::path::Path, input: &str) -> PathBuf {
 }
 
 /// Reads the server `name` at `version` of the registry, has it reviewed on `account` and puts it
-/// in the project `zone` when the verdict is « safe ».
-pub fn add(paths: &Paths, account: &str, zone: &str, name: &str, version: &str) -> io::Result<ServerAddResult> {
+/// in the project `zone`, or in all sessions when it is none, when the verdict is « safe ».
+pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version: &str) -> io::Result<ServerAddResult> {
     let server = entry(name, version)?;
     if matches!(server.kind, Kind::Npm | Kind::Pypi) {
         return crate::package_add::add(paths, account, zone, &server);
@@ -224,12 +225,12 @@ pub fn add(paths: &Paths, account: &str, zone: &str, name: &str, version: &str) 
     })
 }
 
-/// Takes a server kindric added out of the project `zone`.
-pub fn remove(paths: &Paths, zone: &str, name: &str) -> io::Result<()> {
+/// Takes a server kindric added out of the project `zone`, or out of all sessions when it is none.
+pub fn remove(paths: &Paths, zone: Option<&str>, name: &str) -> io::Result<()> {
     added_servers::remove(paths, zone, name).map_err(library)
 }
 
-/// The servers kindric added, project by project.
+/// The servers kindric added, project by project, then to all sessions.
 pub fn added(paths: &Paths) -> io::Result<Vec<AddedServer>> {
     added_servers::all(paths).map_err(library)
 }
@@ -323,7 +324,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("kindric-registry-real-{}", std::process::id()));
         let paths = Paths::from_roots(root.join("config"), data, home);
         fs::create_dir_all(&paths.config_dir).unwrap();
-        let result = add(&paths, &account, "kindric", "ai.sidetrip.connect/github", "1.0.0").unwrap();
+        let result = add(&paths, &account, Some("kindric"), "ai.sidetrip.connect/github", "1.0.0").unwrap();
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
         assert!(!result.tools.is_empty());
         if result.installed {

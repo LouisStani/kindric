@@ -46,6 +46,11 @@ pub fn mods_dir(paths: &Paths, zone: &str) -> PathBuf {
     project_dir(paths, zone).join(MODS)
 }
 
+/// The folder of what kindric gives every session, whatever its folder and its account.
+pub fn global_dir(paths: &Paths) -> PathBuf {
+    paths.config_dir.join(GLOBAL)
+}
+
 /// The folder of the mods kindric gives every Claude Code session, whatever its folder and its
 /// account, one folder each.
 pub fn global_mods_dir(paths: &Paths) -> PathBuf {
@@ -58,13 +63,14 @@ pub fn global_agents_dir(paths: &Paths) -> PathBuf {
 }
 
 /// The options that give a conversation of `account` in `directory` what its projects hold, the
-/// plugin `project`, then the plugin `global` of the global agents, then each mod of the projects
-/// and the global mods. A member of a closed group gets only the projects whose zone names it, as
-/// for the memory; what is global goes to every account. A global agent or mod with the name of a
-/// project's one is left out: the project's is the one given.
+/// plugin `project`, then the plugin `global` of the global agents and of the servers kindric added
+/// to all sessions, then each mod of the projects and the global mods. A member of a closed group
+/// gets only the projects whose zone names it, as for the memory; what is global goes to every
+/// account. A global agent, server or mod with the name of a project's one is left out: the
+/// project's is the one given.
 pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsString>, Vec<String>) {
     let mut given = project_plugins(paths, account, directory);
-    let global = global_plugin(paths, account, &given.agents, &mut given.warnings);
+    let global = global_plugin(paths, account, &given.agents, &given.servers, &mut given.warnings);
     let globals: Vec<PathBuf> =
         shared::skills_in(&global_mods_dir(paths)).into_iter().filter(|global| given.mods.iter().all(|taken| taken.file_name() != global.file_name())).collect();
     let args = given
@@ -79,11 +85,12 @@ pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsStr
 }
 
 /// What the projects give a conversation: the plugin `project` put together, if it holds
-/// anything, the names of its agents, the mods, and what went wrong.
+/// anything, the names of its agents and servers, the mods, and what went wrong.
 #[derive(Default)]
 struct ProjectPlugins {
     built: Option<PathBuf>,
     agents: Vec<String>,
+    servers: Vec<String>,
     mods: Vec<PathBuf>,
     warnings: Vec<String>,
 }
@@ -104,11 +111,12 @@ fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> ProjectPlu
         return ProjectPlugins { warnings, ..ProjectPlugins::default() };
     };
     let target = data_dir.join(BUILT_DIR).join(account).join(deepest);
-    let mut agents = Vec::new();
+    let (mut agents, mut servers) = (Vec::new(), Vec::new());
     let built = match assemble(&sources, &target) {
         Ok(assembled) => {
             warnings.extend(assembled.warnings);
             agents = assembled.agents;
+            servers = assembled.servers;
             assembled.holds.then_some(target)
         },
         Err(error) => {
@@ -118,29 +126,43 @@ fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> ProjectPlu
     };
     let (mods, problems) = mod_dirs(&sources);
     warnings.extend(problems);
-    ProjectPlugins { built, agents, mods, warnings }
+    ProjectPlugins { built, agents, servers, mods, warnings }
 }
 
-/// Puts together the plugin `global` of `account` from the global agents but those named in
-/// `taken`, the projects' own; none when no agent is left.
-fn global_plugin(paths: &Paths, account: &str, taken: &[String], warnings: &mut Vec<String>) -> Option<PathBuf> {
-    let agents: Vec<PathBuf> = agents_in(&global_agents_dir(paths)).into_iter().filter(|agent| !taken.contains(&agent_name(agent))).collect();
-    if agents.is_empty() {
+/// Puts together the plugin `global` of `account` from the global agents and the servers kindric
+/// added to all sessions, but those named in `taken_agents` and `taken_servers`, the projects' own;
+/// none when nothing is left.
+fn global_plugin(paths: &Paths, account: &str, taken_agents: &[String], taken_servers: &[String], warnings: &mut Vec<String>) -> Option<PathBuf> {
+    let agents: Vec<PathBuf> = agents_in(&global_agents_dir(paths)).into_iter().filter(|agent| !taken_agents.contains(&agent_name(agent))).collect();
+    let mut servers = added_servers::as_reviewed(&added_servers::place(None), &global_dir(paths), warnings);
+    servers.retain(|name, _| !taken_servers.contains(name));
+    if agents.is_empty() && servers.is_empty() {
         return None;
     }
     let target = paths.kindric_data_dir()?.join(BUILT_GLOBAL_DIR).join(account);
     let built = (|| {
         let building = start_plugin(&target, GLOBAL_PLUGIN_NAME)?;
         copy_agents(&building.join(AGENTS), &agents, warnings)?;
+        write_servers(&building, &servers)?;
         finish_plugin(&building, &target)
     })();
     match built {
         Ok(()) => Some(target),
         Err(error) => {
-            warnings.push(format!("global agents not loaded: {}: {error}", target.display()));
+            warnings.push(format!("agents and MCP servers of all sessions not loaded: {}: {error}", target.display()));
             None
         },
     }
+}
+
+/// Writes `servers` in the `.mcp.json` of the plugin being built in `building`; nothing when there
+/// are none.
+fn write_servers(building: &Path, servers: &Map<String, Value>) -> io::Result<()> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": servers })).map_err(io::Error::other)?;
+    files::write_atomic(&building.join(MCP_FILE), &format!("{text}\n"))
 }
 
 /// The agents directly in `dir`, `<name>.md`, sorted; none when it does not exist.
@@ -231,11 +253,12 @@ fn sources_in(paths: &Paths, memory: &Memory, home: &Path, account: &str, direct
     (sources, warnings)
 }
 
-/// What `assemble` put together: whether it holds anything, the names of its agents, and what
-/// was left out.
+/// What `assemble` put together: whether it holds anything, the names of its agents and servers,
+/// and what was left out.
 struct Assembled {
     holds: bool,
     agents: Vec<String>,
+    servers: Vec<String>,
     warnings: Vec<String>,
 }
 
@@ -250,10 +273,7 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<Assemble
 
     let (servers, problems) = merged_servers(sources);
     warnings.extend(problems);
-    if !servers.is_empty() {
-        let text = serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": servers })).map_err(io::Error::other)?;
-        files::write_atomic(&building.join(MCP_FILE), &format!("{text}\n"))?;
-    }
+    write_servers(&building, &servers)?;
 
     let mut agents: Vec<PathBuf> = Vec::new();
     for (zone, dir) in sources {
@@ -270,7 +290,7 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<Assemble
 
     finish_plugin(&building, target)?;
     let holds = !skills.is_empty() || !servers.is_empty() || !agents.is_empty();
-    Ok(Assembled { holds, agents: agents.iter().map(|agent| agent_name(agent)).collect(), warnings })
+    Ok(Assembled { holds, agents: agents.iter().map(|agent| agent_name(agent)).collect(), servers: servers.keys().cloned().collect(), warnings })
 }
 
 /// The MCP servers the zone `zone` alone gives Codex and OpenCode: its own, those kindric added
@@ -278,17 +298,45 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<Assemble
 /// folder of the project or of the plugin; the first of a name wins. And what could not be read.
 pub fn zone_servers(paths: &Paths, zone: &str) -> (Map<String, Value>, Vec<String>) {
     let (mut merged, mut warnings) = merged_servers(&[(zone.to_string(), project_dir(paths, zone))]);
+    let place = format!("of the project {zone}");
     for plugin in zone_plugins(paths, zone) {
-        let root = plugin.to_string_lossy().into_owned();
-        for (name, config) in plugin_servers(&plugin, zone, &mut warnings) {
-            if merged.contains_key(&name) {
-                warnings.push(format!("MCP server {name} of the plugin {} of the project {zone} left out: the project or a plugin before it has one of that name", folder_name(&plugin)));
-            } else {
-                merged.insert(name, with_root(&config, &root));
-            }
-        }
+        add_plugin_servers(&mut merged, &plugin, &place, &mut warnings);
     }
     (merged, warnings)
+}
+
+/// The MCP servers of all sessions for Codex and OpenCode: those kindric added from the registry
+/// that answer as reviewed, then those of the plugins of all sessions in their order,
+/// `${CLAUDE_PLUGIN_ROOT}` read as the plugin's folder, the first of a name winning; and what could
+/// not be read or was held back.
+pub fn global_servers(paths: &Paths) -> (Map<String, Value>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut merged = added_servers::as_reviewed(&added_servers::place(None), &global_dir(paths), &mut warnings);
+    for plugin in shared::skills_in(&global_mods_dir(paths)) {
+        add_plugin_servers(&mut merged, &plugin, "of all sessions", &mut warnings);
+    }
+    (merged, warnings)
+}
+
+/// The MCP servers the plugins of all sessions give, without those kindric added.
+pub(crate) fn global_plugin_servers(paths: &Paths) -> Map<String, Value> {
+    let mut merged = Map::new();
+    for plugin in shared::skills_in(&global_mods_dir(paths)) {
+        add_plugin_servers(&mut merged, &plugin, "of all sessions", &mut Vec::new());
+    }
+    merged
+}
+
+/// Adds to `merged` the servers of the plugin in `plugin` whose name it does not hold yet.
+fn add_plugin_servers(merged: &mut Map<String, Value>, plugin: &Path, place: &str, warnings: &mut Vec<String>) {
+    let root = plugin.to_string_lossy().into_owned();
+    for (name, config) in plugin_servers(plugin, place, warnings) {
+        if merged.contains_key(&name) {
+            warnings.push(format!("MCP server {name} of the plugin {} {place} left out: one of that name comes before it", folder_name(plugin)));
+        } else {
+            merged.insert(name, with_root(&config, &root));
+        }
+    }
 }
 
 /// The plugins of the project `zone`, `plugins/<plugin>/`, sorted.
@@ -351,7 +399,7 @@ fn folder_name(path: &Path) -> String {
 
 /// The MCP servers the plugin in `plugin` declares, as Claude Code reads them: its `.mcp.json`,
 /// then the `mcpServers` of its manifest, given there or as the paths of files in the plugin.
-fn plugin_servers(plugin: &Path, zone: &str, warnings: &mut Vec<String>) -> Map<String, Value> {
+fn plugin_servers(plugin: &Path, place: &str, warnings: &mut Vec<String>) -> Map<String, Value> {
     let mut servers = Map::new();
     let mut take = |value: &Value| {
         if let Some(found) = value.get("mcpServers").unwrap_or(value).as_object() {
@@ -365,12 +413,12 @@ fn plugin_servers(plugin: &Path, zone: &str, warnings: &mut Vec<String>) -> Map<
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(error) => {
-                warnings.push(format!("MCP servers of the plugin {} of the project {zone} left out: {}: {error}", folder_name(plugin), file.display()));
+                warnings.push(format!("MCP servers of the plugin {} {place} left out: {}: {error}", folder_name(plugin), file.display()));
                 return None;
             },
         };
         serde_json::from_str(&text)
-            .map_err(|error| warnings.push(format!("MCP servers of the plugin {} of the project {zone} left out: {}: {error}", folder_name(plugin), file.display())))
+            .map_err(|error| warnings.push(format!("MCP servers of the plugin {} {place} left out: {}: {error}", folder_name(plugin), file.display())))
             .ok()
     };
     let mut files = vec![plugin.join(MCP_FILE)];
@@ -405,7 +453,7 @@ fn merged_servers(sources: &[(String, PathBuf)]) -> (Map<String, Value>, Vec<Str
     for (zone, dir) in sources {
         let root = dir.to_string_lossy();
         let own = servers_in(zone, dir, MCP_FILE, &mut warnings);
-        let added = added_servers::as_reviewed(zone, dir, &mut warnings);
+        let added = added_servers::as_reviewed(&added_servers::place(Some(zone)), dir, &mut warnings);
         for (name, config) in own.into_iter().chain(added) {
             if merged.contains_key(&name) {
                 warnings.push(format!("MCP server {name} of the project {zone} left out: a deeper project or its .mcp.json has one of that name"));
@@ -605,6 +653,60 @@ mod tests {
 
     fn agent(dir: &Path, name: &str, description: &str) {
         write(&dir.join("agents").join(format!("{name}.md")), &format!("---\nname: {name}\ndescription: {description}\n---\nDo it.\n"));
+    }
+
+    /// A server installed by kindric that needs no network to be given: its program is there.
+    fn installed_server(program: &Path, name: &str) -> Value {
+        serde_json::json!({ "type": "stdio", "command": program.to_string_lossy(), "args": [name] })
+    }
+
+    fn registry_origin(registry: &str) -> added_servers::Origin {
+        added_servers::Origin { registry: registry.into(), version: "1.0.0".into(), account: "me".into(), reviewed_at: 1, answer: "f".into(), listed: String::new(), changed: None }
+    }
+
+    fn server_names(file: &Path) -> Vec<String> {
+        let given: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        let mut names: Vec<String> = given["mcpServers"].as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_servers_added_to_all_sessions_go_to_claude_in_the_plugin_global_and_to_codex_and_opencode_a_project_keeping_its_names() {
+        let (root, paths) = setup("global-added", &["me"]);
+        zone(&root, "game", "directory: ~/game");
+        let program = root.join("bin").join("server");
+        write(&program, "#!run");
+        write(&global_mods_dir(&paths).join("tools").join(MCP_FILE), r#"{"lint": {"command": "lint"}}"#);
+        let refused = added_servers::add(&paths, None, "lint", installed_server(&program, "lint"), registry_origin("ai.example/lint")).unwrap_err();
+        assert!(refused.to_string().contains("a plugin of all sessions already has a server lint"), "{refused}");
+        added_servers::add(&paths, None, "weather", installed_server(&program, "weather"), registry_origin("ai.example/weather")).unwrap();
+        added_servers::add(&paths, None, "notes", installed_server(&program, "notes"), registry_origin("ai.example/notes")).unwrap();
+        assert!(global_dir(&paths).join(added_servers::FILE).is_file());
+        let listed: Vec<(Option<String>, String)> = added_servers::all(&paths).unwrap().into_iter().map(|added| (added.zone, added.name)).collect();
+        assert_eq!(listed, [(None, "notes".to_string()), (None, "weather".to_string())], "the page lists them under all sessions");
+        write(&project_dir(&paths, "game").join(MCP_FILE), r#"{"notes": {"command": "my-notes"}}"#);
+
+        let (servers, warnings) = global_servers(&paths);
+        let mut names: Vec<&String> = servers.keys().collect();
+        names.sort();
+        assert_eq!(names, ["lint", "notes", "weather"], "Codex and OpenCode get them with the plugins' own: {warnings:?}");
+        assert_eq!(servers["weather"], installed_server(&program, "weather"));
+
+        let global_plugin = paths.kindric_data_dir().unwrap().join(BUILT_GLOBAL_DIR).join("me");
+        let (args, warnings) = plugin_args(&paths, "me", &root.join("home/game"));
+        assert!(args.contains(&global_plugin.clone().into_os_string()), "{args:?} {warnings:?}");
+        assert_eq!(server_names(&global_plugin.join(MCP_FILE)), ["weather"], "the project's notes is the one given");
+        assert!(!global_plugin.join(AGENTS).exists(), "no agent of all sessions");
+        plugin_args(&paths, "me", &root.join("home/elsewhere"));
+        assert_eq!(server_names(&global_plugin.join(MCP_FILE)), ["notes", "weather"], "no project to win there");
+
+        added_servers::remove(&paths, None, "weather").unwrap();
+        added_servers::remove(&paths, None, "notes").unwrap();
+        assert!(!global_dir(&paths).join(added_servers::FILE).exists());
+        let (args, _) = plugin_args(&paths, "me", &root.join("home/elsewhere"));
+        assert!(!args.contains(&global_plugin.into_os_string()), "nothing left, no plugin global");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

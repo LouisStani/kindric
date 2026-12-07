@@ -125,7 +125,7 @@ test("the list of projects puts those holding it first, then those with a folder
   assert.equal(matchingChoices(choices, "").length, 5);
 });
 
-test("a plugin can go to all sessions, first of the list until it holds it, a server cannot", () => {
+test("a plugin or a server can go to all sessions, first of the list until it holds it", () => {
   const projects = [
     { zone: "kindric", folders: ["~/Dev/Proj/kindric"], accounts: [] },
     { zone: "app", folders: ["~/Dev/app"], accounts: [] },
@@ -135,11 +135,12 @@ test("a plugin can go to all sessions, first of the list until it holds it, a se
   assert.deepEqual(choices.map((choice) => choice.zone), ["app", null, "kindric"]);
   assert.equal(placeName(choices[1].zone), "all sessions");
   assert.equal(choiceNote(choices[1]), "every Claude Code session, any account, any folder · 2 open sessions");
+  assert.equal(choiceNote(choices[1], { server: true }), "every session of Claude Code, Codex and OpenCode, any account, any folder · 2 open sessions");
   assert.deepEqual(matchingChoices(choices, "ALL").map((choice) => choice.zone), [null]);
   const holding = projectChoices(projects, { installed: [{ zone: null, slug: "demo" }], slug: "demo", sessions, global: true });
   assert.deepEqual(holding.map((choice) => [choice.zone, choice.holds]), [[null, true], ["kindric", false], ["app", false]]);
   assert.deepEqual(projectsHolding([{ zone: null, slug: "demo" }], "demo"), [null]);
-  assert.ok(projectChoices(projects, { installed: [], slug: "demo", sessions }).every((choice) => choice.zone !== null), "a server of the registry goes to projects only");
+  assert.ok(projectChoices(projects, { installed: [], slug: "demo", sessions }).every((choice) => choice.zone !== null), "without global, projects only");
 });
 
 test("what the pattern reader found reads blocking first", () => {

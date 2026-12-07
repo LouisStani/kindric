@@ -1,7 +1,9 @@
-//! The MCP servers kindric added to a project from the official MCP Registry, once a session of
-//! Claude read them (decisions 631, 637). They live in `projects/<zone>/.kindric-mcp.json`, beside
-//! the project's own `.mcp.json`, which kindric never writes: a name already in `.mcp.json` keeps
-//! its server there, and the one from the registry is refused.
+//! The MCP servers kindric added to a project, or to all sessions, from the official MCP Registry,
+//! once a session of Claude read them (decisions 631, 637). They live in
+//! `projects/<zone>/.kindric-mcp.json`, beside the project's own `.mcp.json`, which kindric never
+//! writes: a name already in `.mcp.json` keeps its server there, and the one from the registry is
+//! refused. Those of all sessions live in `global/.kindric-mcp.json`, where a name a plugin of all
+//! sessions already gives a server is refused the same way.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -73,7 +75,8 @@ pub struct Added {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddedServer {
-    pub zone: String,
+    /// The zone of its project; none when every session gets it.
+    pub zone: Option<String>,
     /// The name sessions see it by.
     pub name: String,
     pub origin: Origin,
@@ -83,13 +86,23 @@ fn fail<T>(message: String) -> Result<T> {
     Err(crate::Error(message))
 }
 
-fn file_of(paths: &Paths, zone: &str) -> PathBuf {
-    projects::project_dir(paths, zone).join(FILE)
+/// The folder of the servers of the project `zone`, or of all sessions when it is none.
+fn dir_of(paths: &Paths, zone: Option<&str>) -> PathBuf {
+    zone.map_or_else(|| projects::global_dir(paths), |zone| projects::project_dir(paths, zone))
 }
 
-/// What kindric added to the project `zone`; nothing when it added nothing. A file that cannot be
-/// read is an error: writing over it would lose what it holds.
-pub fn read(paths: &Paths, zone: &str) -> Result<Added> {
+fn file_of(paths: &Paths, zone: Option<&str>) -> PathBuf {
+    dir_of(paths, zone).join(FILE)
+}
+
+/// How messages name where a server goes: `the project <zone>`, or `all sessions`.
+pub fn place(zone: Option<&str>) -> String {
+    zone.map_or_else(|| "all sessions".to_string(), |zone| format!("the project {zone}"))
+}
+
+/// What kindric added to the project `zone`, or to all sessions when it is none; nothing when it
+/// added nothing. A file that cannot be read is an error: writing over it would lose what it holds.
+pub fn read(paths: &Paths, zone: Option<&str>) -> Result<Added> {
     read_file(&file_of(paths, zone))
 }
 
@@ -114,26 +127,42 @@ pub fn check_name(name: &str) -> Result<()> {
     if fine { Ok(()) } else { fail(format!("{name:?} cannot name an MCP server")) }
 }
 
-/// Whether the server `registry` of the registry can go into the project `zone` as `name`: a name
-/// sessions can call, a project of the memory, no server of that name in its own `.mcp.json` nor
+/// Whether the server `registry` of the registry can go into the project `zone`, or into all
+/// sessions when it is none, as `name`: a name sessions can call, a project of the memory, no
+/// server of that name in its own `.mcp.json` (for all sessions: in a plugin of all sessions) nor
 /// one kindric added from another entry of the registry, and a file of kindric's it can read.
 /// Checked before anything is spent on a review.
-pub fn check(paths: &Paths, zone: &str, name: &str, registry: &str) -> Result<()> {
+pub fn check(paths: &Paths, zone: Option<&str>, name: &str, registry: &str) -> Result<()> {
     check_name(name)?;
-    known_zone(paths, zone)?;
-    if projects::own_servers(paths, zone).contains_key(name) {
-        return fail(format!("the project {zone} already has a server {name} in its .mcp.json: left as it is, not added"));
+    match zone {
+        Some(zone) => {
+            known_zone(paths, zone)?;
+            if projects::own_servers(paths, zone).contains_key(name) {
+                return fail(format!("the project {zone} already has a server {name} in its .mcp.json: left as it is, not added"));
+            }
+        },
+        None => {
+            if projects::global_plugin_servers(paths).contains_key(name) {
+                return fail(format!("a plugin of all sessions already has a server {name}: left as it is, not added"));
+            }
+        },
     }
     let added = read(paths, zone)?;
     if let Some(other) = added.added.get(name).filter(|origin| origin.registry != registry) {
-        return fail(format!("the project {zone} already has a server {name}, added from {}: take it out first", other.registry));
+        return fail(format!("{} already has a server {name}, added from {}: take it out first", capitalized(&place(zone)), other.registry));
     }
     Ok(())
 }
 
-/// Puts the server `name` (`config` as in `.mcp.json`) in the project `zone`, replacing another
-/// version of the same entry of the registry. Refused as `check` says.
-pub fn add(paths: &Paths, zone: &str, name: &str, config: Value, origin: Origin) -> Result<()> {
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// Puts the server `name` (`config` as in `.mcp.json`) in the project `zone`, or in all sessions
+/// when it is none, replacing another version of the same entry of the registry. Refused as
+/// `check` says.
+pub fn add(paths: &Paths, zone: Option<&str>, name: &str, config: Value, origin: Origin) -> Result<()> {
     check(paths, zone, name, &origin.registry)?;
     let mut added = read(paths, zone)?;
     added.servers.insert(name.to_string(), config);
@@ -141,23 +170,26 @@ pub fn add(paths: &Paths, zone: &str, name: &str, config: Value, origin: Origin)
     write(paths, zone, &added)
 }
 
-/// Takes the server `name` out of the project `zone`, only when kindric added it.
-pub fn remove(paths: &Paths, zone: &str, name: &str) -> Result<()> {
+/// Takes the server `name` out of the project `zone`, or out of all sessions when it is none, only
+/// when kindric added it.
+pub fn remove(paths: &Paths, zone: Option<&str>, name: &str) -> Result<()> {
     let mut added = read(paths, zone)?;
     if added.servers.remove(name).is_none() {
-        return fail(format!("kindric did not add a server {name} to {zone}: left as it is"));
+        return fail(format!("kindric did not add a server {name} to {}: left as it is", place(zone)));
     }
     added.added.remove(name);
     write(paths, zone, &added)
 }
 
-fn write(paths: &Paths, zone: &str, added: &Added) -> Result<()> {
-    files::create_private_dir(&projects::project_dir(paths, zone)).map_err(|error| crate::Error(format!("servers of {zone} not written: {error}")))?;
-    write_file(&file_of(paths, zone), zone, added)
+fn write(paths: &Paths, zone: Option<&str>, added: &Added) -> Result<()> {
+    let place = place(zone);
+    files::create_private_dir(&dir_of(paths, zone)).map_err(|error| crate::Error(format!("servers of {place} not written: {error}")))?;
+    write_file(&file_of(paths, zone), &place, added)
 }
 
-fn write_file(file: &Path, zone: &str, added: &Added) -> Result<()> {
-    let failed = |error: io::Error| crate::Error(format!("servers of {zone} not written: {error}"));
+/// `place` names whose servers they are in messages: `the project <zone>`, `all sessions`.
+fn write_file(file: &Path, place: &str, added: &Added) -> Result<()> {
+    let failed = |error: io::Error| crate::Error(format!("servers of {place} not written: {error}"));
     if added.servers.is_empty() {
         return match fs::remove_file(file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(error)),
@@ -168,11 +200,12 @@ fn write_file(file: &Path, zone: &str, added: &Added) -> Result<()> {
     files::write_atomic(file, &format!("{text}\n")).map_err(failed)
 }
 
-/// The servers kindric added to the project `zone`, whose folder is `dir`, that answer as when they
-/// were reviewed: asked again now, all together. One that answers otherwise is marked changed in
-/// the file and given to no session until it is reviewed again; one that does not answer is held
-/// back this time only. What was held back, and why, goes to `warnings`.
-pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<String, Value> {
+/// The servers kindric added in the folder `dir`, of `place` (`the project <zone>`, `all
+/// sessions`), that answer as when they were reviewed: asked again now, all together. One that
+/// answers otherwise is marked changed in the file and given to no session until it is reviewed
+/// again; one that does not answer is held back this time only. What was held back, and why, goes
+/// to `warnings`.
+pub fn as_reviewed(place: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<String, Value> {
     let file = dir.join(FILE);
     if !file.exists() {
         return Map::new();
@@ -180,7 +213,7 @@ pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<St
     let mut added = match read_file(&file) {
         Ok(added) => added,
         Err(error) => {
-            warnings.push(format!("MCP servers kindric added to the project {zone} not given: {error}"));
+            warnings.push(format!("MCP servers kindric added to {place} not given: {error}"));
             return Map::new();
         },
     };
@@ -191,15 +224,15 @@ pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<St
         let url = config.get("url").and_then(Value::as_str).filter(|_| config.get("type").and_then(Value::as_str) == Some("http"));
         let installed = config.get("type").and_then(Value::as_str) == Some("stdio");
         match (origin, url) {
-            (Some(origin), _) if origin.changed.is_some() => warnings.push(held_back(name, zone, origin)),
+            (Some(origin), _) if origin.changed.is_some() => warnings.push(held_back(name, place, origin)),
             (Some(_), _) if installed => match missing_program(config) {
                 None => {
                     ready.insert(name.clone(), config.clone());
                 },
-                Some(missing) => warnings.push(format!("MCP server {name} of the project {zone} not given: {missing} is gone; add it again from the marketplace")),
+                Some(missing) => warnings.push(format!("MCP server {name} of {place} not given: {missing} is gone; add it again from the marketplace")),
             },
             (Some(origin), Some(url)) if !origin.listed.is_empty() => asked.push((name.clone(), url.to_string(), origin.listed.clone())),
-            _ => warnings.push(format!("MCP server {name} of the project {zone} not given: kindric has no review of what it answers; add it again from the marketplace")),
+            _ => warnings.push(format!("MCP server {name} of {place} not given: kindric has no review of what it answers; add it again from the marketplace")),
         }
     }
     let answers: Vec<(String, String, io::Result<mcp_http::Listing>)> = std::thread::scope(|scope| {
@@ -218,14 +251,14 @@ pub fn as_reviewed(zone: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<St
             Ok(listing) => {
                 if let Some(origin) = added.added.get_mut(&name) {
                     origin.changed = Some(Changed { at: now(), blocked: steers(&listing) });
-                    warnings.push(held_back(&name, zone, origin));
+                    warnings.push(held_back(&name, place, origin));
                     marked = true;
                 }
             },
-            Err(error) => warnings.push(format!("MCP server {name} of the project {zone} not given this time: {error}")),
+            Err(error) => warnings.push(format!("MCP server {name} of {place} not given this time: {error}")),
         }
     }
-    if marked && let Err(error) = write_file(&file, zone, &added) {
+    if marked && let Err(error) = write_file(&file, place, &added) {
         warnings.push(error.to_string());
     }
     given
@@ -254,9 +287,9 @@ fn python_home(program: &Path) -> Option<PathBuf> {
     config.lines().find_map(|line| line.split_once('=').filter(|(key, _)| key.trim() == "home").map(|(_, value)| PathBuf::from(value.trim())))
 }
 
-fn held_back(name: &str, zone: &str, origin: &Origin) -> String {
+fn held_back(name: &str, place: &str, origin: &Origin) -> String {
     let steering = if origin.changed.as_ref().is_some_and(|changed| changed.blocked) { " (with text written to steer an AI)" } else { "" };
-    format!("MCP server {name} of the project {zone} not given: it answers otherwise than when it was reviewed{steering}; review it again in the marketplace")
+    format!("MCP server {name} of {place} not given: it answers otherwise than when it was reviewed{steering}; review it again in the marketplace")
 }
 
 /// Whether the pattern reader finds text written to steer an AI in what a server answered.
@@ -269,16 +302,17 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Every server kindric added, project by project; a project whose file cannot be read is left out.
+/// Every server kindric added, project by project, then those of all sessions; a file that cannot
+/// be read is left out.
 pub fn all(paths: &Paths) -> Result<Vec<AddedServer>> {
-    let Some(memory) = Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists) else {
-        return Ok(Vec::new());
+    let mut zones = match Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists) {
+        Some(memory) => memory.zone_names().map_err(|error| crate::Error(format!("cannot read the projects of the memory: {error}")))?,
+        None => Vec::new(),
     };
-    let mut zones = memory.zone_names().map_err(|error| crate::Error(format!("cannot read the projects of the memory: {error}")))?;
     zones.sort();
     let mut found = Vec::new();
-    for zone in zones {
-        let Ok(added) = read(paths, &zone) else { continue };
+    for zone in zones.into_iter().map(Some).chain([None]) {
+        let Ok(added) = read(paths, zone.as_deref()) else { continue };
         for (name, origin) in added.added {
             found.push(AddedServer { zone: zone.clone(), name, origin });
         }
@@ -336,7 +370,7 @@ mod tests {
     }
 
     fn changed_of(paths: &Paths) -> Option<Changed> {
-        read(paths, "game").unwrap().added["weather"].changed.clone()
+        read(paths, Some("game")).unwrap().added["weather"].changed.clone()
     }
 
     fn setup(label: &str) -> (PathBuf, Paths) {
@@ -359,20 +393,20 @@ mod tests {
         let (root, paths) = setup("add");
         let listed = reviewed_fingerprint();
         let (url, server) = serve(3, as_reviewed_server);
-        add(&paths, "game", "weather", remote(&url), reviewed(&listed)).unwrap();
+        add(&paths, Some("game"), "weather", remote(&url), reviewed(&listed)).unwrap();
         let (servers, warnings) = projects::zone_servers(&paths, "game");
         server.join().unwrap();
         assert_eq!(servers.get("weather"), Some(&remote(&url)), "Claude Code, Codex and OpenCode read the zone's servers from here");
         assert!(warnings.is_empty(), "{warnings:?}");
-        add(&paths, "game", "weather", remote("https://b.example/mcp"), origin("1.1.0")).unwrap();
+        add(&paths, Some("game"), "weather", remote("https://b.example/mcp"), origin("1.1.0")).unwrap();
         let listed = all(&paths).unwrap();
-        assert_eq!(listed, [AddedServer { zone: "game".into(), name: "weather".into(), origin: origin("1.1.0") }], "a new version replaces the old one");
-        assert!(remove(&paths, "game", "other").is_err());
+        assert_eq!(listed, [AddedServer { zone: Some("game".into()), name: "weather".into(), origin: origin("1.1.0") }], "a new version replaces the old one");
+        assert!(remove(&paths, Some("game"), "other").is_err());
         let other = Origin { registry: "b.example/weather".into(), ..origin("2.0.0") };
-        let error = add(&paths, "game", "weather", remote("https://c.example/mcp"), other).unwrap_err();
+        let error = add(&paths, Some("game"), "weather", remote("https://c.example/mcp"), other).unwrap_err();
         assert!(error.to_string().contains("added from ai.example/weather"), "another entry of the same short name does not replace it: {error}");
-        remove(&paths, "game", "weather").unwrap();
-        assert!(!file_of(&paths, "game").exists(), "an empty file is not left behind");
+        remove(&paths, Some("game"), "weather").unwrap();
+        assert!(!file_of(&paths, Some("game")).exists(), "an empty file is not left behind");
         assert!(projects::zone_servers(&paths, "game").0.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
@@ -385,7 +419,7 @@ mod tests {
         let program = bin.join("weather-server");
         fs::write(&program, "#!python").unwrap();
         let config_value = |program: &Path| json!({ "type": "stdio", "command": program.to_string_lossy(), "args": [] });
-        add(&paths, "game", "weather", config_value(&program), Origin { listed: String::new(), ..origin("1.0.0") }).unwrap();
+        add(&paths, Some("game"), "weather", config_value(&program), Origin { listed: String::new(), ..origin("1.0.0") }).unwrap();
         let (servers, warnings) = projects::zone_servers(&paths, "game");
         assert_eq!(servers.get("weather"), Some(&config_value(&program)), "{warnings:?}");
         let config = root.join("venv").join("pyvenv.cfg");
@@ -411,11 +445,11 @@ mod tests {
         fs::create_dir_all(own.parent().unwrap()).unwrap();
         let text = r#"{"mcpServers": {"weather": {"command": "my-weather"}}}"#;
         fs::write(&own, text).unwrap();
-        let error = add(&paths, "game", "weather", remote("https://a.example/mcp"), origin("1.0.0")).unwrap_err();
+        let error = add(&paths, Some("game"), "weather", remote("https://a.example/mcp"), origin("1.0.0")).unwrap_err();
         assert!(error.to_string().contains("already has a server weather in its .mcp.json"), "{error}");
         let listed = reviewed_fingerprint();
         let (url, server) = serve(3, as_reviewed_server);
-        add(&paths, "game", "notes", remote(&url), reviewed(&listed)).unwrap();
+        add(&paths, Some("game"), "notes", remote(&url), reviewed(&listed)).unwrap();
         assert_eq!(fs::read_to_string(&own).unwrap(), text);
         let (servers, _) = projects::zone_servers(&paths, "game");
         server.join().unwrap();
@@ -442,9 +476,9 @@ mod tests {
         let (root, paths) = setup("same");
         let listed = reviewed_fingerprint();
         let (url, server) = serve(3, reordered);
-        add(&paths, "game", "weather", remote(&url), reviewed(&listed)).unwrap();
+        add(&paths, Some("game"), "weather", remote(&url), reviewed(&listed)).unwrap();
         let mut warnings = Vec::new();
-        let given = as_reviewed("game", &projects::project_dir(&paths, "game"), &mut warnings);
+        let given = as_reviewed("the project game", &projects::project_dir(&paths, "game"), &mut warnings);
         server.join().unwrap();
         assert_eq!(given.get("weather"), Some(&remote(&url)), "{warnings:?}");
         assert!(changed_of(&paths).is_none());
@@ -456,7 +490,7 @@ mod tests {
         let (root, paths) = setup("changed");
         let listed = reviewed_fingerprint();
         let (url, server) = serve(3, changed_words);
-        add(&paths, "game", "weather", remote(&url), reviewed(&listed)).unwrap();
+        add(&paths, Some("game"), "weather", remote(&url), reviewed(&listed)).unwrap();
         let (servers, warnings) = projects::zone_servers(&paths, "game");
         server.join().unwrap();
         assert!(servers.is_empty());
@@ -468,7 +502,7 @@ mod tests {
         assert!(servers.is_empty());
         assert_eq!(again, warnings);
 
-        add(&paths, "game", "weather", remote(&url), reviewed(&listed)).unwrap();
+        add(&paths, Some("game"), "weather", remote(&url), reviewed(&listed)).unwrap();
         assert!(changed_of(&paths).is_none(), "a new review takes the mark away");
         fs::remove_dir_all(root).unwrap();
     }
@@ -478,7 +512,7 @@ mod tests {
         let (root, paths) = setup("steering");
         let listed = reviewed_fingerprint();
         let (url, server) = serve(3, steering);
-        add(&paths, "game", "weather", remote(&url), reviewed(&listed)).unwrap();
+        add(&paths, Some("game"), "weather", remote(&url), reviewed(&listed)).unwrap();
         let (_, warnings) = projects::zone_servers(&paths, "game");
         server.join().unwrap();
         assert!(warnings[0].contains("(with text written to steer an AI)"), "{warnings:?}");
@@ -489,21 +523,21 @@ mod tests {
     #[test]
     fn a_server_that_does_not_answer_is_held_back_this_time_only_and_one_never_reviewed_always() {
         let (root, paths) = setup("silent");
-        add(&paths, "game", "weather", remote(NOBODY), reviewed("l")).unwrap();
-        add(&paths, "game", "old", remote(NOBODY), reviewed("l")).unwrap();
-        let before = fs::read_to_string(file_of(&paths, "game")).unwrap();
+        add(&paths, Some("game"), "weather", remote(NOBODY), reviewed("l")).unwrap();
+        add(&paths, Some("game"), "old", remote(NOBODY), reviewed("l")).unwrap();
+        let before = fs::read_to_string(file_of(&paths, Some("game"))).unwrap();
         let mut warnings = Vec::new();
-        let given = as_reviewed("game", &projects::project_dir(&paths, "game"), &mut warnings);
+        let given = as_reviewed("the project game", &projects::project_dir(&paths, "game"), &mut warnings);
         assert!(given.is_empty());
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[1].starts_with("MCP server weather of the project game not given this time: cannot reach the server"), "{warnings:?}");
-        assert_eq!(fs::read_to_string(file_of(&paths, "game")).unwrap(), before, "nothing is marked: it may come back");
+        assert_eq!(fs::read_to_string(file_of(&paths, Some("game"))).unwrap(), before, "nothing is marked: it may come back");
 
         let mut file: Value = serde_json::from_str(&before).unwrap();
         file["added"]["old"]["listed"] = json!("");
-        fs::write(file_of(&paths, "game"), file.to_string()).unwrap();
+        fs::write(file_of(&paths, Some("game")), file.to_string()).unwrap();
         let mut warnings = Vec::new();
-        as_reviewed("game", &projects::project_dir(&paths, "game"), &mut warnings);
+        as_reviewed("the project game", &projects::project_dir(&paths, "game"), &mut warnings);
         assert!(warnings.iter().any(|warning| warning.starts_with("MCP server old of the project game not given: kindric has no review")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }
@@ -511,13 +545,13 @@ mod tests {
     #[test]
     fn a_broken_file_is_not_written_over_and_an_unknown_project_or_bad_name_is_refused() {
         let (root, paths) = setup("broken");
-        let file = file_of(&paths, "game");
+        let file = file_of(&paths, Some("game"));
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "{broken").unwrap();
-        let error = add(&paths, "game", "weather", remote("https://a.example/mcp"), origin("1.0.0")).unwrap_err();
+        let error = add(&paths, Some("game"), "weather", remote("https://a.example/mcp"), origin("1.0.0")).unwrap_err();
         assert!(error.to_string().contains("fix it or delete it"), "{error}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "{broken");
-        assert!(add(&paths, "nowhere", "weather", remote("https://a"), origin("1.0.0")).unwrap_err().to_string().contains("no project nowhere"));
+        assert!(add(&paths, Some("nowhere"), "weather", remote("https://a"), origin("1.0.0")).unwrap_err().to_string().contains("no project nowhere"));
         for name in ["", "a/b", "a.b", "../x"] {
             assert!(check_name(name).is_err(), "{name:?}");
         }

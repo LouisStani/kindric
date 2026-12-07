@@ -187,8 +187,8 @@ export function insideFolder(directory, folder) {
   return where === root || where.startsWith(`${root}/`);
 }
 
-// The places a plugin can go to, in the order of the list: those that hold it, then every
-// session (zone null, only when `global`), then the projects with a folder (the most open
+// The places a plugin or a server can go to, in the order of the list: those that hold it, then
+// every session (zone null, only when `global`), then the projects with a folder (the most open
 // sessions in them first, then by name), then those without a folder, which would give it to
 // nobody. `projects`: the ProjectView of `projects_overview`.
 export function projectChoices(projects, { installed, slug, sessions, global = false }) {
@@ -205,12 +205,14 @@ export function projectChoices(projects, { installed, slug, sessions, global = f
   return choices.sort((a, b) => rank(a) - rank(b) || b.open - a.open || placeName(a.zone).localeCompare(placeName(b.zone)));
 }
 
-// What the list says beside a place: every session, or why a project gives nothing, who it is
-// reserved to, its open sessions.
-export function choiceNote(choice) {
+// What the list says beside a place: every session (of Claude Code for a plugin, of every
+// program for a `server`), or why a project gives nothing, who it is reserved to, its open
+// sessions.
+export function choiceNote(choice, { server = false } = {}) {
   if (choice.global) {
     const open = choice.open ? ` · ${choice.open} open session${choice.open === 1 ? "" : "s"}` : "";
-    return `every Claude Code session, any account, any folder${open}`;
+    const sessions = server ? "every session of Claude Code, Codex and OpenCode" : "every Claude Code session";
+    return `${sessions}, any account, any folder${open}`;
   }
   if (!choice.folders.length) return "no folder: gives nothing";
   const parts = [];
