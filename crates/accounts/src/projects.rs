@@ -273,10 +273,112 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<Assemble
     Ok(Assembled { holds, agents: agents.iter().map(|agent| agent_name(agent)).collect(), warnings })
 }
 
-/// The MCP servers of the zone `zone` alone, `${CLAUDE_PLUGIN_ROOT}` read as its folder, and what
-/// could not be read.
+/// The MCP servers the zone `zone` alone gives Codex and OpenCode: its own, those kindric added
+/// from the registry, then those of its plugins in order, `${CLAUDE_PLUGIN_ROOT}` read as the
+/// folder of the project or of the plugin; the first of a name wins. And what could not be read.
 pub fn zone_servers(paths: &Paths, zone: &str) -> (Map<String, Value>, Vec<String>) {
-    merged_servers(&[(zone.to_string(), project_dir(paths, zone))])
+    let (mut merged, mut warnings) = merged_servers(&[(zone.to_string(), project_dir(paths, zone))]);
+    for plugin in zone_plugins(paths, zone) {
+        let root = plugin.to_string_lossy().into_owned();
+        for (name, config) in plugin_servers(&plugin, zone, &mut warnings) {
+            if merged.contains_key(&name) {
+                warnings.push(format!("MCP server {name} of the plugin {} of the project {zone} left out: the project or a plugin before it has one of that name", folder_name(&plugin)));
+            } else {
+                merged.insert(name, with_root(&config, &root));
+            }
+        }
+    }
+    (merged, warnings)
+}
+
+/// The plugins of the project `zone`, `plugins/<plugin>/`, sorted.
+pub(crate) fn zone_plugins(paths: &Paths, zone: &str) -> Vec<PathBuf> {
+    shared::skills_in(&mods_dir(paths, zone))
+}
+
+/// The skills the project `zone` gives Codex and OpenCode: its own, then those of its plugins in
+/// order, the first of a folder name winning; and those left out.
+pub(crate) fn zone_skills(paths: &Paths, zone: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let own = shared::skills_in(&project_dir(paths, zone).join(SKILLS));
+    let plugins = zone_plugins(paths, zone).into_iter().map(|plugin| (shared::skills_in(&plugin.join(SKILLS)), plugin)).collect();
+    first_of_each_name(zone, "skill", own, plugins, folder_name)
+}
+
+/// The agents the project `zone` gives Codex and OpenCode: its own, then those of its plugins in
+/// order, the first of a name winning; and those left out.
+pub(crate) fn zone_agents(paths: &Paths, zone: &str) -> (Vec<PathBuf>, Vec<String>) {
+    let own = agents_in(&project_dir(paths, zone).join(AGENTS));
+    let plugins = zone_plugins(paths, zone).into_iter().map(|plugin| (agents_in(&plugin.join(AGENTS)), plugin)).collect();
+    first_of_each_name(zone, "agent", own, plugins, agent_name)
+}
+
+/// `own`, then the items of each plugin, the first of a name winning, with a warning for each one
+/// left out.
+fn first_of_each_name(zone: &str, kind: &str, own: Vec<PathBuf>, plugins: Vec<(Vec<PathBuf>, PathBuf)>, name_of: impl Fn(&Path) -> String) -> (Vec<PathBuf>, Vec<String>) {
+    let mut kept: Vec<(String, PathBuf)> = Vec::new();
+    let mut warnings = Vec::new();
+    let all = own.into_iter().map(|item| (item, None)).chain(plugins.into_iter().flat_map(|(items, plugin)| items.into_iter().map(move |item| (item, Some(plugin.clone())))));
+    for (item, plugin) in all {
+        let name = name_of(&item);
+        if kept.iter().any(|(taken, _)| *taken == name) {
+            let whose = plugin.map_or_else(String::new, |plugin| format!(" of the plugin {}", folder_name(&plugin)));
+            warnings.push(format!("{kind} {name}{whose} of the project {zone} left out for Codex and OpenCode: the project or a plugin before it has one of that name"));
+        } else {
+            kept.push((name, item));
+        }
+    }
+    (kept.into_iter().map(|(_, item)| item).collect(), warnings)
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The MCP servers the plugin in `plugin` declares, as Claude Code reads them: its `.mcp.json`,
+/// then the `mcpServers` of its manifest, given there or as the paths of files in the plugin.
+fn plugin_servers(plugin: &Path, zone: &str, warnings: &mut Vec<String>) -> Map<String, Value> {
+    let mut servers = Map::new();
+    let mut take = |value: &Value| {
+        if let Some(found) = value.get("mcpServers").unwrap_or(value).as_object() {
+            for (name, config) in found.iter().filter(|(_, config)| config.is_object()) {
+                servers.entry(name.clone()).or_insert_with(|| config.clone());
+            }
+        }
+    };
+    let mut read = |file: &Path| -> Option<Value> {
+        let text = match fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                warnings.push(format!("MCP servers of the plugin {} of the project {zone} left out: {}: {error}", folder_name(plugin), file.display()));
+                return None;
+            },
+        };
+        serde_json::from_str(&text)
+            .map_err(|error| warnings.push(format!("MCP servers of the plugin {} of the project {zone} left out: {}: {error}", folder_name(plugin), file.display())))
+            .ok()
+    };
+    let mut files = vec![plugin.join(MCP_FILE)];
+    let mut inline = Vec::new();
+    if let Some(declared) = read(&plugin.join(".claude-plugin").join("plugin.json")).and_then(|manifest| manifest.get("mcpServers").cloned()) {
+        let paths: Vec<&str> = match &declared {
+            Value::String(path) => vec![path.as_str()],
+            Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        // A path that leaves the plugin is not read.
+        files.extend(paths.into_iter().map(Path::new).filter(|path| path.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))).map(|path| plugin.join(path)));
+        if declared.is_object() {
+            inline.push(declared);
+        }
+    }
+    for file in files {
+        if let Some(value) = read(&file) {
+            take(&value);
+        }
+    }
+    inline.iter().for_each(&mut take);
+    servers
 }
 
 /// The servers of the `.mcp.json` of `sources`, then those kindric added from the registry
@@ -568,6 +670,47 @@ mod tests {
             dir(global.join("lint")),
         ];
         assert_eq!(args, expected, "a closed group gets them too, and the project's tools win over the global ones");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_skills_agents_and_servers_of_a_project_then_of_its_plugins() {
+        let (root, paths) = setup("plugin-pieces", &[]);
+        let project = project_dir(&paths, "game");
+        skill(&paths, "game", "luau");
+        agent(&project, "tester", "the project's");
+        write(&project.join(MCP_FILE), r#"{"mcpServers": {"studio": {"command": "studio"}}}"#);
+        let (lint, tools) = (project.join("plugins/lint"), project.join("plugins/tools"));
+        write(&lint.join("skills/luau/SKILL.md"), "---\nname: luau\ndescription: lint's\n---\n");
+        write(&lint.join("skills/style/SKILL.md"), "---\nname: style\ndescription: lint's\n---\n");
+        agent(&lint, "tester", "lint's");
+        agent(&lint, "linter", "lint's");
+        write(&lint.join(MCP_FILE), r#"{"studio": {"command": "other"}, "lint": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/lint"}}"#);
+        write(&tools.join(".claude-plugin/plugin.json"), r#"{"name": "tools", "mcpServers": ["./servers.json", "../../.mcp.json"]}"#);
+        write(&tools.join("servers.json"), r#"{"mcpServers": {"fmt": {"command": "fmt"}}}"#);
+        fs::create_dir_all(root.join("data")).unwrap();
+
+        let (skills, warnings) = zone_skills(&paths, "game");
+        assert_eq!(skills, [project.join("skills/luau"), lint.join("skills/style")], "the project's luau first, then the plugin's other skill");
+        assert!(warnings.iter().any(|warning| warning.contains("skill luau of the plugin lint of the project game left out")), "{warnings:?}");
+
+        let (agents, warnings) = zone_agents(&paths, "game");
+        assert_eq!(agents, [project.join("agents/tester.md"), lint.join("agents/linter.md")]);
+        assert!(warnings.iter().any(|warning| warning.contains("agent tester of the plugin lint")), "{warnings:?}");
+
+        let (servers, warnings) = zone_servers(&paths, "game");
+        assert_eq!(servers.keys().collect::<Vec<_>>(), ["fmt", "lint", "studio"]);
+        assert_eq!(servers["studio"]["command"], "studio", "the project's own wins");
+        assert_eq!(servers["lint"]["command"], format!("{}/bin/lint", lint.to_string_lossy()), "${{CLAUDE_PLUGIN_ROOT}} is the plugin's folder");
+        assert_eq!(servers["fmt"]["command"], "fmt", "a file named by the manifest");
+        assert!(warnings.iter().any(|warning| warning.contains("MCP server studio of the plugin lint")), "{warnings:?}");
+        assert_eq!(warnings.len(), 1, "a path out of the plugin is not read: {warnings:?}");
+
+        write(&tools.join(".claude-plugin/plugin.json"), r#"{"name": "tools", "mcpServers": {"web": {"url": "https://web"}}}"#);
+        assert_eq!(zone_servers(&paths, "game").0["web"]["url"], "https://web", "servers given in the manifest");
+        write(&tools.join(".claude-plugin/plugin.json"), "{");
+        let (servers, warnings) = zone_servers(&paths, "game");
+        assert!(!servers.contains_key("web") && warnings.iter().any(|warning| warning.contains("plugin tools")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }
 }

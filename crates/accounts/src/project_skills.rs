@@ -1,4 +1,5 @@
-//! What Codex and OpenCode receive of the skills of `projects.rs`: one link per skill in
+//! What Codex and OpenCode receive of the skills of `projects.rs`, the project's own then those
+//! of its plugins: one link per skill in
 //! `<folder of the zone>/.agents/skills/`, where both read them, from the root of the repository
 //! down to the session's folder. The links stay out of git through `.git/info/exclude`. Every
 //! Codex and OpenCode account working in the folder reads them: they are laid only when every one
@@ -12,7 +13,7 @@ use crate::agent::Agent;
 use crate::codex_project::{agent_accounts, exclude, refused};
 use crate::memory::{Holder, Memory};
 use crate::paths::Paths;
-use crate::projects::project_dir;
+use crate::projects::{self, project_dir};
 use crate::shared;
 
 const AGENTS_DIR: &str = ".agents";
@@ -44,8 +45,8 @@ pub fn links(paths: &Paths, directory: &Path) -> Vec<String> {
         Err(error) => return vec![format!("skills of the projects not given to Codex and OpenCode: {error}")],
     };
     for holder in &holders {
-        let source = project_dir(paths, &holder.zone).join(SKILLS_DIR);
-        let skills = wanted_skills(holder, &source, &accounts, &mut warnings);
+        let source = project_dir(paths, &holder.zone);
+        let skills = wanted_skills(paths, holder, &accounts, &mut warnings);
         match sync(&holder.folder, &source, &skills) {
             Ok(problems) => warnings.extend(problems.into_iter().map(|problem| format!("project {}: {problem}", holder.zone))),
             Err(error) => warnings.push(format!("skills of the project {} not given to Codex and OpenCode: {error}", holder.zone)),
@@ -54,13 +55,13 @@ pub fn links(paths: &Paths, directory: &Path) -> Vec<String> {
     warnings
 }
 
-/// The skills of the zone, or none when no account reads them or one that reads them is not
-/// admitted by the zone.
-fn wanted_skills(holder: &Holder, source: &Path, accounts: &[(String, bool)], warnings: &mut Vec<String>) -> Vec<PathBuf> {
+/// The skills of the zone and of its plugins, or none when no account reads them or one that reads
+/// them is not admitted by the zone.
+fn wanted_skills(paths: &Paths, holder: &Holder, accounts: &[(String, bool)], warnings: &mut Vec<String>) -> Vec<PathBuf> {
     if accounts.is_empty() {
         return Vec::new();
     }
-    let skills = shared::skills_in(source);
+    let (skills, left_out) = projects::zone_skills(paths, &holder.zone);
     let refused = refused(holder, accounts);
     if !skills.is_empty() && !refused.is_empty() {
         warnings.push(format!(
@@ -70,10 +71,12 @@ fn wanted_skills(holder: &Holder, source: &Path, accounts: &[(String, bool)], wa
         ));
         return Vec::new();
     }
+    warnings.extend(left_out);
     skills
 }
 
-/// Keeps in `<folder>/.agents/skills` one link per skill of `skills`, all in `source`: kindric's
+/// Keeps in `<folder>/.agents/skills` one link per skill of `skills`, all in `source`, the
+/// project's folder: kindric's
 /// links to skills no longer wanted are taken out, anything else is left as it is.
 fn sync(folder: &Path, source: &Path, skills: &[PathBuf]) -> io::Result<Vec<String>> {
     let dir = folder.join(AGENTS_DIR).join(SKILLS_DIR);
@@ -115,7 +118,7 @@ fn sync(folder: &Path, source: &Path, skills: &[PathBuf]) -> io::Result<Vec<Stri
     Ok(warnings)
 }
 
-/// A link kindric laid: it leads into the skills of the project. Read through the link too, for a
+/// A link kindric laid: it leads into the folder of the project. Read through the link too, for a
 /// junction of Windows whose target may be written in another form.
 pub(crate) fn is_ours(path: &Path, source: &Path) -> bool {
     let is_link = fs::read_link(path);

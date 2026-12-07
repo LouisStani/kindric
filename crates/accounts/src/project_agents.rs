@@ -18,7 +18,7 @@ use crate::codex_project::{Placed, agent_accounts, place_account_link, place_lin
 use crate::memory::{Holder, Memory};
 use crate::opencode;
 use crate::paths::Paths;
-use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, project_dir};
+use crate::projects::{self, agents_in, global_agents_dir};
 use crate::shared;
 
 /// In kindric's data folder: the agents converted for Codex and OpenCode, by zone.
@@ -369,7 +369,7 @@ fn wanted_agents(paths: &Paths, holder: &Holder, readers: &[(String, bool)], age
     if readers.is_empty() {
         return Vec::new();
     }
-    let files = agents_in(&project_dir(paths, &holder.zone).join(AGENTS));
+    let (files, left_out) = projects::zone_agents(paths, &holder.zone);
     let refused = refused(holder, readers);
     if !files.is_empty() && !refused.is_empty() {
         warnings.push(format!(
@@ -380,9 +380,10 @@ fn wanted_agents(paths: &Paths, holder: &Holder, readers: &[(String, bool)], age
         ));
         return Vec::new();
     }
+    warnings.extend(left_out);
     let mut wanted = Vec::new();
     for file in files {
-        let name = agent_name(&file);
+        let name = projects::agent_name(&file);
         match fs::read_to_string(&file) {
             Ok(text) => {
                 let parsed = parse(&name, &text);
@@ -432,6 +433,7 @@ mod tests {
     use super::*;
     use crate::agent;
     use crate::files::{self, test_dir};
+    use crate::projects::project_dir;
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

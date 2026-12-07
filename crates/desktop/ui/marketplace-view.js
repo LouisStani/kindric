@@ -381,7 +381,7 @@ export class MarketplaceView {
     if (open) box.append(this.pickList(plugin, choices.filter((choice) => !choice.holds)));
     const note = plugin.server
       ? "Claude Code, Codex and OpenCode sessions started in a folder of the project get it from their next start."
-      : "Claude Code sessions get it from their next start: all of them with all sessions, those started in a folder of the project otherwise. Codex and OpenCode do not.";
+      : "Claude Code sessions get it from their next start: all of them with all sessions, those started in a folder of the project otherwise. In a project, Codex and OpenCode get its skills, agents and MCP servers; in all sessions, not yet.";
     box.append(element("p", "muted market-add-note", note));
     return box;
   }

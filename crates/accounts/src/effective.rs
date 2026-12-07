@@ -231,20 +231,24 @@ fn agent_projects(paths: &Paths, memory: &Memory, home: &Path, directory: &Path,
 }
 
 /// What a session of Codex or OpenCode gets of the project of `holder`, through the links laid in
-/// its folder: each skill and server with its state. A project gives these agents no mod.
+/// its folder: each skill, agent and server with its state, those of its plugins after its own; a
+/// plugin itself is not given.
 fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<String>) {
     let readers_of_skills = agent_accounts(paths, &[Agent::Codex, Agent::OpenCode]).unwrap_or_default();
     let readers_of_servers = agent_accounts(paths, &[agent]).unwrap_or_default();
     let source = project_dir(paths, &holder.zone);
     let origin = || Origin::Project(holder.zone.clone());
     let mut items = Vec::new();
-    for skill in folder_names(&source.join("skills")) {
-        let state = link_state(holder, &readers_of_skills, &project_skills::skill_link(&holder.folder, &skill), |link| {
-            project_skills::is_ours(link, &source.join("skills"))
-        });
+    let mut warnings = Vec::new();
+    let (skills, left_out) = projects::zone_skills(paths, &holder.zone);
+    warnings.extend(left_out);
+    for skill in skills.iter().filter_map(|skill| skill.file_name().map(|name| name.to_string_lossy().into_owned())) {
+        let state = link_state(holder, &readers_of_skills, &project_skills::skill_link(&holder.folder, &skill), |link| project_skills::is_ours(link, &source));
         items.push(Item { kind: Kind::Skill, name: skill, origin: origin(), state });
     }
-    for file in projects::agents_in(&source.join(projects::AGENTS)) {
+    let (agents, left_out) = projects::zone_agents(paths, &holder.zone);
+    warnings.extend(left_out);
+    for file in agents {
         let name = projects::agent_name(&file);
         let state = match project_agents::agent_spot(paths, &holder.folder, &holder.zone, agent, &name) {
             None => State::Blocked("kindric has no data folder".into()),
@@ -255,10 +259,8 @@ fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<
         };
         items.push(Item { kind: Kind::Agent, name, origin: origin(), state });
     }
-    let servers = match servers_in(&source) {
-        Ok(servers) => servers,
-        Err(error) => return (items, vec![format!("MCP servers of the project {} left out: {error}", holder.zone)]),
-    };
+    let (servers, problems) = projects::zone_servers(paths, &holder.zone);
+    warnings.extend(problems);
     let spot_of = if agent == Agent::Codex { codex_project::codex_spot } else { opencode_project::opencode_spot };
     for (name, config) in &servers {
         let converted = if agent == Agent::Codex {
@@ -276,7 +278,7 @@ fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<
         };
         items.push(Item { kind: Kind::Mcp, name: name.clone(), origin: origin(), state });
     }
-    (items, Vec::new())
+    (items, warnings)
 }
 
 /// What each agent gets of an item of a project: `None` when no account runs that agent.
@@ -412,7 +414,7 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
             items.push(ProjectItem { kind: Kind::Agent, name: projects::agent_name(&agent), covers: None, reach: claude_reach() });
         }
         for name in folder_names(&source.join(projects::MODS)) {
-            let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));
+            let blocked = || Some(State::Blocked("only its skills, MCP servers and agents, given as the project's own; its hooks and commands are for Claude Code".into()));
             items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(claude_state.clone()), codex: blocked(), opencode: blocked() } });
         }
         // The links go in the folder of the zone that holds the session: each folder counts, the
@@ -629,6 +631,41 @@ mod tests {
         shared::link_dir(&users, &paths.account_dir("oc").join("config/opencode/agent")).unwrap();
         let got = effective(&paths, "oc", &directory);
         assert!(matches!(find(&got, Kind::Agent, "reviewer", &Origin::Global), State::Blocked(reason) if reason.contains("does not write in")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_skills_agents_and_servers_of_the_plugins_of_a_project_as_laid() {
+        let (root, paths) = setup("plugin-pieces", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        let tools = project_dir(&paths, "game").join("plugins/tools");
+        folder(&tools.join("skills/rojo"));
+        write(&tools.join("agents/builder.md"), "---\ndescription: builds\n---\nBuild.\n");
+        write(&tools.join(MCP_FILE), r#"{"place": {"command": "${CLAUDE_PLUGIN_ROOT}/place"}}"#);
+        let directory = root.join("home/Roblox/game/src");
+
+        let got = effective(&paths, "cx", &directory);
+        assert_eq!(find(&got, Kind::Skill, "rojo", &project("game")), &State::Given);
+        assert_eq!(find(&got, Kind::Agent, "builder", &project("game")), &State::NeedsTrust);
+        assert_eq!(find(&got, Kind::Mcp, "place", &project("game")), &State::NeedsTrust);
+        assert!(got.items.iter().all(|item| item.kind != Kind::Mod), "the plugin itself is not given");
+        let opencode = effective(&paths, "oc", &directory);
+        assert_eq!(find(&opencode, Kind::Agent, "builder", &project("game")), &State::Given);
+
+        project_skills::links(&paths, &directory);
+        project_agents::links(&paths, &directory);
+        let (laid, _) = codex_project::links(&paths, &directory);
+        assert!(laid, "the plugin's server makes the project's config.toml");
+        let game = root.join("home/Roblox/game");
+        assert!(game.join(".agents/skills/rojo/SKILL.md").is_file(), "the plugin's skill is linked");
+        assert!(game.join(".codex/agents/builder.toml").is_file() && game.join(".opencode/agent/builder.md").is_file());
+        let config = fs::read_to_string(game.join(".codex/config.toml")).unwrap();
+        assert!(config.contains(&format!("{}/place", tools.to_string_lossy())), "{config}");
+
+        fs::remove_dir_all(&tools).unwrap();
+        project_skills::links(&paths, &directory);
+        project_agents::links(&paths, &directory);
+        assert!(fs::symlink_metadata(game.join(".agents/skills/rojo")).is_err(), "a plugin removed takes its links back");
+        assert!(fs::symlink_metadata(game.join(".codex/agents/builder.toml")).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
