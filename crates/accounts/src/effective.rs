@@ -16,6 +16,7 @@ use crate::codex_project::{self, Spot, agent_accounts, refused, spot};
 use crate::groups;
 use crate::memory::{Holder, Memory, Reader};
 use crate::opencode_project;
+use crate::project_agents;
 use crate::paths::Paths;
 use crate::project_skills;
 use crate::projects::{self, project_dir};
@@ -218,6 +219,17 @@ fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<
         });
         items.push(Item { kind: Kind::Skill, name: skill, origin: origin(), state });
     }
+    for file in projects::agents_in(&source.join(projects::AGENTS)) {
+        let name = projects::agent_name(&file);
+        let state = match project_agents::agent_spot(paths, &holder.folder, &holder.zone, agent, &name) {
+            None => State::Blocked("kindric has no data folder".into()),
+            Some((link, built_file)) => match link_state(holder, &readers_of_servers, &link, |link| spot(link, &built_file) == Spot::Ours) {
+                State::Given if agent == Agent::Codex => State::NeedsTrust,
+                other => other,
+            },
+        };
+        items.push(Item { kind: Kind::Agent, name, origin: origin(), state });
+    }
     let servers = match servers_in(&source) {
         Ok(servers) => servers,
         Err(error) => return (items, vec![format!("MCP servers of the project {} left out: {error}", holder.zone)]),
@@ -370,6 +382,9 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
         match servers_in(&source) {
             Ok(servers) => items.extend(servers.keys().map(|name| ProjectItem { kind: Kind::Mcp, name: name.clone(), covers: None, reach: claude_reach() })),
             Err(error) => warnings.push(format!("MCP servers left out: {error}")),
+        }
+        for agent in projects::agents_in(&source.join(projects::AGENTS)) {
+            items.push(ProjectItem { kind: Kind::Agent, name: projects::agent_name(&agent), covers: None, reach: claude_reach() });
         }
         for name in folder_names(&source.join(projects::MODS)) {
             let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));

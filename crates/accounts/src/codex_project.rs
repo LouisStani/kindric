@@ -327,7 +327,7 @@ pub(crate) fn exclude(folder: &Path, relative: &str) -> io::Result<()> {
 }
 
 /// A text or a key of TOML. JSON writes a string with the escapes TOML reads the same way.
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }
 

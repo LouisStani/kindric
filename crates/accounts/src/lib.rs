@@ -26,6 +26,7 @@ pub mod memory;
 pub mod opencode;
 pub mod opencode_project;
 pub mod paths;
+pub mod project_agents;
 pub mod project_skills;
 pub mod projects;
 pub mod provider;
