@@ -189,14 +189,24 @@ fn description_of(agent: &AgentFile) -> String {
     first.chars().take(200).collect()
 }
 
-/// The agent as Codex reads it: `name`, `description`, `developer_instructions`. Its tools are not
-/// carried: Codex has no such field.
+/// What a list of tools lets an agent do: write files, run commands. `Bash(git:*)` is Bash, for
+/// some commands.
+fn writes_and_runs(tools: &[String]) -> (bool, bool) {
+    let has = |names: &[&str]| tools.iter().any(|tool| names.contains(&tool.split('(').next().unwrap_or(tool).trim()));
+    (has(&["Write", "Edit", "MultiEdit", "NotebookEdit"]), has(&["Bash"]))
+}
+
+/// The agent as Codex reads it: `name`, `description`, `developer_instructions`. Codex has no list
+/// of tools: one that neither writes nor runs commands makes the role `read-only`, Codex's sandbox
+/// for it; any other list is not carried.
 pub fn codex_toml(agent: &AgentFile) -> String {
+    let read_only = agent.tools.as_deref().is_some_and(|tools| writes_and_runs(tools) == (false, false));
     format!(
-        "name = {}\ndescription = {}\ndeveloper_instructions = {}\n",
+        "name = {}\ndescription = {}\ndeveloper_instructions = {}\n{}",
         quoted(&agent.name),
         quoted(&description_of(agent)),
-        quoted(&agent.instructions)
+        quoted(&agent.instructions),
+        if read_only { "sandbox_mode = \"read-only\"\n" } else { "" }
     )
 }
 
@@ -205,13 +215,12 @@ pub fn codex_toml(agent: &AgentFile) -> String {
 pub fn opencode_md(agent: &AgentFile) -> String {
     let mut header = format!("---\ndescription: {}\nmode: subagent\n", quoted(&description_of(agent)));
     if let Some(tools) = &agent.tools {
-        // `Bash(git:*)` is Bash, for some commands.
-        let has = |names: &[&str]| tools.iter().any(|tool| names.contains(&tool.split('(').next().unwrap_or(tool).trim()));
+        let (writes, runs) = writes_and_runs(tools);
         let mut off = Vec::new();
-        if !has(&["Write", "Edit", "MultiEdit", "NotebookEdit"]) {
+        if !writes {
             off.extend(["write", "edit"]);
         }
-        if !has(&["Bash"]) {
+        if !runs {
             off.push("bash");
         }
         if !off.is_empty() {
@@ -468,6 +477,14 @@ mod tests {
         assert_eq!(toml["name"].as_str(), Some("reviewer"));
         assert_eq!(toml["description"].as_str(), Some("Reviews a diff"));
         assert_eq!(toml["developer_instructions"].as_str(), Some("List the bugs.\nSay \"done\".\n"));
+        assert_eq!(toml["sandbox_mode"].as_str(), Some("read-only"), "Read and Grep only: Codex's read-only sandbox");
+        let sandbox = |tools: &str| {
+            let text = format!("---\ndescription: d\ntools: {tools}\n---\nx\n");
+            toml::from_str::<toml::Value>(&codex_toml(&parse("a", &text))).unwrap().get("sandbox_mode").map(|mode| mode.to_string())
+        };
+        assert_eq!(sandbox("Read, Bash(git:*)"), None, "a command can write: not carried");
+        assert_eq!(sandbox("Read, Edit"), None);
+        assert_eq!(toml::from_str::<toml::Value>(&codex_toml(&parse("b", "Do.\n"))).unwrap().get("sandbox_mode"), None, "no list: every tool");
         assert_eq!(
             opencode_md(&agent),
             "---\ndescription: \"Reviews a diff\"\nmode: subagent\ntools:\n  write: false\n  edit: false\n  bash: false\n---\nList the bugs.\nSay \"done\".\n"

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ROLES, changed, checks, givesOwnInstead, inheritedIn, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, codexReadOnly, givesOwnInstead, inheritedIn, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const agents = [
   { name: "explainer", file: "explainer", zone: null, description: "Explains code to a beginner, one idea at a time.", tools: null, others: [], instructions: "" },
@@ -29,7 +29,11 @@ test("a good draft passes, with the notes on Codex", () => {
   const found = checks(draft({ tools: ["Read"] }), agents, null);
   assert.ok(savable(found));
   assert.deepEqual(found.map((check) => check.tone), ["good", "good", "note", "note"]);
-  assert.equal(found[3].text, "Codex: its tools are not limited (Codex has no such field)");
+  assert.equal(found[3].text, "Codex: read-only, its sandbox (not tool by tool)");
+  assert.equal(checks(draft({ tools: ["Read", "Edit"] }), agents, null)[3].text, "Codex: its tools are not limited (Codex has no such field)");
+  assert.equal(codexReadOnly(["Read", "Grep"]), true);
+  assert.equal(codexReadOnly(["Read", "Bash(git:*)"]), false, "a command can write");
+  assert.equal(codexReadOnly(null), false, "no list: every tool");
 });
 
 test("a bad or taken name and a missing description stop the saving, a short one is a note", () => {
@@ -46,7 +50,7 @@ test("a name shared between all sessions and a project says which one a session 
   assert.equal(checks(draft({ name: "explainer" }), agents, null)[0].text, "all sessions have an agent named explainer: in kindric, this one is given instead");
   assert.equal(checks(draft({ name: "reviewer", zone: null }), agents, null)[0].text, "kindric has its own reviewer, given there instead");
   const global = checks(draft({ zone: null, tools: ["Read"], others: ["model", "color"] }), agents, null);
-  assert.equal(global[2].text, "Codex: its tools are not limited (Codex has no such field)", "Codex gets them too");
+  assert.equal(global[2].text, "Codex: read-only, its sandbox (not tool by tool)", "Codex gets them too");
   assert.ok(!global.some((check) => check.text === "Codex reads it only in a project you trust"), "no trust needed in the account's own folder");
   assert.equal(global.at(-1).text, "model, color: kept, for Claude Code only");
 });

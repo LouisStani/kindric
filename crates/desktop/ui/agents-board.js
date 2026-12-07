@@ -87,6 +87,14 @@ export function moveRefusal(agent, zone, agents) {
   return null;
 }
 
+// Whether Codex runs an agent with `tools` read-only, as Rust writes it: a list with no tool that
+// writes and no Bash (`Bash(git:*)` is Bash).
+export function codexReadOnly(tools) {
+  if (!tools) return false;
+  const bare = tools.map((tool) => tool.split("(")[0].trim());
+  return !bare.some((tool) => ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"].includes(tool));
+}
+
 // The checks on `draft` ({ name, zone, description, tools, others }) among `agents`, the agent
 // being changed being `previous` ({ zone, file }) or null: each { tone: "good" | "bad" | "note",
 // text }. A "bad" one stops the saving, as Rust would refuse it.
@@ -111,7 +119,7 @@ export function checks(draft, agents, previous) {
   else if (description.length < SHORT) found.push({ tone: "note", text: "description short: say what it does and when to call it" });
   else found.push({ tone: "good", text: "description says what it does" });
   if (draft.zone !== null) found.push({ tone: "note", text: "Codex reads it only in a project you trust" });
-  if (draft.tools) found.push({ tone: "note", text: "Codex: its tools are not limited (Codex has no such field)" });
+  if (draft.tools) found.push({ tone: "note", text: codexReadOnly(draft.tools) ? "Codex: read-only, its sandbox (not tool by tool)" : "Codex: its tools are not limited (Codex has no such field)" });
   if (draft.model) found.push({ tone: "note", text: `model ${draft.model}: Claude Code only, Codex and OpenCode keep their own` });
   if (draft.others?.length) found.push({ tone: "note", text: `${draft.others.join(", ")}: kept, for Claude Code only` });
   return found;
