@@ -23,6 +23,8 @@ const claude = {
 test("each origin and state reads as a few words", () => {
   assert.equal(originText({ project: "obby" }), "project obby");
   assert.equal(originText({ memory: "obby" }), "memory obby");
+  assert.equal(originText("global"), "all sessions");
+  assert.equal(stateText({ shadowed: { project: "obby" } }).text, "covered by project obby");
   assert.deepEqual(stateText("given"), { text: "yes", tone: "given" });
   assert.deepEqual(stateText({ shadowed: { project: "obby" } }), { text: "covered by project obby", tone: "covered" });
   assert.deepEqual(stateText("needs-trust"), { text: "only if the folder is trusted in Codex", tone: "trust" });

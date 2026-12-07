@@ -167,9 +167,15 @@ export function patternLines(patterns) {
     .map((finding) => ({ blocking: finding.severity === "high", text: `${finding.rule} · ${finding.file}` }));
 }
 
-// The projects that hold the plugin `slug`, from the plugins kindric added.
+// The projects that hold the plugin `slug`, from the plugins kindric added; null for every
+// session.
 export function projectsHolding(installed, slug) {
   return installed.filter((entry) => entry.slug === slug).map((entry) => entry.zone);
+}
+
+// How the page names where a plugin goes: its project, or every session for a zone of null.
+export function placeName(zone) {
+  return zone ?? "all sessions";
 }
 
 const slashes = (path) => path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -181,10 +187,11 @@ export function insideFolder(directory, folder) {
   return where === root || where.startsWith(`${root}/`);
 }
 
-// The projects a plugin can go to, in the order of the list: those that hold it, then those
-// with a folder (the most open sessions in them first, then by name), then those without a
-// folder, which would give it to nobody. `projects`: the ProjectView of `projects_overview`.
-export function projectChoices(projects, { installed, slug, sessions }) {
+// The places a plugin can go to, in the order of the list: those that hold it, then every
+// session (zone null, only when `global`), then the projects with a folder (the most open
+// sessions in them first, then by name), then those without a folder, which would give it to
+// nobody. `projects`: the ProjectView of `projects_overview`.
+export function projectChoices(projects, { installed, slug, sessions, global = false }) {
   const holding = projectsHolding(installed, slug);
   const choices = projects.map((project) => ({
     zone: project.zone,
@@ -193,13 +200,18 @@ export function projectChoices(projects, { installed, slug, sessions }) {
     reserved: project.accounts,
     open: sessions.filter((session) => project.folders.some((folder) => insideFolder(session.directory ?? "", folder))).length,
   }));
-  const rank = (choice) => (choice.holds ? 0 : choice.folders.length ? 1 : 2);
-  return choices.sort((a, b) => rank(a) - rank(b) || b.open - a.open || a.zone.localeCompare(b.zone));
+  if (global) choices.push({ zone: null, global: true, holds: holding.includes(null), folders: [], reserved: [], open: sessions.length });
+  const rank = (choice) => (choice.holds ? 0 : choice.global ? 1 : choice.folders.length ? 2 : 3);
+  return choices.sort((a, b) => rank(a) - rank(b) || b.open - a.open || placeName(a.zone).localeCompare(placeName(b.zone)));
 }
 
-// What the list says beside a project: why it gives nothing, who it is reserved to, its open
-// sessions.
+// What the list says beside a place: every session, or why a project gives nothing, who it is
+// reserved to, its open sessions.
 export function choiceNote(choice) {
+  if (choice.global) {
+    const open = choice.open ? ` · ${choice.open} open session${choice.open === 1 ? "" : "s"}` : "";
+    return `every Claude Code session, any account, any folder${open}`;
+  }
   if (!choice.folders.length) return "no folder: gives nothing";
   const parts = [];
   if (choice.reserved.length) parts.push(`${choice.reserved.join(", ")} only`);
@@ -208,10 +220,10 @@ export function choiceNote(choice) {
   return parts.join(" · ");
 }
 
-// The choices whose zone holds every word of `query`, in any case and without accents.
+// The choices whose name holds every word of `query`, in any case and without accents.
 export function matchingChoices(choices, query) {
   const words = folded(query).split(/\s+/).filter(Boolean);
-  return choices.filter((choice) => words.every((word) => folded(choice.zone).includes(word)));
+  return choices.filter((choice) => words.every((word) => folded(placeName(choice.zone)).includes(word)));
 }
 
 // The sources of the view: the plugin directory of Claude Code, or the official MCP Registry.

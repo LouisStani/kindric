@@ -27,6 +27,7 @@ import {
   choiceNote,
   matchingChoices,
   patternLines,
+  placeName,
   projectChoices,
   insideLines,
   kindCounts,
@@ -289,7 +290,7 @@ export class MarketplaceView {
     if (adding?.stage === "done") lines.push(...this.outcome(adding));
     if (!adding && item.server && item.server.kind !== "remote") lines.push(element("p", "groups-note", PACKAGE_NOTE));
     if (!adding && item.server?.kind === "remote") lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none. At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session."));
-    if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it goes into a project, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
+    if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it is added, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
     return lines;
   }
 
@@ -345,17 +346,19 @@ export class MarketplaceView {
   }
 
   // The projects that hold it, ✓ with × to take it out, and the button that opens the list of
-  // projects to add it to. Only Claude Code sessions get the mods of a project.
+  // places to add it to: every session (a plugin only) and the projects. Only Claude Code
+  // sessions get the mods of a project or of every session.
   addTo(plugin) {
     const box = element("div", "market-add");
     const row = element("div", "market-add-row");
     const choices = this.choices(plugin);
     const held = new Set(addedAsInstalled(plugin.server ? this.added : []).filter((entry) => entry.slug === plugin.slug && entry.changed).map((entry) => entry.zone));
     for (const choice of choices.filter((entry) => entry.holds)) {
-      const chip = held.has(choice.zone) ? element("span", "market-group market-group-in market-group-held", `! ${choice.zone}`) : element("span", "market-group market-group-in", `✓ ${choice.zone}`);
+      const name = placeName(choice.zone);
+      const chip = held.has(choice.zone) ? element("span", "market-group market-group-in market-group-held", `! ${name}`) : element("span", "market-group market-group-in", `✓ ${name}`);
       const out = element("button", "groups-more", "×");
       out.type = "button";
-      out.setAttribute("aria-label", `take ${plugin.name} out of ${choice.zone}`);
+      out.setAttribute("aria-label", `take ${plugin.name} out of ${name}`);
       out.addEventListener("click", () => this.takeOut(plugin, choice.zone));
       chip.append(out);
       row.append(chip);
@@ -378,7 +381,7 @@ export class MarketplaceView {
     if (open) box.append(this.pickList(plugin, choices.filter((choice) => !choice.holds)));
     const note = plugin.server
       ? "Claude Code, Codex and OpenCode sessions started in a folder of the project get it from their next start."
-      : "Claude Code sessions started in a folder of the project get it from their next start; Codex and OpenCode do not.";
+      : "Claude Code sessions get it from their next start: all of them with all sessions, those started in a folder of the project otherwise. Codex and OpenCode do not.";
     box.append(element("p", "muted market-add-note", note));
     return box;
   }
@@ -401,7 +404,7 @@ export class MarketplaceView {
 
   choices(plugin) {
     const installed = plugin.server ? addedAsInstalled(this.added) : this.installed;
-    return projectChoices(this.projects, { installed, slug: plugin.slug, sessions: this.context().sessions });
+    return projectChoices(this.projects, { installed, slug: plugin.slug, sessions: this.context().sessions, global: !plugin.server });
   }
 
   // A search and the projects it keeps; ↑ ↓ move, Enter picks, Escape closes the list only.
@@ -423,12 +426,12 @@ export class MarketplaceView {
       this.picking.index = Math.min(this.picking.index, Math.max(found.length - 1, 0));
       list.replaceChildren(
         ...found.map((choice, index) => {
-          const usable = choice.folders.length > 0;
+          const usable = choice.global || choice.folders.length > 0;
           const classes = ["groups-from-item", index === this.picking.index ? "selected" : "", usable ? "" : "market-pick-idle"].filter(Boolean).join(" ");
           const entry = element("li", classes);
           entry.setAttribute("role", "option");
           entry.setAttribute("aria-selected", String(index === this.picking.index));
-          entry.append(element("span", "groups-from-title", choice.zone), element("span", "groups-from-detail", choiceNote(choice)));
+          entry.append(element("span", "groups-from-title", placeName(choice.zone)), element("span", "groups-from-detail", choiceNote(choice)));
           entry.addEventListener("mousedown", (event) => event.preventDefault());
           entry.addEventListener("click", () => this.choose(plugin, choice));
           return entry;
@@ -489,7 +492,7 @@ export class MarketplaceView {
     if (!adding.account) {
       box.append(element("p", "market-error", "No Claude Code account outside a closed group can review it: add one, or pick an account below."));
     } else {
-      box.append(element("p", "", `${reviewOn(adding.account, this.usages)}, then add to ${adding.zone}`));
+      box.append(element("p", "", `${reviewOn(adding.account, this.usages)}, then add to ${placeName(adding.zone)}`));
     }
     const chips = element("div", "market-accounts");
     const names = adding.others ? [...choice.open, ...choice.closed] : choice.open;
@@ -513,7 +516,7 @@ export class MarketplaceView {
       chips.append(more);
     }
     const actions = element("div", "groups-ghost-actions");
-    const go = element("button", "groups-create", `review and add to ${adding.zone}`);
+    const go = element("button", "groups-create", `review and add to ${placeName(adding.zone)}`);
     go.type = "button";
     go.disabled = !adding.account;
     go.addEventListener("click", () => this.add(plugin, adding));
@@ -570,8 +573,8 @@ export class MarketplaceView {
     const blocks = [];
     if (installed) {
       const cost = costUsd ? ` · ${costUsd.toFixed(2)} $` : "";
-      blocks.push(element("p", "market-safe", `added to ${adding.zone} · reviewed safe on ${account}${cached ? " (reviewed before)" : cost}`));
-      const open = projectChoices(this.projects, { installed: [], slug: "", sessions: this.context().sessions }).find((choice) => choice.zone === adding.zone)?.open ?? 0;
+      blocks.push(element("p", "market-safe", `added to ${placeName(adding.zone)} · reviewed safe on ${account}${cached ? " (reviewed before)" : cost}`));
+      const open = projectChoices(this.projects, { installed: [], slug: "", sessions: this.context().sessions, global: true }).find((choice) => choice.zone === adding.zone)?.open ?? 0;
       if (open) blocks.push(element("p", "muted", `applies when its ${open} open session${open === 1 ? "" : "s"} start again`));
     } else {
       blocks.push(element("p", "groups-project-warning", `not added: ${verdict.summary}`));

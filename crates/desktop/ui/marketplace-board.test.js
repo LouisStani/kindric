@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, addable, addedAsInstalled, answerLines, changedText, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, addedAsInstalled, answerLines, changedText, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, placeName, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -123,6 +123,23 @@ test("the list of projects puts those holding it first, then those with a folder
   assert.equal(choiceNote(choices[4]), "no folder: gives nothing");
   assert.deepEqual(matchingChoices(choices, "ROB").map((choice) => choice.zone), ["Roblox"]);
   assert.equal(matchingChoices(choices, "").length, 5);
+});
+
+test("a plugin can go to all sessions, first of the list until it holds it, a server cannot", () => {
+  const projects = [
+    { zone: "kindric", folders: ["~/Dev/Proj/kindric"], accounts: [] },
+    { zone: "app", folders: ["~/Dev/app"], accounts: [] },
+  ];
+  const sessions = [{ directory: "/home/me/Dev/Proj/kindric" }, { directory: "/home/me/elsewhere" }];
+  const choices = projectChoices(projects, { installed: [{ zone: "app", slug: "demo" }], slug: "demo", sessions, global: true });
+  assert.deepEqual(choices.map((choice) => choice.zone), ["app", null, "kindric"]);
+  assert.equal(placeName(choices[1].zone), "all sessions");
+  assert.equal(choiceNote(choices[1]), "every Claude Code session, any account, any folder · 2 open sessions");
+  assert.deepEqual(matchingChoices(choices, "ALL").map((choice) => choice.zone), [null]);
+  const holding = projectChoices(projects, { installed: [{ zone: null, slug: "demo" }], slug: "demo", sessions, global: true });
+  assert.deepEqual(holding.map((choice) => [choice.zone, choice.holds]), [[null, true], ["kindric", false], ["app", false]]);
+  assert.deepEqual(projectsHolding([{ zone: null, slug: "demo" }], "demo"), [null]);
+  assert.ok(projectChoices(projects, { installed: [], slug: "demo", sessions }).every((choice) => choice.zone !== null), "a server of the registry goes to projects only");
 });
 
 test("what the pattern reader found reads blocking first", () => {
