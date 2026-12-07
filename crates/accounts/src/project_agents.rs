@@ -5,18 +5,30 @@
 //! of git through `.git/info/exclude`. Every account of that agent working in the folder reads
 //! them: they are laid only when every one of them is admitted by the zone. A file kindric did not
 //! lay is never touched.
+//!
+//! The agents of all sessions (`global/agents/`) go to each Codex and OpenCode account the same
+//! way, linked from the folder the account reads its own agents in, when it starts: a project's
+//! agent of the same name is given in its place.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::agent::Agent;
-use crate::codex_project::{Placed, agent_accounts, place_link, quoted, refused};
+use crate::codex_project::{Placed, agent_accounts, place_account_link, place_link, quoted, refused};
 use crate::memory::{Holder, Memory};
+use crate::opencode;
 use crate::paths::Paths;
-use crate::projects::{AGENTS, agent_name, agents_in, project_dir};
+use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, project_dir};
+use crate::shared;
 
 /// In kindric's data folder: the agents converted for Codex and OpenCode, by zone.
 const BUILT_DIR: &str = "project-agents";
+/// In kindric's data folder: the agents of all sessions converted for each Codex and OpenCode
+/// account.
+const BUILT_GLOBAL_DIR: &str = "global-agents";
+
+/// How `sync` lays a link: `place_link` or `place_account_link`.
+type Lay = fn(&Path, &str, &str, &Path, Option<&str>) -> std::io::Result<Placed>;
 
 /// An agent read from Claude Code's format: the fields both other agents can take, and what they
 /// cannot.
@@ -251,10 +263,95 @@ pub fn links(paths: &Paths, directory: &Path) -> Vec<String> {
         for holder in &holders {
             let built = data_dir.join(BUILT_DIR).join(&holder.zone).join(outer.trim_start_matches('.'));
             let wanted = wanted_agents(paths, holder, &readers, agent, &mut warnings);
-            sync(holder, &holder.folder.join(outer), inner, extension, &built, &wanted, agent, &mut warnings);
+            let folder = holder.folder.join(outer);
+            let whose = format!("of the project {}", holder.zone);
+            sync(&folder, inner, extension, &built, &wanted, &whose, agent, place_link, &mut warnings);
+            // Only when empty: whatever else is in it stays.
+            let _ = fs::remove_dir(folder);
         }
     }
     warnings
+}
+
+/// Where an account of `agent` whose folder is `account_dir` reads agents of its own: the folder
+/// holding them, their folder and their extension; none for Claude Code, which gets the plugin
+/// `global`.
+pub(crate) fn account_spot(agent: Agent, account_dir: &Path) -> Option<(PathBuf, &'static str, &'static str)> {
+    match agent {
+        Agent::Codex => Some((account_dir.to_path_buf(), "agents", "toml")),
+        Agent::OpenCode => Some((opencode::config_dir(account_dir), "agent", "md")),
+        Agent::ClaudeCode => None,
+    }
+}
+
+/// Why the account of `agent` in `account_dir` cannot get the agents of all sessions: its folder
+/// of agents is a link to the user's own (OpenCode shares `agent/` with the user's configuration),
+/// where kindric writes nothing. None when it can.
+pub(crate) fn global_refusal(agent: Agent, account_dir: &Path) -> Option<String> {
+    let (outer, inner, _) = account_spot(agent, account_dir)?;
+    let folder = outer.join(inner);
+    shared::is_link(&folder).then(|| {
+        let target = fs::read_link(&folder).map(|target| target.display().to_string()).unwrap_or_else(|_| "another folder".into());
+        format!("{} leads to {target}, a folder of yours kindric does not write in", folder.display())
+    })
+}
+
+/// Where kindric links the agent `name` of all sessions for the account `account` of `agent`, and
+/// the file it writes it in; none for Claude Code.
+pub(crate) fn global_spot(paths: &Paths, account: &str, agent: Agent, name: &str) -> Option<(PathBuf, PathBuf)> {
+    let (outer, inner, extension) = account_spot(agent, &paths.account_dir(account))?;
+    let file = format!("{name}.{extension}");
+    Some((outer.join(inner).join(&file), paths.kindric_data_dir()?.join(BUILT_GLOBAL_DIR).join(account).join(file)))
+}
+
+/// Lays the agents of all sessions where the account `account` of `agent` reads its own, but those
+/// a project of `directory` gives under the same name, and takes back kindric's other links there;
+/// returns the warnings.
+pub fn global_links(paths: &Paths, account: &str, agent: Agent, directory: &Path) -> Vec<String> {
+    let account_dir = paths.account_dir(account);
+    let (Some((outer, inner, extension)), Some(data_dir)) = (account_spot(agent, &account_dir), paths.kindric_data_dir()) else {
+        return Vec::new();
+    };
+    let files = agents_in(&global_agents_dir(paths));
+    if let Some(reason) = global_refusal(agent, &account_dir) {
+        return if files.is_empty() { Vec::new() } else { vec![format!("agents of all sessions not given to {account}: {reason}")] };
+    }
+    let mut warnings = Vec::new();
+    let taken = given_by_projects(paths, directory, agent);
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    for file in files {
+        let stem = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        match fs::read_to_string(&file) {
+            Ok(text) => {
+                let parsed = parse(&stem, &text);
+                if taken.contains(&parsed.name) || wanted.iter().any(|(name, _)| *name == parsed.name) {
+                    continue;
+                }
+                let converted = if agent == Agent::Codex { codex_toml(&parsed) } else { opencode_md(&parsed) };
+                wanted.push((parsed.name, converted));
+            },
+            Err(error) => warnings.push(format!("agent {stem} of all sessions not given to {account}: {error}")),
+        }
+    }
+    let built = data_dir.join(BUILT_GLOBAL_DIR).join(account);
+    sync(&outer, inner, extension, &built, &wanted, "of all sessions", agent, place_account_link, &mut warnings);
+    warnings
+}
+
+/// The names of the agents the projects holding `directory` give to `agent`.
+pub(crate) fn given_by_projects(paths: &Paths, directory: &Path, agent: Agent) -> Vec<String> {
+    let (Some(home), Ok(root)) = (paths.home(), Memory::default_root_for(paths)) else {
+        return Vec::new();
+    };
+    let memory = Memory::at(root);
+    if !memory.exists() {
+        return Vec::new();
+    }
+    let (Ok((holders, _)), Ok(readers)) = (memory.holders(directory, home), agent_accounts(paths, &[agent])) else {
+        return Vec::new();
+    };
+    let mut ignored = Vec::new();
+    holders.iter().flat_map(|holder| wanted_agents(paths, holder, &readers, agent, &mut ignored)).map(|(name, _)| name).collect()
 }
 
 /// The agents of the zone converted for `agent`, `(file name, text)`: none when no account runs
@@ -289,10 +386,11 @@ fn wanted_agents(paths: &Paths, holder: &Holder, readers: &[(String, bool)], age
     wanted
 }
 
-/// Keeps in `<outer>/<inner>` one link per agent of `wanted`: kindric's links to agents no longer
-/// wanted are taken out, anything else is left as it is.
+/// Keeps in `<outer>/<inner>` one link per agent of `wanted`, laid by `lay`: kindric's links to
+/// agents no longer wanted are taken out, anything else is left as it is. `whose` names where the
+/// agents come from in the warnings.
 #[allow(clippy::too_many_arguments)]
-fn sync(holder: &Holder, outer: &Path, inner: &str, extension: &str, built: &Path, wanted: &[(String, String)], agent: Agent, warnings: &mut Vec<String>) {
+fn sync(outer: &Path, inner: &str, extension: &str, built: &Path, wanted: &[(String, String)], whose: &str, agent: Agent, lay: Lay, warnings: &mut Vec<String>) {
     let suffix = format!(".{extension}");
     if let Ok(entries) = fs::read_dir(outer.join(inner)) {
         for entry in entries.flatten() {
@@ -301,25 +399,23 @@ fn sync(holder: &Holder, outer: &Path, inner: &str, extension: &str, built: &Pat
                 continue;
             };
             if !wanted.iter().any(|(wanted, _)| wanted == name) {
-                // Not kindric's: `place_link` leaves it.
-                let _ = place_link(outer, inner, &file, &built.join(&file), None);
+                // Not kindric's: `lay` leaves it.
+                let _ = lay(outer, inner, &file, &built.join(&file), None);
                 let _ = fs::remove_file(built.join(&file));
             }
         }
     }
     for (name, text) in wanted {
         let file = format!("{name}{suffix}");
-        match place_link(outer, inner, &file, &built.join(&file), Some(text)) {
+        match lay(outer, inner, &file, &built.join(&file), Some(text)) {
             Ok(Placed::Laid(problems)) => warnings.extend(problems),
             Ok(Placed::Absent) => {},
             Ok(Placed::NotOurs(path)) => {
-                warnings.push(format!("agent {name} of the project {} not given to {}: {} exists and was not written by kindric", holder.zone, label(agent), path.display()))
+                warnings.push(format!("agent {name} {whose} not given to {}: {} exists and was not written by kindric", label(agent), path.display()))
             },
-            Err(error) => warnings.push(format!("agent {name} of the project {} not given to {}: {error}", holder.zone, label(agent))),
+            Err(error) => warnings.push(format!("agent {name} {whose} not given to {}: {error}", label(agent))),
         }
     }
-    // Only when empty: whatever else is in it stays.
-    let _ = fs::remove_dir(outer);
 }
 
 #[cfg(test)]
@@ -467,6 +563,70 @@ mod tests {
         let warnings = links(&paths, &root.join("home/repo/api"));
         assert!(warnings.iter().any(|warning| warning.contains("the account cx would read them")), "{warnings:?}");
         assert!(fs::symlink_metadata(codex_link(&root, "reviewer")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn global_agent(paths: &Paths, file: &str, text: &str) {
+        write(&global_agents_dir(paths).join(format!("{file}.md")), text);
+    }
+
+    #[test]
+    fn the_agents_of_all_sessions_are_linked_in_each_account_a_project_giving_its_own_in_their_place() {
+        let (root, paths) = setup("global", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)], "directory: ~/repo/api");
+        // The accounts' folders under a repository, as when the home directory is one.
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        global_agent(&paths, "reviewer", REVIEWER);
+        global_agent(&paths, "helper", "---\ndescription: all\n---\nHelp everywhere.\n");
+        write(&project_dir(&paths, "api").join("agents/helper.md"), "---\ndescription: api\n---\nHelp here.\n");
+        let (codex, opencode) = (paths.account_dir("cx").join("agents"), paths.account_dir("oc").join("config/opencode/agent"));
+
+        assert_eq!(global_links(&paths, "cx", Agent::Codex, &root.join("home/repo/api/src")), Vec::<String>::new());
+        assert!(fs::symlink_metadata(codex.join("reviewer.toml")).unwrap().file_type().is_symlink(), "a link into kindric's data");
+        assert!(fs::read_to_string(codex.join("reviewer.toml")).unwrap().contains("developer_instructions = \"List the bugs."));
+        assert!(fs::symlink_metadata(codex.join("helper.toml")).is_err(), "the project gives its own helper");
+        assert!(!root.join(".git/info/exclude").exists(), "nothing written in a repository holding the account");
+
+        assert_eq!(global_links(&paths, "cx", Agent::Codex, &root.join("home/elsewhere")), Vec::<String>::new());
+        assert!(fs::read_to_string(codex.join("helper.toml")).unwrap().contains("Help everywhere."), "no project to win there");
+
+        assert_eq!(global_links(&paths, "oc", Agent::OpenCode, &root.join("home/elsewhere")), Vec::<String>::new());
+        assert!(fs::read_to_string(opencode.join("reviewer.md")).unwrap().contains("mode: subagent"));
+
+        fs::remove_file(global_agents_dir(&paths).join("reviewer.md")).unwrap();
+        global_links(&paths, "cx", Agent::Codex, &root.join("home/elsewhere"));
+        assert!(fs::symlink_metadata(codex.join("reviewer.toml")).is_err(), "an agent no longer of all sessions is taken back");
+        assert!(codex.join("helper.toml").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_of_the_account_is_never_touched_and_a_folder_of_the_user_gets_nothing() {
+        let (root, paths) = setup("global-user", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)], "directory: ~/repo/api");
+        global_agent(&paths, "reviewer", REVIEWER);
+        let codex = paths.account_dir("cx").join("agents");
+        write(&codex.join("reviewer.toml"), "mine");
+        write(&codex.join("own.toml"), "mine too");
+        let warnings = global_links(&paths, "cx", Agent::Codex, &root.join("home"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("agent reviewer of all sessions not given to Codex") && warnings[0].contains("not written by kindric"), "{warnings:?}");
+        fs::remove_file(global_agents_dir(&paths).join("reviewer.md")).unwrap();
+        global_links(&paths, "cx", Agent::Codex, &root.join("home"));
+        assert_eq!(fs::read_to_string(codex.join("reviewer.toml")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(codex.join("own.toml")).unwrap(), "mine too");
+        global_agent(&paths, "reviewer", REVIEWER);
+
+        // OpenCode shares `agent/` with the user's own configuration: kindric writes nothing there.
+        let users = root.join("home/.config/opencode/agent");
+        fs::create_dir_all(&users).unwrap();
+        let config = paths.account_dir("oc").join("config/opencode");
+        fs::create_dir_all(&config).unwrap();
+        shared::link_dir(&users, &config.join("agent")).unwrap();
+        let warnings = global_links(&paths, "oc", Agent::OpenCode, &root.join("home"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("agents of all sessions not given to oc") && warnings[0].contains("does not write in"), "{warnings:?}");
+        assert_eq!(fs::read_dir(&users).unwrap().count(), 0, "the user's folder is left as it is");
+        assert!(global_refusal(Agent::OpenCode, &paths.account_dir("oc")).is_some());
+        assert!(global_refusal(Agent::Codex, &paths.account_dir("cx")).is_none());
         fs::remove_dir_all(root).unwrap();
     }
 }

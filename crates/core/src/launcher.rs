@@ -121,6 +121,7 @@ fn launch_codex(paths: &Paths, request: &Request) -> Result<Launched, String> {
     warnings.extend(injection::write_for_agent(paths, &request.account, Agent::Codex, &request.directory));
     warnings.extend(project_skills::links(paths, &request.directory));
     warnings.extend(project_agents::links(paths, &request.directory));
+    warnings.extend(project_agents::global_links(paths, &request.account, Agent::Codex, &request.directory));
     let (laid, project_warnings) = codex_project::links(paths, &request.directory);
     warnings.extend(project_warnings);
     if laid {
@@ -142,6 +143,7 @@ fn launch_opencode(paths: &Paths, request: &Request) -> Result<Launched, String>
     warnings.extend(injection::write_for_agent(paths, &request.account, Agent::OpenCode, &request.directory));
     warnings.extend(project_skills::links(paths, &request.directory));
     warnings.extend(project_agents::links(paths, &request.directory));
+    warnings.extend(project_agents::global_links(paths, &request.account, Agent::OpenCode, &request.directory));
     warnings.extend(opencode_project::links(paths, &request.directory));
     let service = opencode::ensure_service(&dir).map_err(failed)?;
     let short_id = service.create(&request.directory, &request.name).map_err(failed)?;

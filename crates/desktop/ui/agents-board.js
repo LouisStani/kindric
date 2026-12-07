@@ -43,10 +43,10 @@ export function toolsOf(role, custom) {
   return ROLES.find((found) => found.id === role)?.tools ?? null;
 }
 
-// What each agent of the sessions gets of an agent: "given", "trust" (Codex, only in a project
-// it trusts) or "none". Those of every session go to Claude Code only.
+// What each agent of the sessions gets of an agent: "given" or "trust" (Codex, only in a project
+// it trusts). Those of every session go to all three.
 export function reachOf(agent) {
-  if (agent.zone === null) return { claude: "given", codex: "none", opencode: "none" };
+  if (agent.zone === null) return { claude: "given", codex: "given", opencode: "given" };
   return { claude: "given", codex: "trust", opencode: "given" };
 }
 
@@ -56,8 +56,8 @@ export function reachLines(zone) {
   if (zone === null) {
     return [
       { tone: "given", text: "C Claude Code: every session, whatever its folder" },
-      { tone: "none", text: "X Codex: not given, only the agents of a project go to Codex" },
-      { tone: "none", text: "O OpenCode: not given, only the agents of a project go to OpenCode" },
+      { tone: "given", text: "X Codex: every session, whatever its folder" },
+      { tone: "given", text: "O OpenCode: every session, but those of an account sharing your own folder of OpenCode agents" },
     ];
   }
   const sessions = `sessions started in a folder of ${zone}`;
@@ -110,13 +110,9 @@ export function checks(draft, agents, previous) {
   if (!description) found.push({ tone: "bad", text: "no description: a session cannot tell when to call it" });
   else if (description.length < SHORT) found.push({ tone: "note", text: "description short: say what it does and when to call it" });
   else found.push({ tone: "good", text: "description says what it does" });
-  if (draft.zone === null) {
-    found.push({ tone: "note", text: "Codex and OpenCode do not get the agents of all sessions" });
-  } else {
-    found.push({ tone: "note", text: "Codex reads it only in a project you trust" });
-    if (draft.tools) found.push({ tone: "note", text: "Codex: its tools are not limited (Codex has no such field)" });
-  }
-  if (draft.model && draft.zone !== null) found.push({ tone: "note", text: `model ${draft.model}: Claude Code only, Codex and OpenCode keep their own` });
+  if (draft.zone !== null) found.push({ tone: "note", text: "Codex reads it only in a project you trust" });
+  if (draft.tools) found.push({ tone: "note", text: "Codex: its tools are not limited (Codex has no such field)" });
+  if (draft.model) found.push({ tone: "note", text: `model ${draft.model}: Claude Code only, Codex and OpenCode keep their own` });
   if (draft.others?.length) found.push({ tone: "note", text: `${draft.others.join(", ")}: kept, for Claude Code only` });
   return found;
 }

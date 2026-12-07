@@ -95,10 +95,7 @@ pub fn effective(paths: &Paths, account: &str, directory: &Path) -> Effective {
                 }
                 agent_projects(paths, memory, home, directory, Reader { account, closed }, agent, &mut out);
             }
-            for file in projects::agents_in(&projects::global_agents_dir(paths)) {
-                let state = State::Blocked("kindric gives the agents of all sessions to Claude Code only".into());
-                out.push(Kind::Agent, projects::agent_name(&file), Origin::Global, state);
-            }
+            global_agents(paths, account, agent, directory, &mut out);
         },
     }
     out
@@ -175,6 +172,30 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
     }
     for name in folder_names(&projects::global_mods_dir(paths)) {
         push_global(out, Kind::Mod, name);
+    }
+}
+
+/// The agents of all sessions for an account of Codex or OpenCode, as `project_agents::global_links`
+/// lays them: in place of none when its folder of agents is the user's, a project's agent of the
+/// same name coming first.
+fn global_agents(paths: &Paths, account: &str, agent: Agent, directory: &Path, out: &mut Effective) {
+    let refusal = project_agents::global_refusal(agent, &paths.account_dir(account));
+    let taken = project_agents::given_by_projects(paths, directory, agent);
+    for file in projects::agents_in(&projects::global_agents_dir(paths)) {
+        let name = projects::agent_name(&file);
+        let project = || out.items.iter().find(|item| item.kind == Kind::Agent && item.name == name && matches!(item.origin, Origin::Project(_))).map(|item| item.origin.clone());
+        let state = if let Some(reason) = &refusal {
+            State::Blocked(reason.clone())
+        } else if let Some(origin) = taken.contains(&name).then(project).flatten() {
+            State::Shadowed(origin)
+        } else {
+            match project_agents::global_spot(paths, account, agent, &name) {
+                None => State::Blocked("kindric has no data folder".into()),
+                Some((link, built_file)) if spot(&link, &built_file) == Spot::NotOurs => State::Blocked(format!("{} exists and was not written by kindric", link.display())),
+                Some(_) => State::Given,
+            }
+        };
+        out.push(Kind::Agent, name, Origin::Global, state);
     }
 }
 
@@ -579,6 +600,35 @@ mod tests {
         assert_eq!(find(&got, Kind::Agent, "reviewer", &Origin::Global), &State::Given);
         assert_eq!(find(&got, Kind::Mod, "lint", &Origin::Global), &State::Given);
         assert_eq!(find(&got, Kind::Mod, "tools", &Origin::Global), &State::Shadowed(Origin::Project("game".into())));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_agents_of_all_sessions_as_the_launch_lays_them() {
+        let (root, paths) = setup("global-agents", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        write(&projects::global_agents_dir(&paths).join("reviewer.md"), "---\ndescription: all\n---\nReview.\n");
+        write(&projects::global_agents_dir(&paths).join("tester.md"), "---\ndescription: all\n---\nTest.\n");
+        write(&project_dir(&paths, "game").join("agents/tester.md"), "---\ndescription: game\n---\nTest the game.\n");
+        let directory = root.join("home/Roblox/game/src");
+
+        let got = effective(&paths, "cx", &directory);
+        assert_eq!(find(&got, Kind::Agent, "reviewer", &Origin::Global), &State::Given);
+        assert_eq!(find(&got, Kind::Agent, "tester", &Origin::Global), &State::Shadowed(project("game")));
+        project_agents::global_links(&paths, "cx", Agent::Codex, &directory);
+        let laid: Vec<String> = fs::read_dir(paths.account_dir("cx").join("agents")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(laid, ["reviewer.toml"], "the launch lays what the view says is given");
+        assert_eq!(find(&effective(&paths, "cx", &directory), Kind::Agent, "reviewer", &Origin::Global), &State::Given, "kindric's own link");
+
+        write(&paths.account_dir("oc").join("config/opencode/agent/reviewer.md"), "mine");
+        let got = effective(&paths, "oc", &directory);
+        assert!(matches!(find(&got, Kind::Agent, "reviewer", &Origin::Global), State::Blocked(reason) if reason.contains("not written by kindric")));
+
+        fs::remove_dir_all(paths.account_dir("oc").join("config/opencode/agent")).unwrap();
+        let users = root.join("home/.config/opencode/agent");
+        fs::create_dir_all(&users).unwrap();
+        shared::link_dir(&users, &paths.account_dir("oc").join("config/opencode/agent")).unwrap();
+        let got = effective(&paths, "oc", &directory);
+        assert!(matches!(find(&got, Kind::Agent, "reviewer", &Origin::Global), State::Blocked(reason) if reason.contains("does not write in")));
         fs::remove_dir_all(root).unwrap();
     }
 

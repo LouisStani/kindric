@@ -243,6 +243,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
     warnings.extend(agent_instructions(paths, name, Agent::Codex, user_args));
     warnings.extend(codex_project_servers(paths, name, &codex, &dir, user_args));
     warnings.extend(project_skill_links(paths, user_args));
+    warnings.extend(global_agent_links(paths, name, Agent::Codex, user_args));
     let mut command = codex::command(&codex, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -258,6 +259,7 @@ pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Re
     let mut warnings = opencode::prepare(paths, &dir)?;
     warnings.extend(agent_instructions(paths, name, Agent::OpenCode, user_args));
     warnings.extend(project_skill_links(paths, user_args));
+    warnings.extend(global_agent_links(paths, name, Agent::OpenCode, user_args));
     warnings.extend(opencode_project_servers(paths, user_args));
     let mut command = opencode::command(&program, &dir);
     command.args(user_args);
@@ -296,6 +298,17 @@ fn project_skill_links(paths: &Paths, user_args: &[OsString]) -> Vec<String> {
     match session_dir(user_args) {
         Some(Ok(directory)) => [project_skills::links(paths, &directory), project_agents::links(paths, &directory)].concat(),
         Some(Err(error)) => vec![format!("skills and agents of the projects not given: current directory: {error}")],
+        None => Vec::new(),
+    }
+}
+
+/// The agents of all sessions, linked where the account `name` of `agent` reads its own, for a
+/// session that `user_args` open: a project of the current directory gives its own in place of one
+/// of the same name.
+fn global_agent_links(paths: &Paths, name: &str, agent: Agent, user_args: &[OsString]) -> Vec<String> {
+    match session_dir(user_args) {
+        Some(Ok(directory)) => project_agents::global_links(paths, name, agent, &directory),
+        Some(Err(error)) => vec![format!("agents of all sessions not given: current directory: {error}")],
         None => Vec::new(),
     }
 }

@@ -19,8 +19,8 @@ test("a role is read back from its tools, and gives them back", () => {
   assert.deepEqual(toolsOf("custom", ["Read", "Bash"]), ["Read", "Bash"]);
 });
 
-test("an agent of all sessions goes to Claude Code only, one of a project needs trust in Codex", () => {
-  assert.deepEqual(reachOf(agents[0]), { claude: "given", codex: "none", opencode: "none" });
+test("an agent of all sessions goes to all three, one of a project needs trust in Codex", () => {
+  assert.deepEqual(reachOf(agents[0]), { claude: "given", codex: "given", opencode: "given" });
   assert.deepEqual(reachOf(agents[1]), { claude: "given", codex: "trust", opencode: "given" });
   assert.equal(placeName(null), "all sessions");
 });
@@ -45,8 +45,9 @@ test("a bad or taken name and a missing description stop the saving, a short one
 test("a name shared between all sessions and a project says which one a session gets", () => {
   assert.equal(checks(draft({ name: "explainer" }), agents, null)[0].text, "all sessions have an agent named explainer: in kindric, this one is given instead");
   assert.equal(checks(draft({ name: "reviewer", zone: null }), agents, null)[0].text, "kindric has its own reviewer, given there instead");
-  const global = checks(draft({ zone: null, others: ["model", "color"] }), agents, null);
-  assert.equal(global[2].text, "Codex and OpenCode do not get the agents of all sessions");
+  const global = checks(draft({ zone: null, tools: ["Read"], others: ["model", "color"] }), agents, null);
+  assert.equal(global[2].text, "Codex: its tools are not limited (Codex has no such field)", "Codex gets them too");
+  assert.ok(!global.some((check) => check.text === "Codex reads it only in a project you trust"), "no trust needed in the account's own folder");
   assert.equal(global.at(-1).text, "model, color: kept, for Claude Code only");
 });
 
@@ -68,7 +69,7 @@ test("the model: the session's by default, the aliases, and a model written by h
   assert.equal(changed({ ...agent, model: undefined }, agent), false, "no model either way");
   const notes = (draft) => checks(draft, [], null).map((check) => check.text).filter((text) => text.startsWith("model"));
   assert.deepEqual(notes({ ...agent, model: "haiku" }), ["model haiku: Claude Code only, Codex and OpenCode keep their own"]);
-  assert.deepEqual(notes({ ...agent, zone: null, model: "haiku" }), [], "all sessions: Claude Code only already said");
+  assert.deepEqual(notes({ ...agent, zone: null, model: "haiku" }), ["model haiku: Claude Code only, Codex and OpenCode keep their own"], "all sessions go to them too");
   assert.deepEqual(notes(agent), []);
 });
 
@@ -124,7 +125,8 @@ test("an agent moves to a place where its name is free", () => {
 });
 
 test("who gets an agent, in words, with the tone of each letter", () => {
-  assert.deepEqual(reachLines(null).map((line) => line.tone), ["given", "none", "none"]);
+  assert.deepEqual(reachLines(null).map((line) => line.tone), ["given", "given", "given"]);
+  assert.deepEqual(reachLines(null).map((line) => line.tone), Object.values(reachOf({ zone: null })), "the same as the letters");
   assert.deepEqual(reachLines("api").map((line) => line.tone), ["given", "trust", "given"]);
   assert.equal(reachLines("api")[1].text, "X Codex: sessions started in a folder of api, once Codex trusts the folder");
   assert.deepEqual(reachLines("api").map((line) => line.tone), Object.values(reachOf({ zone: "api" })), "the same as the letters");
