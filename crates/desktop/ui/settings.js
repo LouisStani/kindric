@@ -163,7 +163,7 @@ export class SettingsWindow {
       dialog.close();
       onGroups();
     });
-    this.agents = new AgentsView(dialog.querySelector(".agents-box"));
+    this.agents = new AgentsView(dialog.querySelector(".agents-box"), { accounts: () => this.accounts });
     this.search = dialog.querySelector(".settings-search");
     this.content = dialog.querySelector(".settings-content");
     this.sections = [...dialog.querySelectorAll(".settings-section")];

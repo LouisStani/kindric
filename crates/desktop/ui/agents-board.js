@@ -83,6 +83,31 @@ export function changed(draft, agent) {
   return draft.name !== base.name || draft.zone !== base.zone || draft.description !== base.description || draft.instructions !== base.instructions || JSON.stringify(draft.tools) !== JSON.stringify(base.tools);
 }
 
+// The lines of a try (`agent_try`): each request with the agent chosen, « good » when it is the
+// agent being written, « bad » when another one or none would get it.
+export function tryLines(result) {
+  return result.choices.map((choice) => {
+    const chosen = choice.agent ?? "none: the session does it itself";
+    const good = choice.agent === result.expected;
+    return { tone: good ? "good" : "bad", text: `« ${choice.request} » → ${chosen}${good ? "" : " · say it in the description"}` };
+  });
+}
+
+// « 2 requests · haiku on louis · 0.0098 $ · a signal, not a proof ».
+export function tryNote(result) {
+  const count = result.choices.length;
+  const cost = result.costUsd === null || result.costUsd === undefined ? "" : ` · ${result.costUsd.toFixed(4)} $`;
+  return `${count} request${count === 1 ? "" : "s"} · haiku on ${result.account}${cost} · a signal, not a proof`;
+}
+
+// The account a try runs on: a Claude Code account outside every closed group (`isolated`), the
+// one that used the least of its five hours, as the review of the marketplace.
+export function tryAccount(accounts, usages) {
+  const used = (name) => usages.find((usage) => usage.name === name)?.five_hour ?? Number.POSITIVE_INFINITY;
+  const open = accounts.filter((account) => (account.agent ?? "claude-code") === "claude-code" && !account.isolated);
+  return [...open].sort((a, b) => used(a.name) - used(b.name))[0]?.name ?? null;
+}
+
 // The words the search of the settings finds an agent by.
 export function searchText(agent) {
   return `agents subagents ${agent.name} ${placeName(agent.zone)} ${agent.description}`.toLowerCase();

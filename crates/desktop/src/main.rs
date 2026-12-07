@@ -711,6 +711,22 @@ fn agent_remove(shared: State<'_, Shared>, zone: Option<String>, file: String) -
     accounts::remove_agent(zone.as_deref(), &file).map_err(|error| error.to_string())
 }
 
+/// Which agent a session would hand each of `requests` to, the agent being written in the settings
+/// in place of `previous`; haiku runs on `account` with no tool (decision 681).
+#[tauri::command(async)]
+fn agent_try(
+    shared: State<'_, Shared>,
+    account: String,
+    zone: Option<String>,
+    previous: Option<accounts::Previous>,
+    agent: accounts::AgentInput,
+    requests: Vec<String>,
+) -> Result<kindric_core::agent_try::TryResult, String> {
+    let _span = shared.trace.span("agent_try");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::agent_try::try_agent(&paths, &account, zone.as_deref(), previous.as_ref(), &agent, &requests).map_err(|error| error.to_string())
+}
+
 /// Every project of the memory with what it gives each agent (page of the groups, view « projects »).
 #[tauri::command(async)]
 fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectView>, String> {
@@ -2268,6 +2284,7 @@ fn main() -> ExitCode {
             agents_list,
             agent_save,
             agent_remove,
+            agent_try,
             groups_overview,
             groups_change,
             groups_undo,

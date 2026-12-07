@@ -2,8 +2,9 @@
 // kindric gives the sessions, where each goes and what Claude Code (C), Codex (X) and OpenCode (O)
 // get of it; on the right the agent picked, to change, or a new one. The checks run as it is
 // typed, and one marked « ! » in red stops the saving. Rust writes the files (agents.rs).
+// « try it » asks haiku which agent it would hand a few typical requests to (agent_try.rs).
 
-import { ROLES, changed, checks, placeName, reachOf, roleOf, savable, searchText, toolsOf } from "./agents-board.js";
+import { ROLES, changed, checks, placeName, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -29,8 +30,15 @@ const LETTERS = [
 const REACH_WORDS = { given: "gets it", trust: "gets it in a trusted project only", none: "does not get it" };
 
 export class AgentsView {
-  constructor(box) {
+  // `accounts()`: the accounts of the settings, `{ name, agent, isolated }`.
+  constructor(box, { accounts }) {
     this.box = box;
+    this.accounts = accounts;
+    // The typical requests typed under « try it », kept while the settings are open, and the
+    // last try: { result } or { error }, or null.
+    this.requests = "";
+    this.tried = null;
+    this.trying = false;
     this.agents = [];
     this.zones = [];
     // The agent being changed, { zone, file }, or null for a new one.
@@ -79,6 +87,7 @@ export class AgentsView {
 
   pick(index) {
     const agent = this.agents[index];
+    this.tried = null;
     this.picked = { zone: agent.zone, file: agent.file };
     this.warned = false;
     this.draft = { ...agent, tools: agent.tools, role: roleOf(agent.tools), custom: agent.tools };
@@ -89,6 +98,7 @@ export class AgentsView {
 
   startNew() {
     this.picked = null;
+    this.tried = null;
     this.warned = false;
     this.draft = { name: "", zone: null, description: "", tools: ROLES[0].tools, role: "read", custom: null, others: [], instructions: "" };
     this.confirming = false;
@@ -205,8 +215,50 @@ export class AgentsView {
       this.checksBox,
       actions,
       this.noticeLine,
+      this.tryBox(),
     );
     return form;
+  }
+
+  // Typical requests, one per line, and which agent a session would hand each to.
+  tryBox() {
+    const box = element("div", "agents-try");
+    const requests = element("textarea", "agents-try-requests");
+    requests.value = this.requests;
+    requests.rows = 3;
+    requests.placeholder = "typical requests, one per line: « review my last commit »";
+    requests.addEventListener("input", () => (this.requests = requests.value));
+    const run = button(this.trying ? "trying…" : "try it", () => this.tryIt());
+    run.disabled = this.trying;
+    const head = element("div", "agents-try-head");
+    head.append(element("span", "", "try it"), element("span", "muted", "which agent would a session call? haiku, with no tool, about 0.01 $"));
+    box.append(head, requests, run);
+    if (this.tried?.error) box.append(element("p", "agents-check-bad", this.tried.error));
+    if (this.tried?.result) {
+      for (const line of tryLines(this.tried.result)) box.append(element("p", `agents-check-${line.tone}`, line.text));
+      box.append(element("p", "agents-check-note", tryNote(this.tried.result)));
+    }
+    return box;
+  }
+
+  async tryIt() {
+    const draft = this.draft;
+    const accounts = this.accounts();
+    this.trying = true;
+    this.tried = null;
+    this.draw();
+    try {
+      const usages = await invoke("account_usage", { accounts: accounts.map((account) => account.name) }).catch(() => []);
+      const account = tryAccount(accounts, usages);
+      if (!account) throw new Error("no Claude Code account outside a closed group to try on");
+      const agent = { name: draft.name.trim(), description: draft.description.trim(), tools: draft.tools, instructions: draft.instructions };
+      const requests = this.requests.split("\n");
+      this.tried = { result: await invoke("agent_try", { account, zone: draft.zone, previous: this.picked, agent, requests }) };
+    } catch (error) {
+      this.tried = { error: `${error.message ?? error}` };
+    }
+    this.trying = false;
+    this.draw();
   }
 
   change(fields) {
