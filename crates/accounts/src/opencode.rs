@@ -305,11 +305,18 @@ pub fn prepare(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let server = messages_server(paths, dir, &name)?;
     let mut warnings: Vec<String> = [write_shell(dir)?, write_config(dir, server.as_ref())?].into_iter().flatten().collect();
-    // The links to the skills of groups, written from 3.0.0 to 4.0.0, go.
-    warnings.extend(shared::link_skills(&config_dir(dir).join("skills"), &[])?);
+    warnings.extend(link_global_skills(paths, dir)?);
     if let Some(root) = paths.opencode_root() {
         warnings.extend(shared::link_entries(&root, &config_dir(dir), &SHARED_ENTRIES)?);
     }
+    Ok(warnings)
+}
+
+/// Links the skills of the plugins of all sessions in `skills/` of the account in `dir`, where
+/// OpenCode reads them; the links to the skills of groups, written from 3.0.0 to 4.0.0, go.
+fn link_global_skills(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
+    let (skills, mut warnings) = crate::projects::global_skills(paths);
+    warnings.extend(shared::link_skills(&config_dir(dir).join("skills"), &skills)?);
     Ok(warnings)
 }
 
@@ -572,6 +579,26 @@ mod tests {
         fs::write(config_dir(&dir).join("service.json"), "{\n  \"port\": 49376,\n  \"password\": \"p\"\n}").unwrap();
         assert_eq!(port_of(&dir), Some(49376));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_skills_of_the_plugins_of_all_sessions_are_linked_in_the_account() {
+        let root = test_dir::fresh("opencode-global-skills");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        let plugins = crate::projects::global_mods_dir(&paths);
+        for (plugin, skill) in [("lint", "style"), ("tools", "rojo"), ("tools", "style")] {
+            fs::create_dir_all(plugins.join(plugin).join("skills").join(skill)).unwrap();
+        }
+        let dir = paths.account_dir("oc");
+        let warnings = link_global_skills(&paths, &dir).unwrap();
+        let skills = config_dir(&dir).join("skills");
+        assert_eq!(fs::read_link(skills.join("style")).unwrap(), plugins.join("lint/skills/style"), "the first plugin wins");
+        assert!(skills.join("rojo").is_dir());
+        assert!(warnings.iter().any(|warning| warning.contains("skill style of the plugin tools of all sessions left out")), "{warnings:?}");
+        fs::remove_dir_all(plugins.join("tools")).unwrap();
+        link_global_skills(&paths, &dir).unwrap();
+        assert!(fs::symlink_metadata(skills.join("rojo")).is_err(), "a plugin removed takes its links back");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

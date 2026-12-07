@@ -844,14 +844,20 @@ pub fn project_trust_warning(codex: &Path, dir: &Path, account: &str, directory:
     }
 }
 
-/// The skills of the Codex account `name` in `dir`: those of `~/.codex/skills`, as links in
-/// `<dir>/skills`, where Codex reads them. The links to the skills of groups, before 4.0.0, go. The
-/// link of 2.x to `~/.codex/skills` gives way to this folder.
+/// The skills of the Codex account `name` in `dir`: those of `~/.codex/skills`, then those of the
+/// plugins of all sessions, as links in `<dir>/skills`, where Codex reads them; the first of a name
+/// wins. The links to the skills of groups, before 4.0.0, go. The link of 2.x to
+/// `~/.codex/skills` gives way to this folder.
 fn prepare_skills(paths: &Paths, dir: &Path, name: &str) -> Vec<String> {
     let folder = dir.join("skills");
-    let skills = paths.codex_root().map(|root| shared::skills_in(&root.join("skills"))).unwrap_or_default();
+    let mut skills = paths.codex_root().map(|root| shared::skills_in(&root.join("skills"))).unwrap_or_default();
+    let (global, mut warnings) = crate::projects::global_skills(paths);
+    skills.extend(global);
     match shared::remove_link(&folder).and_then(|_| shared::link_skills(&folder, &skills)) {
-        Ok(warnings) => warnings,
+        Ok(problems) => {
+            warnings.extend(problems);
+            warnings
+        },
         Err(error) => vec![format!("skills of {name} not linked: {error}")],
     }
 }
@@ -1029,6 +1035,23 @@ mod tests {
         assert!(!trusts(&read, Path::new("/u")));
         assert!(!trusts(&read, Path::new("/r/sub")), "Codex reads the trust of the root");
         assert!(!trusts(&json!({ "config": {} }), Path::new("/r")));
+    }
+
+    #[test]
+    fn the_skills_of_the_user_come_first_then_those_of_the_plugins_of_all_sessions() {
+        let root = crate::files::test_dir::fresh("codex-global-skills");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        let users = root.join("home/.codex/skills");
+        let plugin = crate::projects::global_mods_dir(&paths).join("tools/skills");
+        for skill in [users.join("style"), plugin.join("style"), plugin.join("rojo")] {
+            fs::create_dir_all(skill).unwrap();
+        }
+        let dir = paths.account_dir("cx");
+        let warnings = prepare_skills(&paths, &dir, "cx");
+        assert_eq!(fs::read_link(dir.join("skills/style")).unwrap(), users.join("style"), "the user's own wins");
+        assert_eq!(fs::read_link(dir.join("skills/rojo")).unwrap(), plugin.join("rojo"));
+        assert!(warnings.iter().any(|warning| warning.contains("left out")), "{warnings:?}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

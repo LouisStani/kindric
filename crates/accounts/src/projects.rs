@@ -301,7 +301,7 @@ pub(crate) fn zone_plugins(paths: &Paths, zone: &str) -> Vec<PathBuf> {
 pub(crate) fn zone_skills(paths: &Paths, zone: &str) -> (Vec<PathBuf>, Vec<String>) {
     let own = shared::skills_in(&project_dir(paths, zone).join(SKILLS));
     let plugins = zone_plugins(paths, zone).into_iter().map(|plugin| (shared::skills_in(&plugin.join(SKILLS)), plugin)).collect();
-    first_of_each_name(zone, "skill", own, plugins, folder_name)
+    first_of_each_name(&format!("of the project {zone}"), "skill", own, plugins, folder_name)
 }
 
 /// The agents the project `zone` gives Codex and OpenCode: its own, then those of its plugins in
@@ -309,12 +309,27 @@ pub(crate) fn zone_skills(paths: &Paths, zone: &str) -> (Vec<PathBuf>, Vec<Strin
 pub(crate) fn zone_agents(paths: &Paths, zone: &str) -> (Vec<PathBuf>, Vec<String>) {
     let own = agents_in(&project_dir(paths, zone).join(AGENTS));
     let plugins = zone_plugins(paths, zone).into_iter().map(|plugin| (agents_in(&plugin.join(AGENTS)), plugin)).collect();
-    first_of_each_name(zone, "agent", own, plugins, agent_name)
+    first_of_each_name(&format!("of the project {zone}"), "agent", own, plugins, agent_name)
+}
+
+/// The skills the plugins of all sessions give Codex and OpenCode, in the order of the plugins, the
+/// first of a folder name winning; and those left out.
+pub(crate) fn global_skills(paths: &Paths) -> (Vec<PathBuf>, Vec<String>) {
+    let plugins = shared::skills_in(&global_mods_dir(paths)).into_iter().map(|plugin| (shared::skills_in(&plugin.join(SKILLS)), plugin)).collect();
+    first_of_each_name("of all sessions", "skill", Vec::new(), plugins, folder_name)
+}
+
+/// The agents of all sessions for Codex and OpenCode: those of `global/agents/`, then those of the
+/// plugins of all sessions, the first of a name winning; and those left out.
+pub(crate) fn global_agents(paths: &Paths) -> (Vec<PathBuf>, Vec<String>) {
+    let own = agents_in(&global_agents_dir(paths));
+    let plugins = shared::skills_in(&global_mods_dir(paths)).into_iter().map(|plugin| (agents_in(&plugin.join(AGENTS)), plugin)).collect();
+    first_of_each_name("of all sessions", "agent", own, plugins, agent_name)
 }
 
 /// `own`, then the items of each plugin, the first of a name winning, with a warning for each one
-/// left out.
-fn first_of_each_name(zone: &str, kind: &str, own: Vec<PathBuf>, plugins: Vec<(Vec<PathBuf>, PathBuf)>, name_of: impl Fn(&Path) -> String) -> (Vec<PathBuf>, Vec<String>) {
+/// left out; `place` says where they come from (`of the project <zone>`, `of all sessions`).
+fn first_of_each_name(place: &str, kind: &str, own: Vec<PathBuf>, plugins: Vec<(Vec<PathBuf>, PathBuf)>, name_of: impl Fn(&Path) -> String) -> (Vec<PathBuf>, Vec<String>) {
     let mut kept: Vec<(String, PathBuf)> = Vec::new();
     let mut warnings = Vec::new();
     let all = own.into_iter().map(|item| (item, None)).chain(plugins.into_iter().flat_map(|(items, plugin)| items.into_iter().map(move |item| (item, Some(plugin.clone())))));
@@ -322,7 +337,7 @@ fn first_of_each_name(zone: &str, kind: &str, own: Vec<PathBuf>, plugins: Vec<(V
         let name = name_of(&item);
         if kept.iter().any(|(taken, _)| *taken == name) {
             let whose = plugin.map_or_else(String::new, |plugin| format!(" of the plugin {}", folder_name(&plugin)));
-            warnings.push(format!("{kind} {name}{whose} of the project {zone} left out for Codex and OpenCode: the project or a plugin before it has one of that name"));
+            warnings.push(format!("{kind} {name}{whose} {place} left out for Codex and OpenCode: one of that name comes before it"));
         } else {
             kept.push((name, item));
         }

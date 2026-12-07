@@ -412,6 +412,8 @@ A session of Codex or OpenCode receives the skills of the projects: kindric link
 
 The plugins of a project (`plugins/<plugin>/`) give Codex and OpenCode their skills, agents and MCP servers, after the project's own and in the order of their folders: the first of a name wins, and one left out says so at launch. A plugin's servers are those of its `.mcp.json` and of `mcpServers` in its `.claude-plugin/plugin.json`, written there or as the paths of files inside the plugin; `${CLAUDE_PLUGIN_ROOT}` is the plugin's folder. They go the same way as the project's own. The rest of a plugin (hooks, commands, output styles) is for Claude Code only.
 
+The plugins of all sessions (`global/plugins/<plugin>/`) give every Codex and OpenCode account their skills and agents, at each launch. Their skills are linked in the account's own `skills/` (`<account>/skills/` for Codex, after those of `~/.codex/skills`; `config/opencode/skills/` for OpenCode), the first of a name winning. Their agents come after those of `global/agents/` and go the way the agents of all sessions go. Their MCP servers do not go to Codex and OpenCode yet.
+
 ## Groups
 
 Accounts belong to groups (since 3.0.0). `all` always exists, and every new account joins it. An open group adds up with the other groups of its members. A closed group keeps its members apart: they can be in no other group.

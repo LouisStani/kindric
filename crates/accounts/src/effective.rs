@@ -181,7 +181,21 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
 fn global_agents(paths: &Paths, account: &str, agent: Agent, directory: &Path, out: &mut Effective) {
     let refusal = project_agents::global_refusal(agent, &paths.account_dir(account));
     let taken = project_agents::given_by_projects(paths, directory, agent);
-    for file in projects::agents_in(&projects::global_agents_dir(paths)) {
+    let (skills, left_out) = projects::global_skills(paths);
+    out.warnings.extend(left_out);
+    for skill in skills {
+        let name = skill.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // Codex reads the user's own skills first, under the same name.
+        let users = paths.codex_root().map(|root| root.join("skills").join(&name)).filter(|own| agent == Agent::Codex && own.exists());
+        let state = match users {
+            Some(own) => State::Blocked(format!("{} comes first", own.display())),
+            None => State::Given,
+        };
+        out.push(Kind::Skill, name, Origin::Global, state);
+    }
+    let (agents, left_out) = projects::global_agents(paths);
+    out.warnings.extend(left_out);
+    for file in agents {
         let name = projects::agent_name(&file);
         let project = || out.items.iter().find(|item| item.kind == Kind::Agent && item.name == name && matches!(item.origin, Origin::Project(_))).map(|item| item.origin.clone());
         let state = if let Some(reason) = &refusal {
@@ -631,6 +645,21 @@ mod tests {
         shared::link_dir(&users, &paths.account_dir("oc").join("config/opencode/agent")).unwrap();
         let got = effective(&paths, "oc", &directory);
         assert!(matches!(find(&got, Kind::Agent, "reviewer", &Origin::Global), State::Blocked(reason) if reason.contains("does not write in")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_skills_of_the_plugins_of_all_sessions_after_the_users_own() {
+        let (root, paths) = setup("global-skills", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        let plugin = projects::global_mods_dir(&paths).join("tools");
+        folder(&plugin.join("skills/rojo"));
+        folder(&plugin.join("skills/style"));
+        folder(&root.join("home/.codex/skills/style"));
+        let directory = root.join("home/Roblox/game/src");
+        let got = effective(&paths, "cx", &directory);
+        assert_eq!(find(&got, Kind::Skill, "rojo", &Origin::Global), &State::Given);
+        assert!(matches!(find(&got, Kind::Skill, "style", &Origin::Global), State::Blocked(reason) if reason.contains("comes first")));
+        assert_eq!(find(&effective(&paths, "oc", &directory), Kind::Skill, "style", &Origin::Global), &State::Given, "OpenCode's folder holds kindric's links only");
         fs::remove_dir_all(root).unwrap();
     }
 
