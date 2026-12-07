@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::agent::Agent;
 use crate::codex;
 use crate::codex_project;
+use crate::project_agents;
 use crate::project_skills;
 use crate::opencode;
 use crate::opencode_project;
@@ -289,12 +290,12 @@ fn codex_project_servers(paths: &Paths, name: &str, codex: &Path, dir: &Path, us
     warnings
 }
 
-/// The skills of the projects of the current directory, linked where Codex and OpenCode read
+/// The skills and agents of the projects of the current directory, linked where Codex and OpenCode read
 /// them, for a session that `user_args` open.
 fn project_skill_links(paths: &Paths, user_args: &[OsString]) -> Vec<String> {
     match session_dir(user_args) {
-        Some(Ok(directory)) => project_skills::links(paths, &directory),
-        Some(Err(error)) => vec![format!("skills of the projects not given: current directory: {error}")],
+        Some(Ok(directory)) => [project_skills::links(paths, &directory), project_agents::links(paths, &directory)].concat(),
+        Some(Err(error)) => vec![format!("skills and agents of the projects not given: current directory: {error}")],
         None => Vec::new(),
     }
 }

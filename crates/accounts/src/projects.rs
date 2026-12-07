@@ -29,6 +29,12 @@ const MCP_FILE: &str = ".mcp.json";
 const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
 /// In kindric's data folder: the plugins put together for the sessions, by account and zone.
 const BUILT_DIR: &str = "plugins-project";
+/// The name a session sees for what every session gets: `global:<agent>`.
+pub const GLOBAL_PLUGIN_NAME: &str = "global";
+/// In kindric's data folder: the plugin `global` put together for the sessions, by account.
+const BUILT_GLOBAL_DIR: &str = "plugins-global";
+/// The agents of a project, or of every session: `<name>.md`, in Claude Code's format.
+pub(crate) const AGENTS: &str = "agents";
 
 /// The folder of what the project of `zone` gives.
 pub fn project_dir(paths: &Paths, zone: &str) -> PathBuf {
@@ -46,41 +52,64 @@ pub fn global_mods_dir(paths: &Paths) -> PathBuf {
     paths.config_dir.join(GLOBAL).join(MODS)
 }
 
-/// The options that give a conversation of `account` in `directory` what its projects hold, the
-/// plugin `project` then each mod, and the global mods after them. A member of a closed group gets
-/// only the projects whose zone names it, as for the memory; the global mods go to every account.
-/// A global mod with the name of a project's mod is left out: the project's copy is the one given.
-pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsString>, Vec<String>) {
-    let (built, mut mods, warnings) = project_plugins(paths, account, directory);
-    let globals: Vec<PathBuf> =
-        shared::skills_in(&global_mods_dir(paths)).into_iter().filter(|global| mods.iter().all(|taken| taken.file_name() != global.file_name())).collect();
-    mods.extend(globals);
-    let args = built.into_iter().chain(mods).flat_map(|dir| [OsString::from("--plugin-dir"), dir.into_os_string()]).collect();
-    (args, warnings)
+/// The folder of the agents kindric gives every Claude Code session, one `<name>.md` each.
+pub fn global_agents_dir(paths: &Paths) -> PathBuf {
+    paths.config_dir.join(GLOBAL).join(AGENTS)
 }
 
-/// What the projects give a conversation of `account` in `directory`: the plugin `project` put
-/// together, if it holds anything, the mods, and what went wrong.
-fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> (Option<PathBuf>, Vec<PathBuf>, Vec<String>) {
+/// The options that give a conversation of `account` in `directory` what its projects hold, the
+/// plugin `project`, then the plugin `global` of the global agents, then each mod of the projects
+/// and the global mods. A member of a closed group gets only the projects whose zone names it, as
+/// for the memory; what is global goes to every account. A global agent or mod with the name of a
+/// project's one is left out: the project's is the one given.
+pub fn plugin_args(paths: &Paths, account: &str, directory: &Path) -> (Vec<OsString>, Vec<String>) {
+    let mut given = project_plugins(paths, account, directory);
+    let global = global_plugin(paths, account, &given.agents, &mut given.warnings);
+    let globals: Vec<PathBuf> =
+        shared::skills_in(&global_mods_dir(paths)).into_iter().filter(|global| given.mods.iter().all(|taken| taken.file_name() != global.file_name())).collect();
+    let args = given
+        .built
+        .into_iter()
+        .chain(global)
+        .chain(given.mods)
+        .chain(globals)
+        .flat_map(|dir| [OsString::from("--plugin-dir"), dir.into_os_string()])
+        .collect();
+    (args, given.warnings)
+}
+
+/// What the projects give a conversation: the plugin `project` put together, if it holds
+/// anything, the names of its agents, the mods, and what went wrong.
+#[derive(Default)]
+struct ProjectPlugins {
+    built: Option<PathBuf>,
+    agents: Vec<String>,
+    mods: Vec<PathBuf>,
+    warnings: Vec<String>,
+}
+
+fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> ProjectPlugins {
     let (Some(home), Some(data_dir)) = (paths.home(), paths.kindric_data_dir()) else {
-        return (None, Vec::new(), Vec::new());
+        return ProjectPlugins::default();
     };
     let memory = match Memory::default_root_for(paths) {
         Ok(root) => Memory::at(root),
-        Err(error) => return (None, Vec::new(), vec![format!("projects not loaded: {error}")]),
+        Err(error) => return ProjectPlugins { warnings: vec![format!("projects not loaded: {error}")], ..ProjectPlugins::default() },
     };
     if !memory.exists() {
-        return (None, Vec::new(), Vec::new());
+        return ProjectPlugins::default();
     }
     let (sources, mut warnings) = sources_in(paths, &memory, home, account, directory);
     let Some((deepest, _)) = sources.first() else {
-        return (None, Vec::new(), warnings);
+        return ProjectPlugins { warnings, ..ProjectPlugins::default() };
     };
     let target = data_dir.join(BUILT_DIR).join(account).join(deepest);
+    let mut agents = Vec::new();
     let built = match assemble(&sources, &target) {
-        Ok((holds, problems)) => {
-            warnings.extend(problems);
-            holds.then_some(target)
+        Ok(assembled) => {
+            warnings.extend(assembled.warnings);
+            agents = assembled.agents;
+            assembled.holds.then_some(target)
         },
         Err(error) => {
             warnings.push(format!("plugin of the projects not loaded: {}: {error}", target.display()));
@@ -89,7 +118,89 @@ fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> (Option<Pa
     };
     let (mods, problems) = mod_dirs(&sources);
     warnings.extend(problems);
-    (built, mods, warnings)
+    ProjectPlugins { built, agents, mods, warnings }
+}
+
+/// Puts together the plugin `global` of `account` from the global agents but those named in
+/// `taken`, the projects' own; none when no agent is left.
+fn global_plugin(paths: &Paths, account: &str, taken: &[String], warnings: &mut Vec<String>) -> Option<PathBuf> {
+    let agents: Vec<PathBuf> = agents_in(&global_agents_dir(paths)).into_iter().filter(|agent| !taken.contains(&agent_name(agent))).collect();
+    if agents.is_empty() {
+        return None;
+    }
+    let target = paths.kindric_data_dir()?.join(BUILT_GLOBAL_DIR).join(account);
+    let built = (|| {
+        let building = start_plugin(&target, GLOBAL_PLUGIN_NAME)?;
+        copy_agents(&building.join(AGENTS), &agents, warnings)?;
+        finish_plugin(&building, &target)
+    })();
+    match built {
+        Ok(()) => Some(target),
+        Err(error) => {
+            warnings.push(format!("global agents not loaded: {}: {error}", target.display()));
+            None
+        },
+    }
+}
+
+/// The agents directly in `dir`, `<name>.md`, sorted; none when it does not exist.
+pub(crate) fn agents_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut agents: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file() && path.extension().is_some_and(|extension| extension == "md"))
+        .collect();
+    agents.sort();
+    agents
+}
+
+/// The name a session knows an agent by: the `name:` of its header, or its file's name without
+/// `.md`.
+pub(crate) fn agent_name(agent: &Path) -> String {
+    let stem = agent.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    match fs::read_to_string(agent) {
+        Ok(text) => crate::project_agents::parse(&stem, &text).name,
+        Err(_) => stem,
+    }
+}
+
+/// Copies `agents` into `dir`: a copy, not a link, so that it reads the same on every system. An
+/// agent that cannot be copied is left out with a warning, the others still come.
+fn copy_agents(dir: &Path, agents: &[PathBuf], warnings: &mut Vec<String>) -> io::Result<()> {
+    if agents.is_empty() {
+        return Ok(());
+    }
+    files::create_private_dir(dir)?;
+    for agent in agents {
+        if let Some(name) = agent.file_name()
+            && let Err(error) = fs::copy(agent, dir.join(name))
+        {
+            warnings.push(format!("agent {} left out: {error}", agent.display()));
+        }
+    }
+    Ok(())
+}
+
+/// A fresh folder beside `target` holding the manifest of a plugin named `name`.
+fn start_plugin(target: &Path, name: &str) -> io::Result<PathBuf> {
+    let folder = target.file_name().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+    // The window starts several sessions at once in one process: the time tells them apart.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_nanos()).unwrap_or_default();
+    let thread = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect::<String>();
+    let building = target.with_file_name(format!(".{folder}.{}.{thread}.{nanos}.tmp", std::process::id()));
+    remove_if_present(&building)?;
+    let manifest = building.join(".claude-plugin");
+    files::create_private_dir(&manifest)?;
+    files::write_atomic(&manifest.join("plugin.json"), &format!("{}\n", serde_json::json!({ "name": name, "version": "0.0.0" })))?;
+    Ok(building)
+}
+
+/// Puts the plugin built in `building` in the place of `target`.
+fn finish_plugin(building: &Path, target: &Path) -> io::Result<()> {
+    remove_if_present(target)?;
+    fs::rename(building, target)
 }
 
 /// The projects `account` receives in `directory`: `(zone, folder of the project)`, the deepest
@@ -120,16 +231,19 @@ fn sources_in(paths: &Paths, memory: &Memory, home: &Path, account: &str, direct
     (sources, warnings)
 }
 
+/// What `assemble` put together: whether it holds anything, the names of its agents, and what
+/// was left out.
+struct Assembled {
+    holds: bool,
+    agents: Vec<String>,
+    warnings: Vec<String>,
+}
+
 /// Puts together in `target` the plugin `project` from `sources`, `(zone, folder)` the deepest
-/// first: links to their skills and their MCP servers in one `.mcp.json`, the first of a name
-/// winning. Whether it holds anything, and what was left out.
-fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<(bool, Vec<String>)> {
-    let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let building = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    remove_if_present(&building)?;
-    let manifest = building.join(".claude-plugin");
-    files::create_private_dir(&manifest)?;
-    files::write_atomic(&manifest.join("plugin.json"), &format!("{}\n", serde_json::json!({ "name": PLUGIN_NAME, "version": "0.0.0" })))?;
+/// first: links to their skills, copies of their agents and their MCP servers in one `.mcp.json`,
+/// the first of a name winning.
+fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<Assembled> {
+    let building = start_plugin(target, PLUGIN_NAME)?;
 
     let skills: Vec<PathBuf> = sources.iter().flat_map(|(_, dir)| shared::skills_in(&dir.join(SKILLS))).collect();
     let mut warnings = shared::link_skills(&building.join(SKILLS), &skills)?;
@@ -141,9 +255,22 @@ fn assemble(sources: &[(String, PathBuf)], target: &Path) -> io::Result<(bool, V
         files::write_atomic(&building.join(MCP_FILE), &format!("{text}\n"))?;
     }
 
-    remove_if_present(target)?;
-    fs::rename(&building, target)?;
-    Ok((!skills.is_empty() || !servers.is_empty(), warnings))
+    let mut agents: Vec<PathBuf> = Vec::new();
+    for (zone, dir) in sources {
+        for agent in agents_in(&dir.join(AGENTS)) {
+            let name = agent_name(&agent);
+            if agents.iter().any(|taken| agent_name(taken) == name) {
+                warnings.push(format!("agent {name} of the project {zone} left out: another agent named {name} comes first ({})", agent.display()));
+            } else {
+                agents.push(agent);
+            }
+        }
+    }
+    copy_agents(&building.join(AGENTS), &agents, &mut warnings)?;
+
+    finish_plugin(&building, target)?;
+    let holds = !skills.is_empty() || !servers.is_empty() || !agents.is_empty();
+    Ok(Assembled { holds, agents: agents.iter().map(|agent| agent_name(agent)).collect(), warnings })
 }
 
 /// The MCP servers of the zone `zone` alone, `${CLAUDE_PLUGIN_ROOT}` read as its folder, and what
@@ -356,6 +483,64 @@ mod tests {
         assert!(plugin_args(&paths, "pro", &root.join("home/Dev")).0.is_empty());
         let (args, _) = plugin_args(&paths, "me", &root.join("home/Pro"));
         assert_eq!(args, vec![OsString::from("--plugin-dir"), built(&paths, "me", "home").into_os_string()], "another account: the zone above");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn agent(dir: &Path, name: &str, description: &str) {
+        write(&dir.join("agents").join(format!("{name}.md")), &format!("---\nname: {name}\ndescription: {description}\n---\nDo it.\n"));
+    }
+
+    #[test]
+    fn the_agents_of_the_projects_come_in_the_plugin_project_the_deepest_winning_and_the_global_ones_after() {
+        let (root, paths) = setup("agents", &["me"]);
+        zone(&root, "roblox", "directory: ~/Roblox");
+        zone(&root, "game", "directory: ~/Roblox/game");
+        agent(&project_dir(&paths, "roblox"), "tester", "roblox");
+        agent(&project_dir(&paths, "roblox"), "builder", "roblox");
+        agent(&project_dir(&paths, "game"), "tester", "game");
+        write(&project_dir(&paths, "game").join("agents").join("notes.txt"), "not an agent");
+        let global = global_agents_dir(&paths);
+        assert_eq!(global, paths.config_dir.join("global").join("agents"));
+        agent(&paths.config_dir.join("global"), "reviewer", "global");
+        agent(&paths.config_dir.join("global"), "builder", "global");
+
+        let (args, warnings) = plugin_args(&paths, "me", &root.join("home/Roblox/game/src"));
+
+        let plugin = built(&paths, "me", "game");
+        let global_plugin = paths.kindric_data_dir().unwrap().join(BUILT_GLOBAL_DIR).join("me");
+        assert_eq!(args, vec![OsString::from("--plugin-dir"), plugin.clone().into_os_string(), "--plugin-dir".into(), global_plugin.clone().into_os_string()]);
+        assert_eq!(fs::read_to_string(plugin.join("agents/tester.md")).unwrap(), "---\nname: tester\ndescription: game\n---\nDo it.\n", "the deeper project wins");
+        assert!(plugin.join("agents/builder.md").is_file());
+        assert!(!plugin.join("agents/notes.txt").exists(), "only .md files are agents");
+        assert!(warnings.iter().any(|warning| warning.starts_with("agent tester of the project roblox left out: another agent named tester comes first")), "{warnings:?}");
+        let manifest: Value = serde_json::from_str(&fs::read_to_string(global_plugin.join(".claude-plugin/plugin.json")).unwrap()).unwrap();
+        assert_eq!(manifest["name"], "global");
+        assert!(global_plugin.join("agents/reviewer.md").is_file());
+        assert!(!global_plugin.join("agents/builder.md").exists(), "a project's agent of the same name wins");
+
+        let (elsewhere, warnings) = plugin_args(&paths, "me", &root.join("home/elsewhere"));
+        assert_eq!(elsewhere, vec![OsString::from("--plugin-dir"), global_plugin.clone().into_os_string()], "outside every project");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(global_plugin.join("agents/builder.md").is_file(), "no project to win there");
+
+        fs::remove_dir_all(&global).unwrap();
+        assert!(plugin_args(&paths, "me", &root.join("home/elsewhere")).0.is_empty(), "no global agent, no plugin global");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_is_known_by_the_name_of_its_header_and_two_of_one_name_give_one() {
+        let (root, paths) = setup("agent-names", &["me"]);
+        zone(&root, "api", "directory: ~/api");
+        write(&project_dir(&paths, "api").join("agents/a.md"), "---\nname: tester\ndescription: first\n---\n");
+        write(&project_dir(&paths, "api").join("agents/b.md"), "---\nname: tester\ndescription: second\n---\n");
+        write(&project_dir(&paths, "api").join("agents/c.md"), "no header\n");
+        assert_eq!(agent_name(&project_dir(&paths, "api").join("agents/a.md")), "tester");
+        assert_eq!(agent_name(&project_dir(&paths, "api").join("agents/c.md")), "c");
+        let (_, warnings) = plugin_args(&paths, "me", &root.join("home/api"));
+        let plugin = built(&paths, "me", "api");
+        assert!(plugin.join("agents/a.md").is_file() && !plugin.join("agents/b.md").exists(), "one agent named tester");
+        assert!(warnings.iter().any(|warning| warning.contains("another agent named tester comes first")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }
 
