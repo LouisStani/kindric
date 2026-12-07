@@ -797,7 +797,9 @@ mod tests {
         skill(&paths, "game", "luau");
         agent(&project, "tester", "the project's");
         write(&project.join(MCP_FILE), r#"{"mcpServers": {"studio": {"command": "studio"}}}"#);
-        let (lint, tools) = (project.join("plugins/lint"), project.join("plugins/tools"));
+        // One component at a time: on Windows, `join("plugins/lint")` mixes separators where the
+        // folders read from disk do not.
+        let (lint, tools) = (project.join("plugins").join("lint"), project.join("plugins").join("tools"));
         write(&lint.join("skills/luau/SKILL.md"), "---\nname: luau\ndescription: lint's\n---\n");
         write(&lint.join("skills/style/SKILL.md"), "---\nname: style\ndescription: lint's\n---\n");
         agent(&lint, "tester", "lint's");

@@ -763,7 +763,7 @@ mod tests {
     #[test]
     fn codex_and_opencode_get_the_skills_agents_and_servers_of_the_plugins_of_a_project_as_laid() {
         let (root, paths) = setup("plugin-pieces", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
-        let tools = project_dir(&paths, "game").join("plugins/tools");
+        let tools = project_dir(&paths, "game").join("plugins").join("tools");
         folder(&tools.join("skills/rojo"));
         write(&tools.join("agents/builder.md"), "---\ndescription: builds\n---\nBuild.\n");
         write(&tools.join(MCP_FILE), r#"{"place": {"command": "${CLAUDE_PLUGIN_ROOT}/place"}}"#);
@@ -784,8 +784,8 @@ mod tests {
         let game = root.join("home/Roblox/game");
         assert!(game.join(".agents/skills/rojo/SKILL.md").is_file(), "the plugin's skill is linked");
         assert!(game.join(".codex/agents/builder.toml").is_file() && game.join(".opencode/agent/builder.md").is_file());
-        let config = fs::read_to_string(game.join(".codex/config.toml")).unwrap();
-        assert!(config.contains(&format!("{}/place", tools.to_string_lossy())), "{config}");
+        let config: toml::Value = toml::from_str(&fs::read_to_string(game.join(".codex/config.toml")).unwrap()).unwrap();
+        assert_eq!(config["mcp_servers"]["place"]["command"].as_str(), Some(format!("{}/place", tools.to_string_lossy()).as_str()), "read as TOML: Windows' backslashes are escaped in the text");
 
         fs::remove_dir_all(&tools).unwrap();
         project_skills::links(&paths, &directory);
