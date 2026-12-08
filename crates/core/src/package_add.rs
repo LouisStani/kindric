@@ -125,8 +125,8 @@ fn result(name: String, verdict: Verdict, account: &str, review: Option<&Package
 }
 
 /// Installs `server`'s package, checks it, has it read on `account` and puts it in the project
-/// `zone` when the verdict is « safe ».
-pub fn add(paths: &Paths, account: &str, zone: &str, server: &RegistryServer) -> io::Result<ServerAddResult> {
+/// `zone`, or in all sessions when it is none, when the verdict is « safe ».
+pub fn add(paths: &Paths, account: &str, zone: Option<&str>, server: &RegistryServer) -> io::Result<ServerAddResult> {
     let launch = package_to_add(server).map_err(|why| other(format!("{} cannot be added: {why}", server.name)))?;
     let key = server_key(&server.name);
     added_servers::check(paths, zone, &key, &server.name).map_err(library)?;
@@ -241,7 +241,7 @@ mod tests {
         let paths = Paths::from_roots(root.join("config"), root.join("data"), home);
         fs::create_dir_all(&paths.config_dir).unwrap();
         let started = std::time::Instant::now();
-        let result = crate::registry_add::add(&paths, &account, "kindric", "io.github.Oncorporation/filesystem-server", "0.1.4").unwrap();
+        let result = crate::registry_add::add(&paths, &account, Some("kindric"), "io.github.Oncorporation/filesystem-server", "0.1.4").unwrap();
         println!("{:?}\n{}", started.elapsed(), serde_json::to_string_pretty(&result).unwrap());
         if result.installed {
             let (servers, warnings) = kindric_accounts::projects::zone_servers(&paths, "kindric");

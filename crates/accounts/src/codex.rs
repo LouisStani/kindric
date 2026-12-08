@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::error::{Result, fail};
 use crate::files;
@@ -844,14 +844,20 @@ pub fn project_trust_warning(codex: &Path, dir: &Path, account: &str, directory:
     }
 }
 
-/// The skills of the Codex account `name` in `dir`: those of `~/.codex/skills`, as links in
-/// `<dir>/skills`, where Codex reads them. The links to the skills of groups, before 4.0.0, go. The
-/// link of 2.x to `~/.codex/skills` gives way to this folder.
+/// The skills of the Codex account `name` in `dir`: those of `~/.codex/skills`, then those of the
+/// plugins of all sessions, as links in `<dir>/skills`, where Codex reads them; the first of a name
+/// wins. The links to the skills of groups, before 4.0.0, go. The link of 2.x to
+/// `~/.codex/skills` gives way to this folder.
 fn prepare_skills(paths: &Paths, dir: &Path, name: &str) -> Vec<String> {
     let folder = dir.join("skills");
-    let skills = paths.codex_root().map(|root| shared::skills_in(&root.join("skills"))).unwrap_or_default();
+    let mut skills = paths.codex_root().map(|root| shared::skills_in(&root.join("skills"))).unwrap_or_default();
+    let (global, mut warnings) = crate::projects::global_skills(paths);
+    skills.extend(global);
     match shared::remove_link(&folder).and_then(|_| shared::link_skills(&folder, &skills)) {
-        Ok(warnings) => warnings,
+        Ok(problems) => {
+            warnings.extend(problems);
+            warnings
+        },
         Err(error) => vec![format!("skills of {name} not linked: {error}")],
     }
 }
@@ -862,7 +868,9 @@ fn prepare_skills(paths: &Paths, dir: &Path, name: &str) -> Vec<String> {
 pub fn prepare_kindric(paths: &Paths, codex: &Path, dir: &Path, name: &str, isolated: bool) -> Vec<String> {
     let mut warnings = prepare_skills(paths, dir, name);
     warnings.extend(prepare_hooks(codex, dir, &kindric_hooks(usage::kindric_hooks())));
-    warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), isolated));
+    let (global, problems) = crate::projects::global_servers(paths);
+    warnings.extend(problems);
+    warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), isolated, &global));
     let overview = paths.kindric_data_dir().map(|data| data.join("overview"));
     warnings.extend(overview.map(|overview| prepare_overview(codex, dir, &overview)).unwrap_or_default());
     warnings
@@ -933,19 +941,22 @@ fn mcp_mark(dir: &Path) -> PathBuf {
     dir.join(".kindric-mcp")
 }
 
-/// What `.kindric-mcp` remembers: the fingerprint of the servers declared, and the names of the
-/// servers of groups declared from 3.0.0 to 4.0.0, to take them out. Before 3.0.0 it held the
-/// fingerprint alone, which reads as a mark without servers of groups.
+/// What `.kindric-mcp` remembers: the fingerprint of the servers declared, the names of the
+/// servers of groups declared from 3.0.0 to 4.0.0, to take them out, and the names of the servers
+/// of the plugins of all sessions it declared, to take them out once they go. Before 3.0.0 it held
+/// the fingerprint alone, which reads as a mark without servers of groups.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct McpMark {
     fingerprint: String,
     #[serde(default)]
     servers: Vec<String>,
+    #[serde(default)]
+    global: Vec<String>,
 }
 
 fn read_mark(dir: &Path) -> McpMark {
     match fs::read_to_string(mcp_mark(dir)) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or(McpMark { fingerprint: text, servers: Vec::new() }),
+        Ok(text) => serde_json::from_str(&text).unwrap_or(McpMark { fingerprint: text, ..McpMark::default() }),
         Err(_) => McpMark::default(),
     }
 }
@@ -980,41 +991,107 @@ fn removal_edits(declared: &[String]) -> Vec<Value> {
     declared.iter().map(|name| json!({ "keyPath": format!("mcp_servers.{name}"), "value": null, "mergeStrategy": "replace" })).collect()
 }
 
+/// The servers the account in `dir` declares in its `config.toml`, whoever wrote them.
+fn account_server_names(dir: &Path) -> std::result::Result<Vec<String>, String> {
+    let file = dir.join("config.toml");
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    let config: toml::Table = toml::from_str(&text).map_err(|error| format!("{}: {}", file.display(), error.message()))?;
+    Ok(config.get("mcp_servers").and_then(toml::Value::as_table).map(|servers| servers.keys().cloned().collect()).unwrap_or_default())
+}
+
+/// `config` of the server `name`, in Claude Code's format, as Codex's configuration holds it, and the
+/// fields Codex has no place for.
+fn codex_server(name: &str, config: &Value) -> std::result::Result<(Value, Vec<String>), String> {
+    let (text, ignored) = crate::codex_project::server_toml(name, config)?;
+    let table: toml::Table = toml::from_str(&text).map_err(|error| error.message().to_string())?;
+    let server = table.get("mcp_servers").and_then(|servers| servers.get(name)).ok_or("not converted")?;
+    Ok((serde_json::to_value(server).map_err(|error| error.to_string())?, ignored))
+}
+
+/// The edits that declare `servers`, those of the plugins of all sessions, in the account in `dir`;
+/// the names they declare; and the warnings. A server of the account of the same name that kindric
+/// did not declare (`declared`) keeps its place: Codex would mix the two, field by field.
+fn global_edits(dir: &Path, servers: &Map<String, Value>, declared: &[String]) -> (Vec<Value>, Vec<String>, Vec<String>) {
+    let (mut edits, mut names, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+    if servers.is_empty() {
+        return (edits, names, warnings);
+    }
+    let own = match account_server_names(dir) {
+        Ok(own) => own,
+        Err(error) => return (edits, names, vec![format!("MCP servers of all sessions not given to Codex: {error}")]),
+    };
+    for (name, config) in servers {
+        let left_out = |reason: &str| format!("MCP server {name} of all sessions not given to Codex: {reason}");
+        if !name.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_".contains(letter)) {
+            warnings.push(left_out("Codex's configuration takes letters, digits, - and _ in a name"));
+        } else if name == MESSAGES_SERVER || (own.contains(name) && !declared.contains(name)) {
+            warnings.push(left_out("the account has a server of that name"));
+        } else {
+            match codex_server(name, config) {
+                Ok((value, ignored)) => {
+                    warnings.extend(ignored.into_iter().map(|field| format!("field {field} of the MCP server {name} left out for Codex")));
+                    edits.push(json!({ "keyPath": format!("mcp_servers.{name}"), "value": value, "mergeStrategy": "replace" }));
+                    names.push(name.clone());
+                },
+                Err(reason) => warnings.push(left_out(&reason)),
+            }
+        }
+    }
+    (edits, names, warnings)
+}
+
+/// Which of `servers`, those of the plugins of all sessions, `prepare_mcp` declares in the account
+/// in `dir`, and why the others are not: as the launch decides.
+pub(crate) fn global_server_names(dir: &Path, servers: &Map<String, Value>) -> (Vec<String>, Vec<String>) {
+    let (_, names, warnings) = global_edits(dir, servers, &read_mark(dir).global);
+    (names, warnings)
+}
+
 fn fingerprint_of(edits: &[Value]) -> String {
     shared::fingerprint(Value::Array(edits.to_vec()).to_string().as_bytes())
 }
 
 /// Declares in the Codex account `name` in `dir` kindric's MCP server (messages between sessions,
-/// artifacts), and takes out the servers of groups declared before 4.0.0, through its daemon or an
+/// artifacts) and `global`, the servers of the plugins of all sessions, and takes out the servers
+/// of groups declared before 4.0.0 and those of all sessions that went, through its daemon or an
 /// app server: Codex writes its own `config.toml`. kindric's server
 /// is left out for an isolated account, whose sessions take no part in messages, and without a
 /// `kindric` that runs it. Returns what went wrong, as warnings: a session without the servers
 /// still works.
-pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>, isolated: bool) -> Vec<String> {
+pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>, isolated: bool, global: &Map<String, Value>) -> Vec<String> {
     let kindric = kindric.filter(|_| !isolated);
     let mark = read_mark(dir);
-    if mark.servers.is_empty() && mark.fingerprint == fingerprint_of(&mcp_edits(kindric, name)) {
-        return Vec::new();
+    let (global, global_names, mut warnings) = global_edits(dir, global, &mark.global);
+    let gone: Vec<String> = mark.global.iter().filter(|declared| !global_names.contains(declared)).cloned().collect();
+    let unchanged = [mcp_edits(kindric, name), global.clone()].concat();
+    if mark.servers.is_empty() && gone.is_empty() && mark.fingerprint == fingerprint_of(&unchanged) {
+        return warnings;
     }
     // Declared without kindric's server when it cannot run: the mark then differs, and it is tried
     // again at the next launch.
-    let wanted = mcp_edits(kindric.filter(|kindric| usage::runs_mcp_for(kindric, name)), name);
+    let wanted = [mcp_edits(kindric.filter(|kindric| usage::runs_mcp_for(kindric, name)), name), global].concat();
     let mut edits = wanted.clone();
     edits.extend(removal_edits(&mark.servers));
+    edits.extend(removal_edits(&gone));
     if edits.is_empty() {
-        return Vec::new();
+        return warnings;
     }
     let declared = app_server(codex, dir)
         .and_then(|mut server| server.request("config/batchWrite", json!({ "edits": edits, "reloadUserConfig": true })).map(|_| ()));
     if let Err(error) = declared {
-        return vec![format!("MCP servers not declared to Codex: {error}")];
+        warnings.push(format!("MCP servers not declared to Codex: {error}"));
+        return warnings;
     }
-    let done = McpMark { fingerprint: fingerprint_of(&wanted), servers: Vec::new() };
+    let done = McpMark { fingerprint: fingerprint_of(&wanted), servers: Vec::new(), global: global_names };
     let text = serde_json::to_string(&done).unwrap_or_default();
-    match files::write_atomic(&mcp_mark(dir), &text) {
-        Ok(()) => Vec::new(),
-        Err(error) => vec![format!("{}: {error}", mcp_mark(dir).display())],
+    if let Err(error) = files::write_atomic(&mcp_mark(dir), &text) {
+        warnings.push(format!("{}: {error}", mcp_mark(dir).display()));
     }
+    warnings
 }
 
 #[cfg(test)]
@@ -1029,6 +1106,23 @@ mod tests {
         assert!(!trusts(&read, Path::new("/u")));
         assert!(!trusts(&read, Path::new("/r/sub")), "Codex reads the trust of the root");
         assert!(!trusts(&json!({ "config": {} }), Path::new("/r")));
+    }
+
+    #[test]
+    fn the_skills_of_the_user_come_first_then_those_of_the_plugins_of_all_sessions() {
+        let root = crate::files::test_dir::fresh("codex-global-skills");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        let users = root.join("home/.codex/skills");
+        let plugin = crate::projects::global_mods_dir(&paths).join("tools/skills");
+        for skill in [users.join("style"), plugin.join("style"), plugin.join("rojo")] {
+            fs::create_dir_all(skill).unwrap();
+        }
+        let dir = paths.account_dir("cx");
+        let warnings = prepare_skills(&paths, &dir, "cx");
+        assert_eq!(fs::read_link(dir.join("skills/style")).unwrap(), users.join("style"), "the user's own wins");
+        assert_eq!(fs::read_link(dir.join("skills/rojo")).unwrap(), plugin.join("rojo"));
+        assert!(warnings.iter().any(|warning| warning.contains("left out")), "{warnings:?}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1079,9 +1173,60 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kindric-codex-mcp-{}", std::process::id()));
         // Neither reaches Codex: a missing program would otherwise come back as a warning.
         let codex = Path::new("/nonexistent/codex");
-        assert!(prepare_mcp(codex, &dir, "cx", Some(Path::new("/usr/bin/kindric")), true).is_empty());
-        assert!(prepare_mcp(codex, &dir, "cx", None, false).is_empty());
+        assert!(prepare_mcp(codex, &dir, "cx", Some(Path::new("/usr/bin/kindric")), true, &Map::new()).is_empty());
+        assert!(prepare_mcp(codex, &dir, "cx", None, false, &Map::new()).is_empty());
         assert!(!mcp_mark(&dir).exists());
+    }
+
+    #[test]
+    fn the_servers_of_all_sessions_are_declared_in_codexs_format_but_those_the_account_has() {
+        let dir = crate::files::test_dir::fresh("codex-global-mcp");
+        fs::write(dir.join("config.toml"), "[mcp_servers.db]\ncommand = \"mine\"\n[mcp_servers.web]\nurl = \"https://old\"\n").unwrap();
+        let servers: Map<String, Value> = serde_json::from_value(json!({
+            "lint": {"command": "/p/lint", "args": ["-v"], "env": {"LEVEL": "2"}},
+            "web": {"type": "http", "url": "https://web", "headers": {"X-Key": "k"}},
+            "db": {"command": "theirs"},
+            "kindric": {"command": "other"},
+            "a.b": {"command": "dotted"},
+            "old": {"type": "sse", "url": "https://sse"},
+        }))
+        .unwrap();
+        let (edits, names, warnings) = global_edits(&dir, &servers, &["web".to_string()]);
+        assert_eq!(names, ["lint", "web"], "web was declared by kindric before: it is kindric's own");
+        assert_eq!(edits[0], json!({"keyPath": "mcp_servers.lint", "value": {"command": "/p/lint", "args": ["-v"], "env": {"LEVEL": "2"}}, "mergeStrategy": "replace"}));
+        assert_eq!(edits[1]["value"], json!({"url": "https://web", "http_headers": {"X-Key": "k"}}));
+        for left_out in ["MCP server db of all sessions", "MCP server kindric of all sessions", "MCP server a.b of all sessions", "MCP server old of all sessions"] {
+            assert!(warnings.iter().any(|warning| warning.starts_with(left_out)), "{left_out} in {warnings:?}");
+        }
+        assert_eq!(global_edits(&dir, &Map::new(), &[]), (Vec::new(), Vec::new(), Vec::new()), "nothing read without servers");
+        fs::write(mcp_mark(&dir), r#"{"fingerprint": "f", "servers": ["all-echo"]}"#).unwrap();
+        assert_eq!(read_mark(&dir).global, Vec::<String>::new(), "a mark of 4.x declared none");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Against the real Codex, in a throwaway account: `cargo test -p kindric-accounts --lib
+    /// real_codex -- --ignored`.
+    #[test]
+    #[ignore = "runs the codex of the machine"]
+    fn real_codex_declares_then_takes_out_a_server_of_all_sessions() {
+        let codex = require_codex().unwrap();
+        let dir = crate::files::test_dir::fresh("codex-real-global-mcp");
+        let servers: Map<String, Value> =
+            serde_json::from_value(json!({"lint": {"command": "/p/lint", "args": ["-v"], "env": {"LEVEL": "2"}}, "web": {"type": "http", "url": "https://web", "headers": {"X-Key": "k"}}}))
+                .unwrap();
+        let warnings = prepare_mcp(&codex, &dir, "cx", None, true, &servers);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let config: toml::Table = toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
+        assert_eq!(config["mcp_servers"]["lint"]["env"]["LEVEL"].as_str(), Some("2"), "{config}");
+        assert_eq!(config["mcp_servers"]["web"]["http_headers"]["X-Key"].as_str(), Some("k"), "{config}");
+        assert_eq!(read_mark(&dir).global, ["lint", "web"]);
+
+        let fewer: Map<String, Value> = servers.iter().filter(|(name, _)| *name == "web").map(|(name, config)| (name.clone(), config.clone())).collect();
+        assert!(prepare_mcp(&codex, &dir, "cx", None, true, &fewer).is_empty());
+        let config: toml::Table = toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
+        assert!(config["mcp_servers"].get("lint").is_none(), "taken out once it went: {config}");
+        assert_eq!(read_mark(&dir).global, ["web"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1101,7 +1246,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kindric-codex-mark-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(mcp_mark(&dir), "0123abcd").unwrap();
-        assert_eq!(read_mark(&dir), McpMark { fingerprint: "0123abcd".into(), servers: Vec::new() });
+        assert_eq!(read_mark(&dir), McpMark { fingerprint: "0123abcd".into(), ..McpMark::default() });
         let kindric = Some(Path::new("/usr/bin/kindric"));
         assert_eq!(
             fingerprint_of(&mcp_edits(kindric, "cx")),

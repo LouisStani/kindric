@@ -11,6 +11,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::added_servers;
 use crate::agent::{self, Agent};
 use crate::codex_project::{self, Spot, agent_accounts, refused, spot};
 use crate::groups;
@@ -142,7 +143,9 @@ fn memory_skills(memory: &Memory, home: &Path, directory: &Path, reader: Reader,
 }
 
 /// The projects as the plugin `project` and the mods, the deepest first winning a name, then the
-/// global agents and mods, a project's one of the same name winning.
+/// global agents, servers kindric added to all sessions and mods, a project's one of the same name
+/// winning. Whether an added server answers as reviewed is known at the start only: one already
+/// found answering otherwise is said.
 fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Effective) {
     let (sources, warnings) = projects::sources(paths, account, directory);
     out.warnings.extend(warnings);
@@ -170,6 +173,11 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
     for agent in projects::agents_in(&projects::global_agents_dir(paths)) {
         push_global(out, Kind::Agent, projects::agent_name(&agent));
     }
+    let held = held_global_servers(paths, &Map::new(), out);
+    match added_servers::read(paths, None) {
+        Ok(added) => added.added.into_keys().filter(|name| !held.contains(name)).for_each(|name| push_global(out, Kind::Mcp, name)),
+        Err(error) => out.warnings.push(format!("MCP servers kindric added to all sessions left out: {error}")),
+    }
     for name in folder_names(&projects::global_mods_dir(paths)) {
         push_global(out, Kind::Mod, name);
     }
@@ -181,7 +189,22 @@ fn claude_projects(paths: &Paths, account: &str, directory: &Path, out: &mut Eff
 fn global_agents(paths: &Paths, account: &str, agent: Agent, directory: &Path, out: &mut Effective) {
     let refusal = project_agents::global_refusal(agent, &paths.account_dir(account));
     let taken = project_agents::given_by_projects(paths, directory, agent);
-    for file in projects::agents_in(&projects::global_agents_dir(paths)) {
+    let (skills, left_out) = projects::global_skills(paths);
+    out.warnings.extend(left_out);
+    for skill in skills {
+        let name = skill.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // Codex reads the user's own skills first, under the same name.
+        let users = paths.codex_root().map(|root| root.join("skills").join(&name)).filter(|own| agent == Agent::Codex && own.exists());
+        let state = match users {
+            Some(own) => State::Blocked(format!("{} comes first", own.display())),
+            None => State::Given,
+        };
+        out.push(Kind::Skill, name, Origin::Global, state);
+    }
+    global_servers(paths, account, agent, out);
+    let (agents, left_out) = projects::global_agents(paths);
+    out.warnings.extend(left_out);
+    for file in agents {
         let name = projects::agent_name(&file);
         let project = || out.items.iter().find(|item| item.kind == Kind::Agent && item.name == name && matches!(item.origin, Origin::Project(_))).map(|item| item.origin.clone());
         let state = if let Some(reason) = &refusal {
@@ -197,6 +220,49 @@ fn global_agents(paths: &Paths, account: &str, agent: Agent, directory: &Path, o
         };
         out.push(Kind::Agent, name, Origin::Global, state);
     }
+}
+
+/// The MCP servers of all sessions for an account of Codex or OpenCode, those kindric added and those
+/// of the plugins, as the launch writes them in the account's configuration. Codex's configuration
+/// is the account's whatever the folder: a project's server of the same name gives way there.
+/// OpenCode reads a project's own over the account's.
+fn global_servers(paths: &Paths, account: &str, agent: Agent, out: &mut Effective) {
+    let (servers, problems) = projects::global_servers(paths);
+    out.warnings.extend(problems);
+    held_global_servers(paths, &servers, out);
+    let dir = paths.account_dir(account);
+    let (given, reasons) = if agent == Agent::Codex {
+        crate::codex::global_server_names(&dir, &servers)
+    } else {
+        let (converted, reasons) = crate::opencode::opencode_servers(&servers);
+        (converted.keys().cloned().collect(), reasons)
+    };
+    let users = agent == Agent::OpenCode && !crate::opencode::config_is_kindrics(&dir);
+    for name in servers.keys() {
+        let project = out.items.iter().find(|item| item.kind == Kind::Mcp && item.name == *name && matches!(item.origin, Origin::Project(_))).map(|item| item.origin.clone());
+        let state = if !given.contains(name) {
+            let reason = reasons.iter().find(|reason| reason.contains(&format!("server {name} "))).cloned().unwrap_or_else(|| "not converted".into());
+            State::Blocked(reason)
+        } else if users {
+            State::Blocked("the account's opencode.json was changed by you: kindric no longer writes in it".into())
+        } else if let (Agent::OpenCode, Some(origin)) = (agent, project) {
+            State::Shadowed(origin)
+        } else {
+            State::Given
+        };
+        out.push(Kind::Mcp, name.clone(), Origin::Global, state);
+    }
+}
+
+/// The servers kindric added to all sessions found answering otherwise than when they were
+/// reviewed, but those in `given`, blocked until reviewed again; their names.
+fn held_global_servers(paths: &Paths, given: &Map<String, Value>, out: &mut Effective) -> Vec<String> {
+    let added = added_servers::read(paths, None).unwrap_or_default();
+    let held: Vec<String> = added.added.into_iter().filter(|(name, origin)| origin.changed.is_some() && !given.contains_key(name)).map(|(name, _)| name).collect();
+    for name in &held {
+        out.push(Kind::Mcp, name.clone(), Origin::Global, State::Blocked("it answers otherwise than when it was reviewed: review it again in the marketplace".into()));
+    }
+    held
 }
 
 /// Given, or shadowed by a project that gave the name.
@@ -231,20 +297,24 @@ fn agent_projects(paths: &Paths, memory: &Memory, home: &Path, directory: &Path,
 }
 
 /// What a session of Codex or OpenCode gets of the project of `holder`, through the links laid in
-/// its folder: each skill and server with its state. A project gives these agents no mod.
+/// its folder: each skill, agent and server with its state, those of its plugins after its own; a
+/// plugin itself is not given.
 fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<String>) {
     let readers_of_skills = agent_accounts(paths, &[Agent::Codex, Agent::OpenCode]).unwrap_or_default();
     let readers_of_servers = agent_accounts(paths, &[agent]).unwrap_or_default();
     let source = project_dir(paths, &holder.zone);
     let origin = || Origin::Project(holder.zone.clone());
     let mut items = Vec::new();
-    for skill in folder_names(&source.join("skills")) {
-        let state = link_state(holder, &readers_of_skills, &project_skills::skill_link(&holder.folder, &skill), |link| {
-            project_skills::is_ours(link, &source.join("skills"))
-        });
+    let mut warnings = Vec::new();
+    let (skills, left_out) = projects::zone_skills(paths, &holder.zone);
+    warnings.extend(left_out);
+    for skill in skills.iter().filter_map(|skill| skill.file_name().map(|name| name.to_string_lossy().into_owned())) {
+        let state = link_state(holder, &readers_of_skills, &project_skills::skill_link(&holder.folder, &skill), |link| project_skills::is_ours(link, &source));
         items.push(Item { kind: Kind::Skill, name: skill, origin: origin(), state });
     }
-    for file in projects::agents_in(&source.join(projects::AGENTS)) {
+    let (agents, left_out) = projects::zone_agents(paths, &holder.zone);
+    warnings.extend(left_out);
+    for file in agents {
         let name = projects::agent_name(&file);
         let state = match project_agents::agent_spot(paths, &holder.folder, &holder.zone, agent, &name) {
             None => State::Blocked("kindric has no data folder".into()),
@@ -255,10 +325,8 @@ fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<
         };
         items.push(Item { kind: Kind::Agent, name, origin: origin(), state });
     }
-    let servers = match servers_in(&source) {
-        Ok(servers) => servers,
-        Err(error) => return (items, vec![format!("MCP servers of the project {} left out: {error}", holder.zone)]),
-    };
+    let (servers, problems) = projects::zone_servers(paths, &holder.zone);
+    warnings.extend(problems);
     let spot_of = if agent == Agent::Codex { codex_project::codex_spot } else { opencode_project::opencode_spot };
     for (name, config) in &servers {
         let converted = if agent == Agent::Codex {
@@ -276,7 +344,7 @@ fn agent_items(paths: &Paths, holder: &Holder, agent: Agent) -> (Vec<Item>, Vec<
         };
         items.push(Item { kind: Kind::Mcp, name: name.clone(), origin: origin(), state });
     }
-    (items, Vec::new())
+    (items, warnings)
 }
 
 /// What each agent gets of an item of a project: `None` when no account runs that agent.
@@ -412,7 +480,7 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
             items.push(ProjectItem { kind: Kind::Agent, name: projects::agent_name(&agent), covers: None, reach: claude_reach() });
         }
         for name in folder_names(&source.join(projects::MODS)) {
-            let blocked = || Some(State::Blocked("a project gives no mod to this agent".into()));
+            let blocked = || Some(State::Blocked("only its skills, MCP servers and agents, given as the project's own; its hooks and commands are for Claude Code".into()));
             items.push(ProjectItem { kind: Kind::Mod, name, covers: None, reach: Reach { claude: Some(claude_state.clone()), codex: blocked(), opencode: blocked() } });
         }
         // The links go in the folder of the zone that holds the session: each folder counts, the
@@ -629,6 +697,101 @@ mod tests {
         shared::link_dir(&users, &paths.account_dir("oc").join("config/opencode/agent")).unwrap();
         let got = effective(&paths, "oc", &directory);
         assert!(matches!(find(&got, Kind::Agent, "reviewer", &Origin::Global), State::Blocked(reason) if reason.contains("does not write in")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_skills_of_the_plugins_of_all_sessions_after_the_users_own() {
+        let (root, paths) = setup("global-skills", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        let plugin = projects::global_mods_dir(&paths).join("tools");
+        folder(&plugin.join("skills/rojo"));
+        folder(&plugin.join("skills/style"));
+        folder(&root.join("home/.codex/skills/style"));
+        let directory = root.join("home/Roblox/game/src");
+        let got = effective(&paths, "cx", &directory);
+        assert_eq!(find(&got, Kind::Skill, "rojo", &Origin::Global), &State::Given);
+        assert!(matches!(find(&got, Kind::Skill, "style", &Origin::Global), State::Blocked(reason) if reason.contains("comes first")));
+        assert_eq!(find(&effective(&paths, "oc", &directory), Kind::Skill, "style", &Origin::Global), &State::Given, "OpenCode's folder holds kindric's links only");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_servers_added_to_all_sessions_are_said_for_every_program_one_answering_otherwise_blocked() {
+        let (root, paths) = setup("global-added", &[("me", Agent::ClaudeCode), ("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        let program = root.join("bin").join("server");
+        write(&program, "#!run");
+        for name in ["weather", "maps"] {
+            let origin = added_servers::Origin { registry: format!("ai.example/{name}"), version: "1.0.0".into(), account: "me".into(), reviewed_at: 1, answer: "f".into(), listed: String::new(), changed: None };
+            added_servers::add(&paths, None, name, json!({ "type": "stdio", "command": program.to_string_lossy() }), origin).unwrap();
+        }
+        let file = projects::global_dir(&paths).join(added_servers::FILE);
+        let mut added: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        added["added"]["maps"]["changed"] = json!({ "at": 2, "blocked": false });
+        fs::write(&file, added.to_string()).unwrap();
+        let directory = root.join("home/elsewhere");
+        for account in ["me", "cx", "oc"] {
+            let got = effective(&paths, account, &directory);
+            assert_eq!(find(&got, Kind::Mcp, "weather", &Origin::Global), &State::Given, "{account}");
+            assert!(matches!(find(&got, Kind::Mcp, "maps", &Origin::Global), State::Blocked(reason) if reason.contains("answers otherwise")), "{account}");
+            assert_eq!(got.items.iter().filter(|item| item.name == "maps").count(), 1, "{account}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_servers_of_the_plugins_of_all_sessions_in_the_account() {
+        let (root, paths) = setup("global-servers", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        write(&projects::global_mods_dir(&paths).join("tools").join(MCP_FILE), r#"{"lint": {"command": "lint"}, "db": {"command": "db"}, "old": {"type": "sse", "url": "u"}}"#);
+        write(&paths.account_dir("cx").join("config.toml"), "[mcp_servers.db]\ncommand = \"mine\"\n");
+        write(&project_dir(&paths, "game").join(MCP_FILE), r#"{"lint": {"command": "game-lint"}}"#);
+        let directory = root.join("home/Roblox/game/src");
+
+        let codex = effective(&paths, "cx", &directory);
+        assert_eq!(find(&codex, Kind::Mcp, "lint", &Origin::Global), &State::Given, "the account's configuration, whatever the folder");
+        assert!(matches!(find(&codex, Kind::Mcp, "db", &Origin::Global), State::Blocked(reason) if reason.contains("the account has a server of that name")));
+        assert!(matches!(find(&codex, Kind::Mcp, "old", &Origin::Global), State::Blocked(reason) if reason.contains("sse")));
+
+        let opencode = effective(&paths, "oc", &directory);
+        assert_eq!(find(&opencode, Kind::Mcp, "lint", &Origin::Global), &State::Shadowed(project("game")), "OpenCode reads the project's over the account's");
+        assert_eq!(find(&opencode, Kind::Mcp, "db", &Origin::Global), &State::Given);
+        write(&paths.account_dir("oc").join("config/opencode/opencode.json"), r#"{"model": "mine"}"#);
+        let opencode = effective(&paths, "oc", &directory);
+        assert!(matches!(find(&opencode, Kind::Mcp, "db", &Origin::Global), State::Blocked(reason) if reason.contains("changed by you")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_and_opencode_get_the_skills_agents_and_servers_of_the_plugins_of_a_project_as_laid() {
+        let (root, paths) = setup("plugin-pieces", &[("cx", Agent::Codex), ("oc", Agent::OpenCode)]);
+        let tools = project_dir(&paths, "game").join("plugins").join("tools");
+        folder(&tools.join("skills/rojo"));
+        write(&tools.join("agents/builder.md"), "---\ndescription: builds\n---\nBuild.\n");
+        write(&tools.join(MCP_FILE), r#"{"place": {"command": "${CLAUDE_PLUGIN_ROOT}/place"}}"#);
+        let directory = root.join("home/Roblox/game/src");
+
+        let got = effective(&paths, "cx", &directory);
+        assert_eq!(find(&got, Kind::Skill, "rojo", &project("game")), &State::Given);
+        assert_eq!(find(&got, Kind::Agent, "builder", &project("game")), &State::NeedsTrust);
+        assert_eq!(find(&got, Kind::Mcp, "place", &project("game")), &State::NeedsTrust);
+        assert!(got.items.iter().all(|item| item.kind != Kind::Mod), "the plugin itself is not given");
+        let opencode = effective(&paths, "oc", &directory);
+        assert_eq!(find(&opencode, Kind::Agent, "builder", &project("game")), &State::Given);
+
+        project_skills::links(&paths, &directory);
+        project_agents::links(&paths, &directory);
+        let (laid, _) = codex_project::links(&paths, &directory);
+        assert!(laid, "the plugin's server makes the project's config.toml");
+        let game = root.join("home/Roblox/game");
+        assert!(game.join(".agents/skills/rojo/SKILL.md").is_file(), "the plugin's skill is linked");
+        assert!(game.join(".codex/agents/builder.toml").is_file() && game.join(".opencode/agent/builder.md").is_file());
+        let config: toml::Value = toml::from_str(&fs::read_to_string(game.join(".codex/config.toml")).unwrap()).unwrap();
+        assert_eq!(config["mcp_servers"]["place"]["command"].as_str(), Some(format!("{}/place", tools.to_string_lossy()).as_str()), "read as TOML: Windows' backslashes are escaped in the text");
+
+        fs::remove_dir_all(&tools).unwrap();
+        project_skills::links(&paths, &directory);
+        project_agents::links(&paths, &directory);
+        assert!(fs::symlink_metadata(game.join(".agents/skills/rojo")).is_err(), "a plugin removed takes its links back");
+        assert!(fs::symlink_metadata(game.join(".codex/agents/builder.toml")).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

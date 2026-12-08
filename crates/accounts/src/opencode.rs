@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agent::{self, Agent};
 use crate::error::{Error, Result, fail};
@@ -212,13 +212,58 @@ fn mcp_server(dir: &Path, kindric: &Path, name: &str) -> Value {
     serde_json::json!({ "type": "local", "command": [shell_file(dir), "-c", run], "enabled": true })
 }
 
-/// The configuration kindric-accounts writes: `kindric-shell`, and kindric's MCP server when given.
-fn kindric_config(dir: &Path, server: Option<&Value>) -> Value {
+/// The configuration kindric-accounts writes: `kindric-shell`, kindric's MCP server when given,
+/// and `global`, the servers of the plugins of all sessions in OpenCode's format.
+fn kindric_config(dir: &Path, server: Option<&Value>, global: &Map<String, Value>) -> Value {
     let mut config = serde_json::json!({ "$schema": "https://opencode.ai/config.json", "shell": shell_file(dir) });
+    let mut servers = global.clone();
     if let Some(server) = server {
-        config["mcp"] = serde_json::json!({ MESSAGES_SERVER: server });
+        servers.insert(MESSAGES_SERVER.into(), server.clone());
+    }
+    if !servers.is_empty() {
+        config["mcp"] = Value::Object(servers);
     }
     config
+}
+
+/// The servers of the plugins of all sessions kindric-accounts wrote last in `opencode.json`, one
+/// per line: they are its own.
+fn global_servers_mark(dir: &Path) -> PathBuf {
+    dir.join(".kindric-global-servers")
+}
+
+/// Whether kindric-accounts still writes the `opencode.json` of the account in `dir`: missing, or
+/// with nothing of the user's in it.
+pub(crate) fn config_is_kindrics(dir: &Path) -> bool {
+    let folder = config_dir(dir);
+    let (json, jsonc) = (folder.join("opencode.json"), folder.join("opencode.jsonc"));
+    let file = if jsonc.exists() && !json.exists() { jsonc } else { json };
+    let Ok(text) = fs::read_to_string(&file) else {
+        return true;
+    };
+    let mut written = files::read_lines(&group_servers_mark(dir)).unwrap_or_default();
+    written.extend(files::read_lines(&global_servers_mark(dir)).unwrap_or_default());
+    serde_json::from_str::<Value>(&text).is_ok_and(|config| is_kindrics(&config, dir, &written))
+}
+
+/// `servers`, those of the plugins of all sessions in Claude Code's format, in OpenCode's; and
+/// those left out, with why.
+pub(crate) fn opencode_servers(servers: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
+    let (mut converted, mut warnings) = (Map::new(), Vec::new());
+    for (name, config) in servers {
+        if name == MESSAGES_SERVER {
+            warnings.push(format!("MCP server {name} of all sessions not given to OpenCode: kindric's own server has that name"));
+            continue;
+        }
+        match crate::opencode_project::server_of(config) {
+            Ok((value, ignored)) => {
+                warnings.extend(ignored.into_iter().map(|field| format!("field {field} of the MCP server {name} left out for OpenCode")));
+                converted.insert(name.clone(), value);
+            },
+            Err(reason) => warnings.push(format!("MCP server {name} of all sessions not given to OpenCode: {reason}")),
+        }
+    }
+    (converted, warnings)
 }
 
 /// The servers of groups kindric-accounts wrote in `opencode.json` from 3.0.0 to 4.0.0, one per
@@ -246,15 +291,16 @@ fn is_kindrics(config: &Value, dir: &Path, servers: &[String]) -> bool {
     entries.keys().all(|key| ours(key))
 }
 
-/// Writes the account's `opencode.json`: `kindric-shell`, and kindric's MCP `server` when given. It
-/// is written again only while it is kindric-accounts' own; one the user changed is left alone, and
-/// a warning says what it lacks.
-fn write_config(dir: &Path, server: Option<&Value>) -> Result<Option<String>> {
+/// Writes the account's `opencode.json`: `kindric-shell`, kindric's MCP `server` when given, and
+/// `global`, the servers of the plugins of all sessions. It is written again only while it is
+/// kindric-accounts' own; one the user changed is left alone, and a warning says what it lacks.
+fn write_config(dir: &Path, server: Option<&Value>, global: &Map<String, Value>) -> Result<Option<String>> {
     let folder = config_dir(dir);
     let (json, jsonc) = (folder.join("opencode.json"), folder.join("opencode.jsonc"));
     let shell = shell_file(dir);
-    let wanted = kindric_config(dir, server);
-    let written = files::read_lines(&group_servers_mark(dir)).unwrap_or_default();
+    let wanted = kindric_config(dir, server, global);
+    let mut written = files::read_lines(&group_servers_mark(dir)).unwrap_or_default();
+    written.extend(files::read_lines(&global_servers_mark(dir)).unwrap_or_default());
     let file = if jsonc.exists() && !json.exists() { jsonc } else { json };
     let existing = fs::read_to_string(&file).ok().map(|text| serde_json::from_str::<Value>(&text).ok());
     match existing {
@@ -271,12 +317,23 @@ fn write_config(dir: &Path, server: Option<&Value>) -> Result<Option<String>> {
             {
                 lacks.push(format!("has no messages server: its sessions get no messages until you add \"mcp\": {{\"{MESSAGES_SERVER}\": {server}}}"));
             }
+            let missing: Vec<&String> = global.keys().filter(|name| config.get("mcp").and_then(|mcp| mcp.get(name.as_str())).is_none()).collect();
+            if !missing.is_empty() {
+                lacks.push(format!("lacks the MCP servers of all sessions {}: kindric no longer writes in it", missing.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ")));
+            }
             return Ok((!lacks.is_empty()).then(|| format!("{} {}", file.display(), lacks.join("; it "))));
         },
         None => {},
     }
     let text = serde_json::to_string_pretty(&wanted).map_err(|error| Error(error.to_string()))?;
     files::write_atomic(&file, &format!("{text}\n")).map_err(|error| Error(format!("cannot write {}: {error}", file.display())))?;
+    let names: Vec<&str> = global.keys().map(String::as_str).collect();
+    let remembered = if names.is_empty() {
+        fs::remove_file(global_servers_mark(dir)).or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) })
+    } else {
+        files::write_atomic(&global_servers_mark(dir), &format!("{}\n", names.join("\n")))
+    };
+    remembered.map_err(|error| Error(format!("cannot write {}: {error}", global_servers_mark(dir).display())))?;
     match fs::remove_file(group_servers_mark(dir)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(Error(format!("cannot remove {}: {error}", group_servers_mark(dir).display())))
@@ -304,12 +361,22 @@ pub fn prepare(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
     files::create_private_dir(&config_dir(dir))?;
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let server = messages_server(paths, dir, &name)?;
-    let mut warnings: Vec<String> = [write_shell(dir)?, write_config(dir, server.as_ref())?].into_iter().flatten().collect();
-    // The links to the skills of groups, written from 3.0.0 to 4.0.0, go.
-    warnings.extend(shared::link_skills(&config_dir(dir).join("skills"), &[])?);
+    let (global, mut warnings) = crate::projects::global_servers(paths);
+    let (global, problems) = opencode_servers(&global);
+    warnings.extend(problems);
+    warnings.extend([write_shell(dir)?, write_config(dir, server.as_ref(), &global)?].into_iter().flatten());
+    warnings.extend(link_global_skills(paths, dir)?);
     if let Some(root) = paths.opencode_root() {
         warnings.extend(shared::link_entries(&root, &config_dir(dir), &SHARED_ENTRIES)?);
     }
+    Ok(warnings)
+}
+
+/// Links the skills of the plugins of all sessions in `skills/` of the account in `dir`, where
+/// OpenCode reads them; the links to the skills of groups, written from 3.0.0 to 4.0.0, go.
+fn link_global_skills(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
+    let (skills, mut warnings) = crate::projects::global_skills(paths);
+    warnings.extend(shared::link_skills(&config_dir(dir).join("skills"), &skills)?);
     Ok(warnings)
 }
 
@@ -515,21 +582,52 @@ mod tests {
         let file = config_dir(&dir).join("opencode.json");
         let read = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
         files::create_private_dir(&config_dir(&dir)).unwrap();
-        assert_eq!(write_config(&dir, None).unwrap(), None);
+        assert_eq!(write_config(&dir, None, &Map::new()).unwrap(), None);
         assert_eq!(read()["shell"], shell_file(&dir).display().to_string());
         assert!(read().get("mcp").is_none());
 
         // Written by kindric-accounts before the messages server: it gets it.
         let server = mcp_server(&dir, Path::new("/usr/bin/kindric"), "oc");
-        assert_eq!(write_config(&dir, Some(&server)).unwrap(), None);
+        assert_eq!(write_config(&dir, Some(&server), &Map::new()).unwrap(), None);
         assert_eq!(read()["mcp"]["kindric"], server);
-        assert_eq!(write_config(&dir, Some(&server)).unwrap(), None, "already there");
+        assert_eq!(write_config(&dir, Some(&server), &Map::new()).unwrap(), None, "already there");
 
         // The user's own: left alone, with what it lacks.
         fs::write(&file, r#"{"model": "ollama/qwen"}"#).unwrap();
-        let warning = write_config(&dir, Some(&server)).unwrap().unwrap();
+        let warning = write_config(&dir, Some(&server), &Map::new()).unwrap().unwrap();
         assert!(warning.contains("does not name") && warning.contains("has no messages server"), "{warning}");
         assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"model": "ollama/qwen"}"#);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_servers_of_all_sessions_go_in_the_config_while_it_is_kindrics() {
+        let dir = test_dir::fresh("opencode-global-mcp");
+        let file = config_dir(&dir).join("opencode.json");
+        let read = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+        files::create_private_dir(&config_dir(&dir)).unwrap();
+        let claude: Map<String, Value> =
+            serde_json::from_value(serde_json::json!({"lint": {"command": "/p/lint", "args": ["-v"]}, "web": {"type": "http", "url": "https://web"}, "kindric": {"command": "x"}, "old": {"type": "sse", "url": "u"}}))
+                .unwrap();
+        let (global, warnings) = opencode_servers(&claude);
+        assert_eq!(global.keys().collect::<Vec<_>>(), ["lint", "web"]);
+        assert_eq!(warnings.len(), 2, "kindric's name and an sse server: {warnings:?}");
+        let server = mcp_server(&dir, Path::new("/usr/bin/kindric"), "oc");
+        assert_eq!(write_config(&dir, Some(&server), &global).unwrap(), None);
+        assert_eq!(read()["mcp"]["lint"]["command"], serde_json::json!(["/p/lint", "-v"]));
+        assert_eq!(read()["mcp"]["kindric"], server);
+
+        // A server gone: the file is still kindric's, written again without it.
+        let fewer: Map<String, Value> = global.iter().filter(|(name, _)| *name == "web").map(|(name, value)| (name.clone(), value.clone())).collect();
+        assert_eq!(write_config(&dir, Some(&server), &fewer).unwrap(), None);
+        assert!(read()["mcp"].get("lint").is_none() && read()["mcp"].get("web").is_some());
+        assert_eq!(files::read_lines(&global_servers_mark(&dir)).unwrap(), ["web"]);
+
+        // Changed by the user: left alone, saying what it lacks.
+        fs::write(&file, r#"{"model": "ollama/qwen"}"#).unwrap();
+        let warning = write_config(&dir, Some(&server), &fewer).unwrap().unwrap();
+        assert!(warning.contains("lacks the MCP servers of all sessions web"), "{warning}");
+        assert_eq!(write_config(&dir, Some(&server), &Map::new()).unwrap().map(|warning| warning.contains("all sessions")), Some(false));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -547,7 +645,7 @@ mod tests {
         });
         fs::write(&file, old.to_string()).unwrap();
         fs::write(group_servers_mark(&dir), "all-echo\n").unwrap();
-        assert_eq!(write_config(&dir, Some(&server)).unwrap(), None);
+        assert_eq!(write_config(&dir, Some(&server), &Map::new()).unwrap(), None);
         assert_eq!(read()["mcp"], serde_json::json!({ "kindric": server }), "still kindric-accounts' own, written without it");
         assert!(!group_servers_mark(&dir).exists());
         fs::remove_dir_all(dir).unwrap();
@@ -572,6 +670,26 @@ mod tests {
         fs::write(config_dir(&dir).join("service.json"), "{\n  \"port\": 49376,\n  \"password\": \"p\"\n}").unwrap();
         assert_eq!(port_of(&dir), Some(49376));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_skills_of_the_plugins_of_all_sessions_are_linked_in_the_account() {
+        let root = test_dir::fresh("opencode-global-skills");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        let plugins = crate::projects::global_mods_dir(&paths);
+        for (plugin, skill) in [("lint", "style"), ("tools", "rojo"), ("tools", "style")] {
+            fs::create_dir_all(plugins.join(plugin).join("skills").join(skill)).unwrap();
+        }
+        let dir = paths.account_dir("oc");
+        let warnings = link_global_skills(&paths, &dir).unwrap();
+        let skills = config_dir(&dir).join("skills");
+        assert_eq!(fs::read_link(skills.join("style")).unwrap(), plugins.join("lint/skills/style"), "the first plugin wins");
+        assert!(skills.join("rojo").is_dir());
+        assert!(warnings.iter().any(|warning| warning.contains("skill style of the plugin tools of all sessions left out")), "{warnings:?}");
+        fs::remove_dir_all(plugins.join("tools")).unwrap();
+        link_global_skills(&paths, &dir).unwrap();
+        assert!(fs::symlink_metadata(skills.join("rojo")).is_err(), "a plugin removed takes its links back");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

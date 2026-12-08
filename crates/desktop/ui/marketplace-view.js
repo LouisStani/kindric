@@ -346,7 +346,7 @@ export class MarketplaceView {
   }
 
   // The projects that hold it, ✓ with × to take it out, and the button that opens the list of
-  // places to add it to: every session (a plugin only) and the projects. Only Claude Code
+  // places to add it to: every session and the projects. Only Claude Code
   // sessions get the mods of a project or of every session.
   addTo(plugin) {
     const box = element("div", "market-add");
@@ -380,8 +380,8 @@ export class MarketplaceView {
     if (plugin.server) box.append(...this.changedLines(plugin, choices));
     if (open) box.append(this.pickList(plugin, choices.filter((choice) => !choice.holds)));
     const note = plugin.server
-      ? "Claude Code, Codex and OpenCode sessions started in a folder of the project get it from their next start."
-      : "Claude Code sessions get it from their next start: all of them with all sessions, those started in a folder of the project otherwise. Codex and OpenCode do not.";
+      ? "Claude Code, Codex and OpenCode sessions get it from their next start: all of them with all sessions, those started in a folder of the project otherwise."
+      : "Claude Code sessions get it from their next start: all of them with all sessions, those started in a folder of the project otherwise. Codex and OpenCode get its skills, agents and MCP servers, not its hooks or commands.";
     box.append(element("p", "muted market-add-note", note));
     return box;
   }
@@ -391,7 +391,7 @@ export class MarketplaceView {
   changedLines(plugin, choices) {
     const added = addedAsInstalled(this.added).filter((entry) => entry.slug === plugin.slug && entry.changed);
     return added.map((entry) => {
-      const line = element("p", "groups-project-warning", `${entry.zone}: ${changedText(entry.changed)} `);
+      const line = element("p", "groups-project-warning", `${placeName(entry.zone)}: ${changedText(entry.changed)} `);
       const again = element("button", "groups-create market-again", "review again");
       again.type = "button";
       again.disabled = this.adding?.stage === "running";
@@ -404,7 +404,7 @@ export class MarketplaceView {
 
   choices(plugin) {
     const installed = plugin.server ? addedAsInstalled(this.added) : this.installed;
-    return projectChoices(this.projects, { installed, slug: plugin.slug, sessions: this.context().sessions, global: !plugin.server });
+    return projectChoices(this.projects, { installed, slug: plugin.slug, sessions: this.context().sessions, global: true });
   }
 
   // A search and the projects it keeps; ↑ ↓ move, Enter picks, Escape closes the list only.
@@ -431,7 +431,7 @@ export class MarketplaceView {
           const entry = element("li", classes);
           entry.setAttribute("role", "option");
           entry.setAttribute("aria-selected", String(index === this.picking.index));
-          entry.append(element("span", "groups-from-title", placeName(choice.zone)), element("span", "groups-from-detail", choiceNote(choice)));
+          entry.append(element("span", "groups-from-title", placeName(choice.zone)), element("span", "groups-from-detail", choiceNote(choice, { server: Boolean(plugin.server) })));
           entry.addEventListener("mousedown", (event) => event.preventDefault());
           entry.addEventListener("click", () => this.choose(plugin, choice));
           return entry;

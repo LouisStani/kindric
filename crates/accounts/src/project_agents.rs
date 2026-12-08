@@ -18,7 +18,7 @@ use crate::codex_project::{Placed, agent_accounts, place_account_link, place_lin
 use crate::memory::{Holder, Memory};
 use crate::opencode;
 use crate::paths::Paths;
-use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, project_dir};
+use crate::projects;
 use crate::shared;
 
 /// In kindric's data folder: the agents converted for Codex and OpenCode, by zone.
@@ -321,11 +321,11 @@ pub fn global_links(paths: &Paths, account: &str, agent: Agent, directory: &Path
     let (Some((outer, inner, extension)), Some(data_dir)) = (account_spot(agent, &account_dir), paths.kindric_data_dir()) else {
         return Vec::new();
     };
-    let files = agents_in(&global_agents_dir(paths));
+    let (files, left_out) = projects::global_agents(paths);
     if let Some(reason) = global_refusal(agent, &account_dir) {
         return if files.is_empty() { Vec::new() } else { vec![format!("agents of all sessions not given to {account}: {reason}")] };
     }
-    let mut warnings = Vec::new();
+    let mut warnings = left_out;
     let taken = given_by_projects(paths, directory, agent);
     let mut wanted: Vec<(String, String)> = Vec::new();
     for file in files {
@@ -369,7 +369,7 @@ fn wanted_agents(paths: &Paths, holder: &Holder, readers: &[(String, bool)], age
     if readers.is_empty() {
         return Vec::new();
     }
-    let files = agents_in(&project_dir(paths, &holder.zone).join(AGENTS));
+    let (files, left_out) = projects::zone_agents(paths, &holder.zone);
     let refused = refused(holder, readers);
     if !files.is_empty() && !refused.is_empty() {
         warnings.push(format!(
@@ -380,9 +380,10 @@ fn wanted_agents(paths: &Paths, holder: &Holder, readers: &[(String, bool)], age
         ));
         return Vec::new();
     }
+    warnings.extend(left_out);
     let mut wanted = Vec::new();
     for file in files {
-        let name = agent_name(&file);
+        let name = projects::agent_name(&file);
         match fs::read_to_string(&file) {
             Ok(text) => {
                 let parsed = parse(&name, &text);
@@ -432,6 +433,7 @@ mod tests {
     use super::*;
     use crate::agent;
     use crate::files::{self, test_dir};
+    use crate::projects::{global_agents_dir, project_dir};
 
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -644,6 +646,21 @@ mod tests {
         assert_eq!(fs::read_dir(&users).unwrap().count(), 0, "the user's folder is left as it is");
         assert!(global_refusal(Agent::OpenCode, &paths.account_dir("oc")).is_some());
         assert!(global_refusal(Agent::Codex, &paths.account_dir("cx")).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_agents_of_the_plugins_of_all_sessions_come_after_those_of_all_sessions() {
+        let (root, paths) = setup("global-plugins", &[("cx", Agent::Codex)], "directory: ~/repo/api");
+        global_agent(&paths, "reviewer", REVIEWER);
+        let plugin = projects::global_mods_dir(&paths).join("tools/agents");
+        write(&plugin.join("reviewer.md"), "---\ndescription: the plugin's\n---\nOther.\n");
+        write(&plugin.join("builder.md"), "---\ndescription: builds\n---\nBuild.\n");
+        let warnings = global_links(&paths, "cx", Agent::Codex, &root.join("home"));
+        let codex = paths.account_dir("cx").join("agents");
+        assert!(fs::read_to_string(codex.join("reviewer.toml")).unwrap().contains("List the bugs."), "the agent of all sessions wins");
+        assert!(fs::read_to_string(codex.join("builder.toml")).unwrap().contains("Build."));
+        assert!(warnings.iter().any(|warning| warning.contains("agent reviewer of the plugin tools of all sessions left out")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }
 }
