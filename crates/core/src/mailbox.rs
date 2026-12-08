@@ -9,6 +9,8 @@ use kindric_accounts::files::create_private_dir;
 use serde::{Deserialize, Serialize};
 
 const READ_DIR: &str = "read";
+/// Where a message file that cannot be read goes, so that it does not stop the others.
+const BROKEN_DIR: &str = "broken";
 /// In an inbox: the unread messages the session was already told of (see `notice`).
 const NOTIFIED_FILE: &str = "notified";
 
@@ -132,12 +134,17 @@ impl Mailbox {
     }
 
     /// Writes to a hidden temporary file first, then renames: a reader never sees half a message.
+    /// The text reaches the disk before the rename, so that a machine that freezes right after
+    /// leaves no empty message behind.
     pub fn send(&self, to_session: &str, message: &Message) -> io::Result<()> {
         let inbox = self.inbox(to_session)?;
         private_dir(&inbox)?;
         let stem = file_stem(message.sent_at, std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed));
         let temporary = inbox.join(format!(".{stem}.tmp"));
-        fs::write(&temporary, serde_json::to_vec(message).map_err(io::Error::other)?)?;
+        let mut file = fs::File::create(&temporary)?;
+        io::Write::write_all(&mut file, &serde_json::to_vec(message).map_err(io::Error::other)?)?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(&temporary, inbox.join(format!("{stem}.json")))
     }
 
@@ -238,23 +245,42 @@ impl Mailbox {
         if wakes { self.notice(session) } else { Ok(None) }
     }
 
-    /// Returns unread messages, oldest first, and moves them to `read/`.
-    pub fn take_unread(&self, session: &str) -> io::Result<Vec<Message>> {
+    /// Returns unread messages, oldest first, and moves them to `read/`. A file that cannot be
+    /// read (left empty by a machine that froze, say) goes to `broken/` and the others are read.
+    pub fn take_unread(&self, session: &str) -> io::Result<Unread> {
         let files = self.unread_files(session)?;
+        let mut unread = Unread::default();
         if files.is_empty() {
-            return Ok(Vec::new());
+            return Ok(unread);
         }
-        let read_dir = self.inbox(session)?.join(READ_DIR);
+        let inbox = self.inbox(session)?;
+        let read_dir = inbox.join(READ_DIR);
         private_dir(&read_dir)?;
-        let mut messages = Vec::with_capacity(files.len());
         for file in files {
-            let message = serde_json::from_slice(&fs::read(&file)?).map_err(io::Error::other)?;
-            let name = file.file_name().ok_or_else(|| io::Error::other("message file without name"))?;
-            fs::rename(&file, read_dir.join(name))?;
-            messages.push(message);
+            let name = file.file_name().ok_or_else(|| io::Error::other("message file without name"))?.to_owned();
+            match fs::read(&file).and_then(|bytes| serde_json::from_slice::<Message>(&bytes).map_err(io::Error::other)) {
+                Ok(message) => {
+                    fs::rename(&file, read_dir.join(&name))?;
+                    unread.messages.push(message);
+                },
+                Err(_) => {
+                    let broken_dir = inbox.join(BROKEN_DIR);
+                    private_dir(&broken_dir)?;
+                    let kept = broken_dir.join(&name);
+                    fs::rename(&file, &kept)?;
+                    unread.broken.push(kept);
+                },
+            }
         }
-        Ok(messages)
+        Ok(unread)
     }
+}
+
+/// What `take_unread` found: the messages, and the files that could not be read, now in `broken/`.
+#[derive(Debug, Default)]
+pub struct Unread {
+    pub messages: Vec<Message>,
+    pub broken: Vec<PathBuf>,
 }
 
 /// `kindric unread`, the hook kindric-accounts sets on the sessions it starts: reads Claude Code's
@@ -406,10 +432,10 @@ mod tests {
         mailbox.send("bbbb-2222", &message("second", 20)).unwrap();
         mailbox.send("bbbb-2222", &message("first", 10)).unwrap();
         assert_eq!(mailbox.unread_count("bbbb-2222").unwrap(), 2);
-        let texts: Vec<_> = mailbox.take_unread("bbbb-2222").unwrap().into_iter().map(|m| m.text).collect();
+        let texts: Vec<_> = mailbox.take_unread("bbbb-2222").unwrap().messages.into_iter().map(|m| m.text).collect();
         assert_eq!(texts, ["first", "second"]);
         assert_eq!(mailbox.unread_count("bbbb-2222").unwrap(), 0);
-        assert!(mailbox.take_unread("bbbb-2222").unwrap().is_empty());
+        assert!(mailbox.take_unread("bbbb-2222").unwrap().messages.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -432,7 +458,7 @@ mod tests {
         mailbox.send("aaaa", &from("cccc", "c to a", 20)).unwrap();
         mailbox.send("aaaa", &from("bbbb", "b to a", 5)).unwrap();
         mailbox.send("cccc", &from("bbbb", "b to c", 7)).unwrap();
-        assert_eq!(mailbox.take_unread("aaaa").unwrap().len(), 2);
+        assert_eq!(mailbox.take_unread("aaaa").unwrap().messages.len(), 2);
         mailbox.send("aaaa", &from("bbbb", "b to a again", 30)).unwrap();
         fs::write(root.join("aaaa/00000000000000000040-1-0.json"), b"{broken").unwrap();
         let unread_before = (mailbox.unread_count("aaaa").unwrap(), mailbox.unread_count("bbbb").unwrap());
@@ -453,6 +479,24 @@ mod tests {
         );
         assert_eq!((mailbox.unread_count("aaaa").unwrap(), mailbox.unread_count("bbbb").unwrap()), unread_before);
         assert!(mailbox.conversation("never-written").unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_read_is_put_aside_and_the_others_are_read() {
+        let root = temp_root("broken");
+        let mailbox = Mailbox::new(root.clone());
+        fs::create_dir_all(root.join("aaaa")).unwrap();
+        fs::write(root.join("aaaa/00000000000000000001-1-00000000000000000000.json"), b"").unwrap();
+        mailbox.send("aaaa", &from("bbbb", "after the freeze", 2)).unwrap();
+        let unread = mailbox.take_unread("aaaa").unwrap();
+        assert_eq!(unread.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["after the freeze"]);
+        let kept = root.join("aaaa").join("broken").join("00000000000000000001-1-00000000000000000000.json");
+        assert_eq!(unread.broken, std::slice::from_ref(&kept));
+        assert!(kept.is_file(), "kept for the user, not deleted");
+        assert_eq!(mailbox.unread_count("aaaa").unwrap(), 0, "nothing left to block the inbox");
+        let again = mailbox.take_unread("aaaa").unwrap();
+        assert!(again.messages.is_empty() && again.broken.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
