@@ -24,7 +24,7 @@ test("a pull request shows its number, a pushed commit its title alone", () => {
 });
 
 test("each step of an update says where it is", () => {
-  assert.equal(stepText({ step: "pull", index: 0, count: 3, program: "" }), "bringing main forward…");
-  assert.equal(stepText({ step: "build", index: 1, count: 3, program: "kindric" }), "building 2/3: kindric…");
-  assert.equal(stepText({ step: "install", index: 3, count: 3, program: "" }), "putting the new programs in place…");
+  assert.equal(stepText({ step: "pull" }), "bringing main forward…");
+  assert.equal(stepText({ step: "build" }), "building kindric-accounts, kindric and kindric-desktop…");
+  assert.equal(stepText({ step: "install" }), "putting the new programs in place…");
 });
