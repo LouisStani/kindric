@@ -100,6 +100,11 @@ impl Groups {
             .any(|group| group.members.iter().any(|member| member == a) && group.members.iter().any(|member| member == b))
     }
 
+    /// The closed group of `account`: at most one, since its members are in no other group.
+    pub fn closed_group_of(&self, account: &str) -> Option<&str> {
+        self.groups_of(account).into_iter().find(|group| group.closed).map(|group| group.name.as_str())
+    }
+
     /// Members of closed groups, each once, in the order of the groups.
     pub fn closed_members(&self) -> Vec<String> {
         let mut members: Vec<String> = Vec::new();

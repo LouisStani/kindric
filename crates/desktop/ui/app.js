@@ -407,9 +407,21 @@ function forgetThumbnails(artifacts) {
   }
 }
 
+// The closed group of a session's account, whose artifacts are kept apart; null for the others.
+// `session` is a session or its key (`account`, `short_id`), as a pane keeps it.
+async function closedGroupOf(session) {
+  if (!session || !session.account) return null;
+  try {
+    return await invoke("closed_group", { account: session.account });
+  } catch (error) {
+    setStatus(String(error));
+    return null;
+  }
+}
+
 // The artifacts window of `project` (a folder, null for "other"), from a session's chip or card.
-function openArtifactsOf(session, project) {
-  return artifactsWindow.open(project, panes.projectName(session.tab) ?? "other");
+async function openArtifactsOf(session, project) {
+  return artifactsWindow.open(project, panes.projectName(session.tab) ?? "other", await closedGroupOf(session));
 }
 
 // The welcome screen covers the panes while something is left to do and no pane of the visible
@@ -585,10 +597,12 @@ function openMessages(session) {
   return loadMessages();
 }
 
-// Ctrl+Shift+A: what sessions kept for the user in the project of the visible tab.
-function openArtifacts() {
+// Ctrl+Shift+A: what sessions kept for the user in the project of the visible tab, those of the
+// active pane's closed group when its account is in one.
+async function openArtifacts() {
   const project = panes.activeTab().project;
-  return artifactsWindow.open(project ? project.directory : null, project ? project.name : "other");
+  const closed = await closedGroupOf(panes.activeSession());
+  return artifactsWindow.open(project ? project.directory : null, project ? project.name : "other", closed);
 }
 
 // F3: the limits and the tokens of every account.
