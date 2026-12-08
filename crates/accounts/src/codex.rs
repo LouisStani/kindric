@@ -1386,6 +1386,7 @@ mod tests {
             artifacts: Some("k artifact-check".into()),
             tasks: Some("k task-check".into()),
             question: Some("k question-check".into()),
+            guard: Some("k guard-hook".into()),
         }
     }
 

@@ -1,0 +1,535 @@
+//! `kindric guard-hook`: refuses, before it runs, what a rule of the user forbids and a program can
+//! tell: changing the environment (packages, tools, virtual environments), writing over a decision
+//! of the memory that already exists, git commands that write, a model server started outside its
+//! systemd unit. Claude Code runs it before each shell command and each file written; its refusal
+//! goes back to the session, which goes on with the rest. Isolated accounts do not get it.
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use kindric_accounts::Paths;
+use kindric_accounts::memory::Memory;
+use serde_json::Value;
+
+use crate::away::{self, SHELL_DEPTH, git_subcommand, program, shell_script, simple_commands};
+
+/// The tools of Claude Code that write the file they name.
+const FILE_WRITERS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+/// What the guard knows of the session: where the memory and the home are, and whether the user
+/// is away from it (git is then left to `away-hook`, decision 249).
+pub struct Guard {
+    pub memory: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub away: bool,
+}
+
+impl Guard {
+    /// Why the tool call `input` (Claude Code's hook input) is refused, if it is.
+    pub fn refusal(&self, input: &Value) -> Option<String> {
+        let tool = input.get("tool_name")?.as_str()?;
+        let tool_input = input.get("tool_input")?;
+        if FILE_WRITERS.contains(&tool) {
+            let file = tool_input.get("file_path").or_else(|| tool_input.get("notebook_path"))?.as_str()?;
+            return self.existing_decision(Path::new(file)).map(|decision| decision_refusal(&decision));
+        }
+        if tool != "Bash" {
+            return None;
+        }
+        let command = tool_input.get("command")?.as_str()?;
+        let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
+        self.command_refusal(command, cwd)
+    }
+
+    fn command_refusal(&self, command: &str, cwd: Option<PathBuf>) -> Option<String> {
+        let mut cwd = cwd;
+        for words in flattened(command, 0) {
+            let Some((name, args)) = program(&words) else {
+                continue;
+            };
+            if matches!(name, "cd" | "pushd") {
+                cwd = args.iter().find(|arg| !arg.starts_with('-')).map(|dir| self.resolve(dir, cwd.as_deref()));
+                continue;
+            }
+            if let Some(what) = changes_environment(name, args) {
+                return Some(format!(
+                    "Refused by kindric's guard: {what} changes the environment (packages, tools or a virtual environment). \
+                     Do not run it: give the user the exact command, they run it themselves."
+                ));
+            }
+            if let Some(server) = model_server(name, args) {
+                return Some(format!(
+                    "Refused by kindric's guard: {server} is started only by its systemd unit, which loads one model at a time. \
+                     Start it with systemctl, or ask the user."
+                ));
+            }
+            if name == "git"
+                && !self.away
+                && let Some(sub) = git_writes(args)
+            {
+                return Some(format!(
+                    "Refused by kindric's guard: `git {sub}` writes, and a session runs only the git commands that read. \
+                     Give the user the command (a commit command holds its `git add -A`)."
+                ));
+            }
+            for target in written_files(name, args) {
+                let path = self.resolve(&target, cwd.as_deref());
+                if let Some(decision) = self.existing_decision(&path) {
+                    return Some(decision_refusal(&decision));
+                }
+            }
+        }
+        None
+    }
+
+    /// `word` as a path: `~`, `$HOME` and `${HOME}` stand for the home, a relative path starts in `cwd`.
+    fn resolve(&self, word: &str, cwd: Option<&Path>) -> PathBuf {
+        for prefix in ["~/", "$HOME/", "${HOME}/"] {
+            if let (Some(rest), Some(home)) = (word.strip_prefix(prefix), &self.home) {
+                return home.join(rest);
+            }
+        }
+        let path = PathBuf::from(word);
+        match cwd {
+            Some(cwd) if path.is_relative() => cwd.join(path),
+            _ => path,
+        }
+    }
+
+    /// `path` when it is a decision of the memory that exists: `projets/<zone>/decisions/<file>`.
+    fn existing_decision(&self, path: &Path) -> Option<PathBuf> {
+        let memory = fs::canonicalize(self.memory.as_ref()?).ok()?;
+        let real = fs::canonicalize(path).ok().filter(|real| real.is_file())?;
+        let rest = real.strip_prefix(&memory).ok()?;
+        let parts: Vec<_> = rest.components().collect();
+        let is_decision = matches!(
+            parts.as_slice(),
+            [Component::Normal(projects), Component::Normal(_), Component::Normal(decisions), Component::Normal(_)]
+                if *projects == "projets" && *decisions == "decisions"
+        );
+        is_decision.then_some(real)
+    }
+}
+
+fn decision_refusal(decision: &Path) -> String {
+    format!(
+        "Refused by kindric's guard: {} is a decision that exists, and a decision is never changed. \
+         List the folder again and write a new one with the next number, with `supersedes: <file>` if it replaces this one.",
+        decision.display()
+    )
+}
+
+/// The simple commands of `command`, with what `sh -c` and `eval` run read again in their place.
+fn flattened(command: &str, depth: usize) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    for words in simple_commands(command) {
+        let inner = match program(&words) {
+            Some(("sh" | "bash" | "zsh" | "dash" | "ksh", args)) if depth < SHELL_DEPTH => shell_script(args).map(str::to_string),
+            Some(("eval", args)) if depth < SHELL_DEPTH => Some(args.join(" ")),
+            _ => None,
+        };
+        match inner {
+            Some(script) => found.extend(flattened(&script, depth + 1)),
+            None => found.push(words),
+        }
+    }
+    found
+}
+
+/// The first argument that is not an option.
+fn first_word(args: &[String]) -> Option<&str> {
+    args.iter().find(|arg| !arg.starts_with('-')).map(String::as_str)
+}
+
+/// What installs, removes or updates packages, tools or a virtual environment, by its program and
+/// arguments.
+fn changes_environment(name: &str, args: &[String]) -> Option<&'static str> {
+    let has = |word: &str| args.iter().any(|arg| arg == word);
+    let first = first_word(args);
+    let module = args.windows(2).find(|pair| pair[0] == "-m").map(|pair| pair[1].as_str());
+    match name {
+        "pacman" | "yay" | "paru" if changes_packages(name, args) => Some("a package manager that installs or removes"),
+        "pip" | "pip3" if matches!(first, Some("install" | "uninstall")) => Some("pip install"),
+        python if python.starts_with("python") => match module {
+            Some("pip" | "pip3") if has("install") || has("uninstall") => Some("pip install"),
+            Some("venv" | "virtualenv" | "ensurepip") => Some("a virtual environment"),
+            _ => None,
+        },
+        "virtualenv" => Some("a virtual environment"),
+        "uv" => match first {
+            Some("sync" | "venv" | "add" | "remove") => Some("uv"),
+            Some("pip" | "tool") if has("install") || has("uninstall") || has("sync") => Some("uv"),
+            _ => None,
+        },
+        "npm" | "pnpm" if (has("-g") || has("--global")) && matches!(first, Some("i" | "install" | "add" | "uninstall" | "un" | "rm" | "remove" | "update" | "up")) => {
+            Some("a global npm package")
+        },
+        "yarn" if first == Some("global") => Some("a global yarn package"),
+        "mise" if matches!(first, Some("use" | "u" | "install" | "i" | "uninstall" | "rm" | "remove" | "upgrade" | "up")) => Some("mise"),
+        "cargo" if matches!(first, Some("install" | "uninstall")) => Some("cargo install"),
+        "rustup" if args.iter().any(|arg| matches!(arg.as_str(), "install" | "uninstall" | "update" | "add" | "remove" | "default" | "self")) => {
+            Some("rustup")
+        },
+        "omarchy" if has("pkg") && (has("add") || has("install") || has("remove")) => Some("omarchy pkg"),
+        _ => None,
+    }
+}
+
+/// Whether pacman (or yay, paru) installs, removes or upgrades: `-S` but its queries (`-Ss`,
+/// `-Si`, `-Sl`, `-Sg`, `-Sp`), `-R`, `-U`, `-D`, their long forms; yay and paru alone, or with a
+/// word to search and install.
+fn changes_packages(name: &str, args: &[String]) -> bool {
+    let changes = |arg: &str| match arg {
+        "--sync" | "--remove" | "--upgrade" | "--database" => true,
+        short if short.starts_with('-') && !short.starts_with("--") => {
+            let letters = &short[1..];
+            match letters.chars().next() {
+                Some('S') => !letters[1..].chars().any(|letter| matches!(letter, 's' | 'i' | 'l' | 'g' | 'p')),
+                Some('R' | 'U' | 'D') => true,
+                _ => false,
+            }
+        },
+        _ => false,
+    };
+    let helper = name != "pacman";
+    args.iter().any(|arg| changes(arg)) || (helper && !args.iter().any(|arg| arg.starts_with('-')))
+}
+
+/// The model server a command starts by hand, if it does.
+fn model_server(name: &str, args: &[String]) -> Option<&'static str> {
+    match name {
+        "ollama" if first_word(args) == Some("serve") => Some("ollama serve"),
+        "llama-server" => Some("llama-server"),
+        "qwen4-server" => Some("qwen4-server"),
+        _ => None,
+    }
+}
+
+/// git's subcommand when it writes: everything but what reads (decision 715).
+fn git_writes(args: &[String]) -> Option<String> {
+    let (sub, rest) = git_subcommand(args)?;
+    (!git_reads(sub, rest)).then(|| sub.to_string())
+}
+
+fn git_reads(sub: &str, args: &[String]) -> bool {
+    let has_any = |words: &[&str]| args.iter().any(|arg| words.contains(&arg.as_str()));
+    let positional = args.iter().any(|arg| !arg.starts_with('-'));
+    let first = first_word(args);
+    match sub {
+        "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "grep" | "ls-files" | "ls-tree" | "ls-remote"
+        | "cat-file" | "rev-parse" | "rev-list" | "merge-base" | "fetch" | "help" | "version" | "whatchanged" | "check-ignore" => true,
+        "reflog" => matches!(first, None | Some("show")),
+        "branch" => {
+            let writes = has_any(&[
+                "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-u", "--unset-upstream", "--edit-description", "-f",
+                "--force", "-t", "--track", "--no-track",
+            ]) || args.iter().any(|arg| arg.starts_with("--set-upstream-to"));
+            let lists = has_any(&["-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"]);
+            !writes && (lists || !positional)
+        },
+        "tag" => {
+            let writes = has_any(&["-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "-f", "--force", "-m", "-F"]);
+            let lists = has_any(&["-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"]);
+            !writes && (lists || !positional)
+        },
+        "stash" => matches!(first, Some("list" | "show")),
+        "worktree" => first == Some("list"),
+        "remote" => matches!(first, None | Some("show" | "get-url")),
+        "config" => has_any(&["--get", "--get-all", "--get-regexp", "--list", "-l"]) || matches!(first, Some("get" | "list")),
+        _ => false,
+    }
+}
+
+/// The files a simple command writes over: after `>` (not `>>`), with `tee` without `-a`, with
+/// `sed -i`, and the destination of `mv` or `cp` (a folder takes the file's name).
+fn written_files(name: &str, args: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut words = args.iter().peekable();
+    while let Some(word) = words.next() {
+        let redirect = word.trim_start_matches(['1', '2', '&']);
+        if let Some(target) = redirect.strip_prefix('>') {
+            if target.starts_with('>') {
+                continue;
+            }
+            let target = target.trim_start_matches('|');
+            match (target.is_empty(), words.peek()) {
+                (false, _) => found.push(target.to_string()),
+                (true, Some(next)) => found.push((*next).clone()),
+                (true, None) => {},
+            }
+        }
+    }
+    let positional: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-') && !arg.contains('>')).collect();
+    match name {
+        "tee" if !args.iter().any(|arg| arg == "-a" || arg == "--append") => found.extend(positional.into_iter().cloned()),
+        "sed" if args.iter().any(|arg| arg.starts_with("--in-place") || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('i'))) => {
+            found.extend(positional.into_iter().cloned());
+        },
+        "mv" | "cp" => {
+            if let [sources @ .., destination] = positional.as_slice() {
+                found.push((*destination).clone());
+                for source in sources {
+                    if let Some(file) = Path::new(source.as_str()).file_name() {
+                        found.push(Path::new(destination.as_str()).join(file).to_string_lossy().into_owned());
+                    }
+                }
+            }
+        },
+        _ => {},
+    }
+    found
+}
+
+/// What `kindric guard-hook` prints for `input`: a refusal in Claude Code's form, or nothing.
+pub fn hook_answer(guard: &Guard, input: &str) -> Option<String> {
+    let input: Value = serde_json::from_str(input).ok()?;
+    if input.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse") {
+        return None;
+    }
+    let reason = guard.refusal(&input)?;
+    let answer = serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } });
+    Some(answer.to_string())
+}
+
+/// Whether the session of `input` is one the user is away from.
+fn is_away(input: &str) -> bool {
+    let session = serde_json::from_str::<Value>(input).ok().and_then(|input| input.get("session_id")?.as_str().map(str::to_string));
+    let Some(session) = session else {
+        return false;
+    };
+    away::default_root().ok().and_then(|root| away::until(&root, &session)).is_some_and(|until| until > away::now())
+}
+
+/// `kindric guard-hook`: reads Claude Code's input and prints the refusal. Nothing that goes wrong
+/// may disturb the session: it prints nothing then, and the tool runs.
+pub fn run_hook() {
+    let mut input = String::new();
+    if io::Read::read_to_string(&mut io::stdin(), &mut input).is_err() {
+        return;
+    }
+    let paths = Paths::from_env().ok();
+    let guard = Guard {
+        memory: paths.as_ref().and_then(|paths| Memory::default_root_for(paths).ok()),
+        home: paths.as_ref().and_then(|paths| paths.home().map(Path::to_path_buf)),
+        away: is_away(&input),
+    };
+    if let Some(answer) = hook_answer(&guard, &input) {
+        println!("{answer}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn scratch(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("kindric-guard-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn guard(away: bool) -> Guard {
+        Guard { memory: None, home: None, away }
+    }
+
+    fn bash(command: &str) -> Value {
+        json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": command } })
+    }
+
+    fn refused(guard: &Guard, command: &str) -> bool {
+        guard.refusal(&bash(command)).is_some()
+    }
+
+    #[test]
+    fn commands_that_change_the_environment_are_refused_and_their_reads_pass() {
+        let guard = guard(false);
+        for command in [
+            "pacman -S ripgrep",
+            "sudo pacman -Syu",
+            "pacman -Rns old",
+            "yay",
+            "yay ripgrep",
+            "pip install requests",
+            "python3 -m pip install x",
+            "python -m venv .venv",
+            "bash -c \"pip install x\"",
+            "cd /tmp && uv sync",
+            "uv venv",
+            "uv pip install x",
+            "npm i -g typescript",
+            "npm install --global x",
+            "mise use node@22",
+            "mise install",
+            "cargo install ripgrep",
+            "rustup target add x86_64-pc-windows-gnu",
+            "omarchy pkg add foo",
+            "eval 'pacman -S x'",
+        ] {
+            assert!(refused(&guard, command), "{command} must be refused");
+        }
+        for command in [
+            "pacman -Q",
+            "pacman -Ss ripgrep",
+            "pacman -Si ripgrep",
+            "yay -Ss foo",
+            "pip list",
+            "npm i",
+            "npm install",
+            "uv run pytest",
+            "mise ls",
+            "cargo add serde",
+            "cargo build",
+            "rustup show",
+            "echo 'pacman -S x'",
+            "grep -r 'pip install' docs",
+        ] {
+            assert!(!refused(&guard, command), "{command} must pass");
+        }
+    }
+
+    #[test]
+    fn git_that_writes_is_refused_and_git_that_reads_passes() {
+        let guard = guard(false);
+        for command in [
+            "git commit -m x",
+            "git add -A",
+            "git status && git add -A",
+            "git push",
+            "git checkout -- file",
+            "git branch new",
+            "git branch -D old",
+            "git -C dir stash",
+            "git stash pop",
+            "git tag v1",
+            "git worktree add ../x",
+            "git remote add o url",
+            "git config user.name x",
+            "git some-unknown-thing",
+            "cd x && git -c core.pager=cat merge main",
+        ] {
+            assert!(refused(&guard, command), "{command} must be refused");
+        }
+        for command in [
+            "git status",
+            "git log --oneline -3",
+            "git diff HEAD~1",
+            "git -C /x show abc",
+            "git --no-pager log",
+            "git fetch",
+            "git branch",
+            "git branch -a",
+            "git branch --list 'f*'",
+            "git tag -l",
+            "git stash list",
+            "git worktree list",
+            "git remote -v",
+            "git config --get user.name",
+            "git rev-parse HEAD",
+            "git --version",
+        ] {
+            assert!(!refused(&guard, command), "{command} must pass");
+        }
+    }
+
+    #[test]
+    fn while_the_user_is_away_git_is_left_to_the_away_hook() {
+        let away = guard(true);
+        assert!(!refused(&away, "git commit -m x"));
+        assert!(!refused(&away, "git push"), "away-hook refuses it, not the guard");
+        assert!(refused(&away, "pip install x"), "the environment stays refused");
+    }
+
+    #[test]
+    fn model_servers_start_only_through_their_unit() {
+        let guard = guard(false);
+        for command in ["ollama serve", "OLLAMA_MAX_LOADED_MODELS=1 nohup ollama serve", "llama-server -m x.gguf", "~/.local/bin/qwen4-server -c 4096"] {
+            assert!(refused(&guard, command), "{command} must be refused");
+        }
+        for command in ["systemctl start ollama", "systemctl --user start qwen4-server", "ollama list", "ollama ps", "ollama run gemma4"] {
+            assert!(!refused(&guard, command), "{command} must pass");
+        }
+    }
+
+    /// A memory with one decision, `projets/app/decisions/2026-12-08-1.md`, and a note beside it.
+    fn memory(label: &str) -> (PathBuf, Guard) {
+        let root = scratch(label);
+        let memory = root.join("memory");
+        fs::create_dir_all(memory.join("projets/app/decisions")).unwrap();
+        fs::create_dir_all(memory.join("projets/app/knowledge")).unwrap();
+        fs::write(memory.join("projets/app/decisions/2026-12-08-1.md"), "decided").unwrap();
+        fs::write(memory.join("projets/app/knowledge/note.md"), "note").unwrap();
+        let guard = Guard { memory: Some(memory), home: Some(root.clone()), away: false };
+        (root, guard)
+    }
+
+    fn file_tool(tool: &str, path: &Path) -> Value {
+        json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": { "file_path": path.to_string_lossy(), "content": "x" } })
+    }
+
+    #[test]
+    fn a_decision_that_exists_is_never_written_over_by_a_file_tool() {
+        let (root, guard) = memory("file-tool");
+        let decisions = root.join("memory/projets/app/decisions");
+        let existing = decisions.join("2026-12-08-1.md");
+        for tool in ["Write", "Edit", "MultiEdit"] {
+            assert!(guard.refusal(&file_tool(tool, &existing)).is_some(), "{tool} on an existing decision");
+        }
+        assert_eq!(guard.refusal(&file_tool("Write", &decisions.join("2026-12-08-2.md"))), None, "a new decision");
+        assert_eq!(guard.refusal(&file_tool("Edit", &root.join("memory/projets/app/knowledge/note.md"))), None, "another note");
+        assert_eq!(guard.refusal(&file_tool("Read", &existing)), None, "reading");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_decision_that_exists_is_never_written_over_by_a_command() {
+        let (root, guard) = memory("command");
+        let decisions = root.join("memory/projets/app/decisions");
+        let existing = decisions.join("2026-12-08-1.md").display().to_string();
+        let cwd = |command: &str, dir: &Path| {
+            let input = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": dir.to_string_lossy(), "tool_input": { "command": command } });
+            guard.refusal(&input).is_some()
+        };
+        for command in [
+            format!("echo x > {existing}"),
+            format!("echo x >{existing}"),
+            format!("cat <<'EOF' > \"{existing}\"\nx\nEOF"),
+            format!("echo x | tee {existing}"),
+            format!("sed -i 's/a/b/' {existing}"),
+            format!("mv /tmp/x {existing}"),
+            format!("cp /tmp/2026-12-08-1.md {}", decisions.display()),
+            "echo x > ~/memory/projets/app/decisions/2026-12-08-1.md".to_string(),
+        ] {
+            assert!(refused(&guard, &command), "{command} must be refused");
+        }
+        assert!(cwd("echo x > 2026-12-08-1.md", &decisions), "a path relative to the session's folder");
+        assert!(cwd("cd projets/app/decisions && echo x > 2026-12-08-1.md", &root.join("memory")), "after cd");
+        for command in [
+            format!("cat {existing}"),
+            format!("echo x >> {existing}"),
+            format!("echo x | tee -a {existing}"),
+            format!("echo x > {}", decisions.join("2026-12-08-2.md").display()),
+            format!("grep -l x {}", decisions.display()),
+        ] {
+            assert!(!refused(&guard, &command), "{command} must pass");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_answer_is_a_refusal_in_claude_codes_form_and_nothing_else_is_said() {
+        let guard = guard(false);
+        let answer = hook_answer(&guard, &bash("git commit -m x").to_string()).unwrap();
+        let value: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(value["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("git commit"));
+        assert_eq!(hook_answer(&guard, &bash("git status").to_string()), None);
+        assert_eq!(hook_answer(&guard, "not json"), None);
+        let other = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "git commit" } });
+        assert_eq!(hook_answer(&guard, &other.to_string()), None, "only before a tool");
+    }
+}
