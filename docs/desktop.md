@@ -286,6 +286,8 @@ The shortcuts section changes the key of an action: press **change**, then the n
 
 When kindric was built from a git copy (`cargo install --path …`), it knows the commit and the copy it was built from, its main checkout even when it was built from a worktree. At startup, then every 30 minutes, it fetches `origin main` in that copy (git never asks for a password) and counts what `main` has that this build lacks: a badge **↑ 3** then shows beside the app's name. A click lists the changes, the newest first: a pull request with its number and title, a commit pushed to `main` with its title. Nothing to show, or no check possible (no network, the copy gone, a build from an archive): no badge, and the reason is in the tooltip of the app's name.
 
+**update** (or Enter) in that list installs them. kindric brings `main` of the copy forward (`git fetch`, then `git merge --ff-only`, whatever your `pull.rebase`); it refuses when the copy is on another branch, and gives git's own words when a file not committed is in the way. It then builds kindric-accounts, kindric and kindric-desktop, in that order, with `cargo install --locked` into a folder of its own (the copy's `target/` is used again, so only what changed is built). Only once all three are built are they put in place of those in the folder of the running kindric-desktop (`~/.cargo/bin` after `cargo install`): a build that fails replaces nothing, and its error shows in the list. The step under way shows meanwhile; Escape closes the list, not the work. Once installed, the badge says **↻ restart**: the running window keeps the old code until kindric starts again.
+
 ## Themes
 
 `Ctrl+Shift+E` cycles through **ember** (the default), **paper** (light) and **graphite**. The choice is kept in `settings.json`.

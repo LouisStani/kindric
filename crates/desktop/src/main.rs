@@ -36,7 +36,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, refresher, steps, update, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, refresher, self_install, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -106,6 +106,8 @@ struct Shared {
     searches: history::Searches,
     /// The folders of the HTML artifacts shown or previewed, the only ones their protocol reads.
     artifact_page: artifact_page::Opened,
+    /// Held while kindric updates itself: a second click is refused, not run beside the first.
+    installing: Mutex<()>,
 }
 
 /// The Claude Code shown in a terminal over a dialog: asking whether a folder is trusted, or
@@ -151,6 +153,46 @@ fn update_changes(shared: State<'_, Shared>) -> Result<Vec<update::Change>, Stri
     let copy = Path::new(env!("KINDRIC_BUILT_COPY"));
     update::fetch(copy)?;
     update::changes(copy, env!("KINDRIC_BUILT_COMMIT"))
+}
+
+/// Where an update is, for the page: `pull`, `build` (with the program and its place among
+/// them), then `install`.
+#[derive(Clone, Serialize)]
+struct UpdateStep {
+    step: &'static str,
+    index: usize,
+    count: usize,
+    program: &'static str,
+}
+
+/// Updates kindric from the copy it was built from (decisions 691, 721): main brought forward,
+/// the three programs built aside, then put in place of those beside this one, only once all three
+/// are built. This program keeps running the old code until it starts again.
+#[tauri::command(async)]
+fn update_install(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    let _span = shared.trace.span("update_install");
+    let Ok(_installing) = shared.installing.try_lock() else {
+        return Err("kindric is already being updated".to_string());
+    };
+    let count = self_install::PROGRAMS.len();
+    let tell = |step: &'static str, index: usize, program: &'static str| {
+        let _ = app.emit("update-progress", UpdateStep { step, index, count, program });
+    };
+    let copy = Path::new(env!("KINDRIC_BUILT_COPY"));
+    tell("pull", 0, "");
+    update::pull(copy)?;
+    let cargo = self_install::cargo_program()?;
+    let root = mailbox::data_dir().map_err(|error| format!("no folder to build in: {error}"))?.join("update-build");
+    // kindric's own folder, emptied so that nothing of an earlier build is taken for this one.
+    match std::fs::remove_dir_all(&root) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot empty {}: {error}", root.display())),
+        _ => {},
+    }
+    self_install::build(&cargo, copy, &root, |index, _| tell("build", index, self_install::PROGRAMS[index].1))?;
+    tell("install", count, "");
+    let this = std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))?;
+    let bin = this.parent().ok_or_else(|| format!("{} has no folder", this.display()))?;
+    self_install::put_in_place(&root.join("bin"), bin)
 }
 
 /// Ctrl+Shift+F: the sessions of `tab` (all of them with none, from the overview), hidden ones
@@ -2267,6 +2309,7 @@ fn main() -> ExitCode {
         outbox: outbox::Outbox::default(),
         searches: history::Searches::default(),
         artifact_page: artifact_page::Opened::default(),
+        installing: Mutex::new(()),
     };
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2404,7 +2447,8 @@ fn main() -> ExitCode {
             helper_input,
             helper_resize,
             close_helper,
-            update_changes
+            update_changes,
+            update_install
         ])
         .setup(|app| {
             let handle = app.handle().clone();
