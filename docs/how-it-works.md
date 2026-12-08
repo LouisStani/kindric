@@ -35,6 +35,7 @@ The sessions kindric-accounts starts get hooks that run the `kindric` command, w
 | `kindric away-hook` | Stop, PreToolUse, PermissionRequest | keeps the session working while you are away; lets it stop once it waits on you (`kindric away blocked`), waits on work it started in the background, or ran nothing after a relaunch |
 | `kindric permission-hook` | PermissionRequest | puts the question in the control center and gives back your answer |
 | `kindric overview-start` | SessionStart | tells the session to ask you with `kindric ask` |
+| `kindric manage-start` | SessionStart | tells the session that kindric manages its MCP servers, skills and mods, and to add one with the `search` and `add` tools of kindric's MCP server; not for a closed group |
 | `kindric artifact-check` | Stop | asks once to keep the files made for you |
 
 `kindric ask "<question>" "<context>"` puts a question in the control center without stopping the session; your answer comes back as a message from you. Isolated accounts get only the hooks of absence and of the control center. Each hook is described in the [README of kindric-accounts](../crates/accounts/README.md#messages-of-kindric).

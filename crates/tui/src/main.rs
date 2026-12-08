@@ -25,7 +25,7 @@ use ratatui::layout::Rect;
 use crate::app::{App, Flow};
 use crate::pane::PaneKey;
 
-const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | overview-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
+const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
 
 pub enum AppEvent {
     Input(Event),
@@ -95,6 +95,11 @@ fn main() -> ExitCode {
         // The SessionStart hook of the sessions kindric-accounts starts: how to ask the user.
         ["overview-start"] => {
             println!("{}", kindric_core::overview::START);
+            Ok(())
+        },
+        // The SessionStart hook of the sessions that can add through kindric: how they add.
+        ["manage-start"] => {
+            println!("{}", kindric_core::session_add::MANAGE);
             Ok(())
         },
         // Run by a session that needs the user to decide something: it goes on meanwhile.
