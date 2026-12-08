@@ -2,6 +2,8 @@
 // camera sees a point, and the sky behind. Pure functions, so `node --test` can check them
 // (atlas.test.js); atlas.js draws what they give.
 
+import { lookOf, sizeScale } from "./planet-look.js";
+
 export const TAU = Math.PI * 2;
 // Planets are drawn this much bigger than their orbits need, so they can be seen and clicked.
 export const PLANET_SCALE = 1.6;
@@ -156,10 +158,12 @@ function planetOf(note, kind, system, project, random) {
   const look = hashOf(note.path);
   const pick = seeded(look);
   const type = TYPES[look % TYPES.length];
-  const scale = { gas: 1.35, rock: 0.8, ice: 1, lava: 0.9, ocean: 1.05 }[type];
-  const size = Math.max(0.7, Math.min(6, (0.8 + 1.4 * Math.log10(Math.max(note.bytes, 120) / 120)) * scale));
+  // The 3D look (planet-gl.js); `type`, `hue` and `ring` below are for the 2D planets.
+  const look3d = lookOf(note.path);
+  const size = Math.max(0.7, Math.min(6, (0.8 + 1.4 * Math.log10(Math.max(note.bytes, 120) / 120)) * sizeScale(look3d.type)));
   return {
     note,
+    look3d,
     kind,
     lost: note.lost,
     system,
