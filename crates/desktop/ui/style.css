@@ -1135,6 +1135,59 @@ input:focus, select:focus {
   color: var(--text);
 }
 
+/* The groups of the artifacts window: one keeps its files in the list, a file dropped on one moves
+   there (decision 707). */
+.artifacts-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.artifacts-chip {
+  padding: 2px 10px;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.artifacts-chip.selected {
+  border-color: var(--active);
+  background: var(--active);
+  color: var(--on-active);
+  font-weight: 700;
+}
+
+.artifacts-chip.drop-target {
+  border-color: var(--waiting);
+  color: var(--text);
+}
+
+.artifacts-chip-count {
+  opacity: 0.7;
+}
+
+.artifact-group-name {
+  flex: none;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.artifact-group-name.unsorted {
+  border-color: transparent;
+  color: var(--faint-text);
+}
+
 .artifact {
   display: flex;
   gap: 10px;
