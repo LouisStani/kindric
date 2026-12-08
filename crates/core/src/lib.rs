@@ -45,6 +45,7 @@ pub mod steps;
 pub mod task_list;
 pub mod turn_files;
 pub mod turn_question;
+pub mod update;
 pub mod wake;
 pub mod watcher;
 pub mod worktrees;
