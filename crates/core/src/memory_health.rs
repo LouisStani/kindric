@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kindric_accounts::files::files_under;
 use serde::Serialize;
 
-use crate::atlas::{field, header_of, is_indexed, is_repeated_lesson, leading_date, relative, INDEX, PROJECTS, STATUS, ZONE_FILES};
+use crate::atlas::{field, header_of, is_repeated_lesson, leading_date, relative, ZoneIndexes, INDEX, PROJECTS, STATUS, ZONE_FILES};
 use crate::stats::days_from_civil;
 
 /// Status notes put away: history, no longer checked.
@@ -38,7 +38,8 @@ pub enum Kind {
     DeadLink,
     /// A line of an `INDEX.md` names a file that is not there.
     IndexedMissing,
-    /// A note of a project its `INDEX.md` does not name.
+    /// A note of a project its `INDEX.md` does not name: the nearest one up from its folder, else
+    /// its project's.
     NotIndexed,
     /// A decision's `supersedes` names a file that is not there.
     SupersedesMissing,
@@ -299,9 +300,10 @@ fn zones(root: &Path) -> Vec<PathBuf> {
 
 fn zone_findings(root: &Path, home: &Path, today: i64, zone: &Path, notes: &[Note]) -> Vec<Finding> {
     let base = format!("{}/", relative(root, zone));
-    let index = fs::read_to_string(zone.join(INDEX)).unwrap_or_default();
+    let mut indexes = ZoneIndexes::new(zone);
     let in_zone: Vec<(&Note, &str)> = notes
         .iter()
+        .filter(|note| !note.is_index())
         .filter_map(|note| note.path.strip_prefix(base.as_str()).map(|from_zone| (note, from_zone)))
         .filter(|(_, from_zone)| !ZONE_FILES.contains(from_zone))
         .collect();
@@ -312,8 +314,8 @@ fn zone_findings(root: &Path, home: &Path, today: i64, zone: &Path, notes: &[Not
         .collect();
     let mut findings = Vec::new();
     for (note, from_zone) in in_zone {
-        if !is_indexed(from_zone, &index) {
-            findings.push(note.finding(None, Kind::NotIndexed, format!("not in {base}{INDEX}")));
+        if let Some(index) = indexes.lost_from(&note.file) {
+            findings.push(note.finding(None, Kind::NotIndexed, format!("not in {}", relative(root, &index))));
         }
         if from_zone.starts_with("decisions/") {
             findings.extend(supersedes_missing(root, zone, note));
@@ -616,6 +618,17 @@ mod tests {
         write(&root, "projets/api/claude.md", "given to sessions");
         let findings = check(&root, &root, day("2026-12-01"));
         assert_eq!(kinds(&findings), vec![(Kind::NotIndexed, "projets/api/knowledge/b.md", "not in projets/api/INDEX.md")]);
+    }
+
+    #[test]
+    fn a_note_of_a_folder_with_its_own_index_is_checked_against_it() {
+        let root = scratch("nearest");
+        write(&root, "projets/api/INDEX.md", "- knowledge/ : all\n- knowledge/b.md : b\n");
+        write(&root, "projets/api/knowledge/INDEX.md", "- a.md : a\n");
+        write(&root, "projets/api/knowledge/a.md", "a");
+        write(&root, "projets/api/knowledge/b.md", "b");
+        let findings = check(&root, &root, day("2026-12-01"));
+        assert_eq!(kinds(&findings), vec![(Kind::NotIndexed, "projets/api/knowledge/b.md", "not in projets/api/knowledge/INDEX.md")]);
     }
 
     #[test]

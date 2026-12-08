@@ -1008,7 +1008,7 @@ export class AtlasWindow {
     return list;
   }
 
-  // A note its project's INDEX.md does not name (decision 337): one click adds its line there.
+  // A note its INDEX.md (the nearest one up from its folder) does not name (decision 337): one click adds its line there.
   repairButton(note, planet) {
     const button = document.createElement("button");
     button.type = "button";

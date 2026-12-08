@@ -513,7 +513,7 @@ fn memory_search(shared: State<'_, Shared>, query: String) -> Result<Vec<String>
     Ok(atlas::search(&atlas::default_root()?, &query))
 }
 
-/// Repairs a lost note of the atlas: its line added to its project's `INDEX.md`, given back.
+/// Repairs a lost note of the atlas: its line added to its `INDEX.md` (the nearest one up from its folder), given back.
 #[tauri::command(async)]
 fn memory_index_note(shared: State<'_, Shared>, path: String) -> Result<String, String> {
     let _span = shared.trace.span("memory_index_note");
