@@ -357,6 +357,19 @@ kindric shows what your sessions are doing on one page, where you answer their q
 - Each is added only when the `kindric` in `PATH` knows it (`permission-hook`, `overview-start`, `question-check`, `task-check`).
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have them.
 
+## Guard, in kindric
+
+Some of your rules can be checked by a program instead of being read by the session. kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. It refuses before it runs, and tells the session why and what to do instead:
+
+- a command that changes the environment: pacman, yay or paru installing or removing, pip install, `python -m venv`, uv sync, venv or add, a global npm or yarn package, mise use or install, cargo install, rustup install or add, omarchy pkg add. Their reads pass (`pacman -Q`, `pip list`, `npm install` in a project, `cargo add`).
+- writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`.
+- git that writes. What reads passes: status, log, diff, show, fetch, `branch` and `tag` that list, `stash list`, `worktree list`, `remote -v`, `config --get`, and a few more. While you are away from a session, git is left to the hook of absence.
+- `ollama serve`, `llama-server` and `qwen4-server` started by hand: they start through their systemd unit.
+
+- It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen.
+- An isolated account does not get it: the rules are yours, not those of a closed group.
+- It is added only when the `kindric` in `PATH` knows `guard-hook`.
+
 ## Artifacts, in kindric
 
 kindric keeps the files a session made for you (a page, an image, a PDF) when the session calls `keep_artifact`. kindric-accounts adds `kindric artifact-check` to the sessions it starts, on Stop. When a turn made such files and kept none of them for you, the hook refuses the end of the turn once, with their names: the session keeps those made for you, or says that they only checked its own work, and stops.

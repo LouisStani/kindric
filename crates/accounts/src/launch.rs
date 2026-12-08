@@ -162,7 +162,8 @@ fn apply_provider(
 /// The hooks of kindric a session gets. An isolated account gets those of the user being away
 /// (309) and of the overview (329, 366, 368): they only put its questions and its progress
 /// before the user and give back the user's answers, while messages and waking would let
-/// something cross from one account to another (039), and it has no artifacts (206).
+/// something cross from one account to another (039), and it has no artifacts (206). The guard
+/// neither: the rules it holds are the user's own, not those of a closed group.
 fn hooks_for(isolated: bool, all: usage::KindricHooks) -> usage::KindricHooks {
     if isolated {
         usage::KindricHooks {
@@ -400,6 +401,7 @@ mod tests {
             artifacts: Some("k artifact-check".into()),
             tasks: Some("k task-check".into()),
             question: Some("k question-check".into()),
+            guard: Some("k guard-hook".into()),
         };
         let isolated = hooks_for(true, all.clone());
         let expected = usage::KindricHooks {
@@ -410,7 +412,7 @@ mod tests {
             question: Some("k question-check".into()),
             ..usage::KindricHooks::default()
         };
-        assert_eq!(isolated, expected, "no messages, no waking, no artifacts");
+        assert_eq!(isolated, expected, "no messages, no waking, no artifacts, no guard");
         assert_eq!(hooks_for(false, all.clone()), all, "a shared account gets them all");
         assert_eq!(hooks_for(true, usage::KindricHooks::default()), usage::KindricHooks::default(), "none when kindric has none");
     }
