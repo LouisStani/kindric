@@ -326,7 +326,7 @@ fn writable_index(file: &Path, shown: &str) -> Result<String, String> {
 /// Whether the index names the note (`knowledge/tests.md`) or its folder alone (`decisions/ :`);
 /// `knowledge/tests.md` does not name the folder `knowledge/`.
 pub(crate) fn is_indexed(from_zone: &str, index: &str) -> bool {
-    if index.contains(from_zone) {
+    if names_path(index, from_zone) {
         return true;
     }
     // `- knowledge/github.md, x.md, threads.md : …` names x.md too.
@@ -345,6 +345,14 @@ pub(crate) fn is_indexed(from_zone: &str, index: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `path` appears in `index` as a whole path: `x.md` is in neither `max.md` nor
+/// `notes/x.md`, which matters in a folder's index, where names are short.
+fn names_path(index: &str, path: &str) -> bool {
+    index.match_indices(path).any(|(start, _)| {
+        index[..start].chars().next_back().is_none_or(|before| !(before.is_alphanumeric() || "-_./".contains(before)))
+    })
 }
 
 /// Whether `file` appears in `line` as a whole name: `x.md` is not in `index.md`.
@@ -751,6 +759,16 @@ mod tests {
         assert!(indexes.names("knowledge/notes/INDEX.md"), "its folder is in the zone's index");
         assert!(!indexes.names("status/archive/INDEX.md"), "a folder the zone's index does not name");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_short_name_in_a_folder_index_names_that_file_only() {
+        let index = "- max.md : m\n- notes/x.md : another x\n";
+        assert!(!is_indexed("x.md", index));
+        assert!(is_indexed("max.md", index));
+        assert!(is_indexed("notes/x.md", index));
+        assert!(is_indexed("x.md", "- x.md : x\n"));
+        assert!(is_indexed("x.md", "x.md at the start"));
     }
 
     #[test]
