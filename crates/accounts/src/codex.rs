@@ -686,15 +686,18 @@ pub fn running_sessions(dir: &Path) -> usize {
         .map_or(0, |ids| ids.len())
 }
 
-/// kindric's hooks a Codex session gets, among `all`: the user away, how to ask the user, and the
+/// kindric's hooks a Codex session gets, among `all`: the user away, how to ask the user, the
 /// notice of unread messages, read with the `read_messages` tool of kindric's MCP server (see
-/// `prepare_mcp`). Not:
+/// `prepare_mcp`), and the guard for an account that is not isolated, as for Claude Code: Codex
+/// gives its shell commands to PreToolUse as `Bash`, in Claude Code's form, and keeps to a refusal
+/// (seen on Codex 0.173.0). Its edits through `apply_patch` are not seen by the guard. Not:
 /// - the questions put on kindric's page: Codex waits for this hook before it shows the question
 ///   in its TUI, which would stay blank until the page answers;
 /// - the wait for a message, which relies on a feature of Claude Code (`asyncRewake`);
 /// - those that read Claude Code's transcript or tools.
-pub fn kindric_hooks(all: usage::KindricHooks) -> usage::KindricHooks {
-    usage::KindricHooks { away: all.away, start: all.start, unread: all.unread, ..usage::KindricHooks::default() }
+pub fn kindric_hooks(all: usage::KindricHooks, isolated: bool) -> usage::KindricHooks {
+    let guard = if isolated { None } else { all.guard };
+    usage::KindricHooks { away: all.away, start: all.start, unread: all.unread, guard, ..usage::KindricHooks::default() }
 }
 
 /// Codex's hooks file of the account in `dir`, in Claude Code's form.
@@ -867,7 +870,7 @@ fn prepare_skills(paths: &Paths, dir: &Path, name: &str) -> Vec<String> {
 /// writable from the sandbox. Returns what went wrong, as warnings.
 pub fn prepare_kindric(paths: &Paths, codex: &Path, dir: &Path, name: &str, isolated: bool) -> Vec<String> {
     let mut warnings = prepare_skills(paths, dir, name);
-    warnings.extend(prepare_hooks(codex, dir, &kindric_hooks(usage::kindric_hooks())));
+    warnings.extend(prepare_hooks(codex, dir, &kindric_hooks(usage::kindric_hooks(), isolated)));
     let (global, problems) = crate::projects::global_servers(paths);
     warnings.extend(problems);
     warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), isolated, &global));
@@ -1392,24 +1395,28 @@ mod tests {
 
     #[test]
     fn a_codex_session_gets_the_hooks_that_work_in_codex() {
-        let hooks = kindric_hooks(some_hooks());
+        let hooks = kindric_hooks(some_hooks(), false);
         let expected = usage::KindricHooks {
             away: Some("k away-hook".into()),
             start: Some("k overview-start".into()),
             unread: Some("k unread".into()),
+            guard: Some("k guard-hook".into()),
             ..usage::KindricHooks::default()
         };
         assert_eq!(hooks, expected, "no page question, no wait for a message, no check of Claude Code's transcript");
+        let isolated = kindric_hooks(some_hooks(), true);
+        assert_eq!(isolated, usage::KindricHooks { guard: None, ..expected }, "the user's own rules stay out of a closed group");
     }
 
     #[test]
     fn the_hooks_file_is_written_only_when_it_is_kindrics() {
         let dir = crate::files::test_dir::fresh("codex-hooks");
-        let hooks = kindric_hooks(some_hooks());
+        let hooks = kindric_hooks(some_hooks(), false);
         assert_eq!(write_hooks(&dir, &hooks).unwrap(), None);
         let written: Value = serde_json::from_str(&fs::read_to_string(hooks_file(&dir)).unwrap()).unwrap();
         assert_eq!(written["hooks"]["SessionStart"][0]["hooks"][0]["command"], "k overview-start");
         assert_eq!(written["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+        assert_eq!(written["hooks"]["PreToolUse"][1]["hooks"][0]["command"], "k guard-hook", "the guard after the away hook");
         assert_eq!(written["hooks"]["Stop"].as_array().map(Vec::len), Some(1), "only the away hook on Stop");
         // Written again by kindric: replaced.
         let fewer = usage::KindricHooks { start: None, ..hooks.clone() };
