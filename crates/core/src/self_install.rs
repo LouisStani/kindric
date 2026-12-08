@@ -1,12 +1,13 @@
 //! Installing kindric again from the copy it was built from (decisions 691, 721): its three
 //! programs built by cargo into a folder of their own, then put in place of the installed ones
-//! only once all three are built.
+//! only once all three are built. Then the window starts again on the new program, which waits
+//! for the old one to be gone: it holds the locks of the sessions it shows until it ends.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::git::hide_console;
 
@@ -111,6 +112,60 @@ fn move_aside(_target: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// How often the new window tries the lock the old one holds.
+const RESTART_POLL: Duration = Duration::from_millis(100);
+
+fn open_lock(file: &Path) -> Result<File, String> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(file)
+        .map_err(|error| format!("cannot open {}: {error}", file.display()))
+}
+
+/// Taken by the old window just before it starts the new one; the system lets it go when the old
+/// window ends, even by a crash.
+pub fn hold_restart(file: &Path) -> Result<File, String> {
+    let lock = open_lock(file)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err("kindric is already starting again".to_string()),
+        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", file.display())),
+    }
+}
+
+/// The new window waits for the old one to be gone, at most `limit`: an old window that does not
+/// end does not keep the new one from starting. Returns whether the old one was seen gone.
+pub fn wait_restart(file: &Path, limit: Duration) -> bool {
+    let Ok(lock) = open_lock(file) else {
+        return false;
+    };
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return true,
+            Err(TryLockError::WouldBlock) if start.elapsed() < limit => std::thread::sleep(RESTART_POLL),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// The programs Windows kept aside when they were replaced (`put_in_place`), gone once the
+/// window has started again: nothing runs them any more.
+#[cfg(windows)]
+pub fn remove_old(bin: &Path) {
+    for (_, program) in PROGRAMS {
+        let _ = fs::remove_file(bin.join(format!("{program}.old.exe")));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn remove_old(_bin: &Path) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +210,40 @@ mod tests {
         let error = put_in_place(&built, &bin).unwrap_err();
         assert!(error.contains(&exe("kindric")) && error.contains("nothing was replaced"), "{error}");
         assert_eq!(fs::read_to_string(bin.join(exe("kindric-accounts"))).unwrap(), "old");
+    }
+
+    #[test]
+    fn the_new_window_waits_for_the_old_one_to_be_gone() {
+        let file = folder("restart-wait").join("restart.lock");
+        let held = hold_restart(&file).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let start = Instant::now();
+        assert!(wait_restart(&file, Duration::from_secs(5)));
+        let waited = start.elapsed();
+        release.join().unwrap();
+        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(2), "{waited:?}");
+    }
+
+    #[test]
+    fn nobody_holding_the_lock_is_no_wait() {
+        let file = folder("restart-free").join("restart.lock");
+        let start = Instant::now();
+        assert!(wait_restart(&file, Duration::from_secs(5)));
+        assert!(start.elapsed() < Duration::from_millis(300));
+    }
+
+    #[test]
+    fn an_old_window_that_stays_does_not_keep_the_new_one_waiting() {
+        let file = folder("restart-stuck").join("restart.lock");
+        let _held = hold_restart(&file).unwrap();
+        let start = Instant::now();
+        assert!(!wait_restart(&file, Duration::from_millis(400)));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(400) && waited < Duration::from_secs(2), "{waited:?}");
+        assert!(hold_restart(&file).unwrap_err().contains("already starting again"));
     }
 
     #[test]
