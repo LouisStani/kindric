@@ -553,11 +553,14 @@ pub struct KindricHooks {
     /// Puts in kindric's overview the question a session's reply asks, when Claude Code classed
     /// its turn as waiting for the user.
     pub question: Option<String>,
+    /// Refuses before it runs what a rule of the user forbids: changing the environment, writing
+    /// over a decision, git that writes, a model server started by hand.
+    pub guard: Option<String>,
 }
 
 impl KindricHooks {
     pub(crate) fn is_empty(&self) -> bool {
-        [&self.unread, &self.away, &self.wake, &self.permission, &self.start, &self.artifacts, &self.question, &self.tasks]
+        [&self.unread, &self.away, &self.wake, &self.permission, &self.start, &self.artifacts, &self.question, &self.tasks, &self.guard]
             .iter()
             .all(|hook| hook.is_none())
     }
@@ -609,6 +612,9 @@ pub fn with_additions(settings: Option<&str>, statusline: Option<&str>, hooks: &
     if let Some(command) = &hooks.tasks {
         add_hook(&mut settings, &TASK_EVENTS, &serde_json::json!({ "type": "command", "command": command }));
     }
+    if let Some(command) = &hooks.guard {
+        add_hook(&mut settings, &GUARD_EVENTS, &serde_json::json!({ "type": "command", "command": command }));
+    }
     let text = serde_json::to_string_pretty(&Value::Object(settings)).unwrap_or_default();
     (text, problem)
 }
@@ -633,6 +639,9 @@ const START_EVENTS: [(&str, Option<&str>); 1] = [("SessionStart", None)];
 
 /// The event of the task list: before each tool, whatever it is.
 const TASK_EVENTS: [(&str, Option<&str>); 1] = [("PreToolUse", None)];
+/// The event of the guard: before each shell command and each file a tool writes.
+const GUARD_EVENTS: [(&str, Option<&str>); 1] = [("PreToolUse", Some("Bash|Write|Edit|MultiEdit|NotebookEdit"))];
+
 /// The event of the question a reply asks: when the turn ends.
 const QUESTION_EVENTS: [(&str, Option<&str>); 1] = [("Stop", None)];
 
@@ -703,7 +712,7 @@ pub fn runs_mcp_for(kindric: &Path, account: &str) -> bool {
 }
 
 /// kindric's hooks for a session: `"<kindric>" unread`, `away-hook`, `wait-message`,
-/// `permission-hook`, `overview-start`, `question-check`, `artifact-check` and `task-check`, each when
+/// `permission-hook`, `overview-start`, `question-check`, `artifact-check`, `task-check` and `guard-hook`, each when
 /// the `kindric` in `PATH` has it. An older one would answer with its usage and exit code 2, which
 /// Claude Code shows to Claude after every tool: each is tried once, with no input, and must exit 0.
 pub fn kindric_hooks() -> KindricHooks {
@@ -725,6 +734,7 @@ pub fn kindric_hooks() -> KindricHooks {
         artifacts: answering("artifact-check"),
         tasks: answering("task-check"),
         question: answering("question-check"),
+        guard: answering("guard-hook"),
     }
 }
 
@@ -949,6 +959,20 @@ mod tests {
         assert_eq!(pre[2]["hooks"][0], serde_json::json!({ "type": "command", "command": "k task-check" }));
         assert!(pre[2].get("matcher").is_none(), "every tool");
         let alone = KindricHooks { tasks: Some("k task-check".into()), ..KindricHooks::default() };
+        assert!(!alone.is_empty(), "enough for a settings file");
+    }
+
+    #[test]
+    fn the_guard_runs_before_shell_commands_and_written_files_after_the_user_s_hooks() {
+        let hooks = KindricHooks { away: Some("k away-hook".into()), guard: Some("k guard-hook".into()), ..KindricHooks::default() };
+        let settings = r#"{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"mine"}]}]}}"#;
+        let (text, _) = with_additions(Some(settings), None, &hooks);
+        let pre = &serde_json::from_str::<Value>(&text).unwrap()["hooks"]["PreToolUse"];
+        assert_eq!(pre[0]["hooks"][0]["command"], "mine");
+        assert_eq!(pre[1]["hooks"][0]["command"], "k away-hook");
+        assert_eq!(pre[2]["hooks"][0], serde_json::json!({ "type": "command", "command": "k guard-hook" }));
+        assert_eq!(pre[2]["matcher"], "Bash|Write|Edit|MultiEdit|NotebookEdit");
+        let alone = KindricHooks { guard: Some("k guard-hook".into()), ..KindricHooks::default() };
         assert!(!alone.is_empty(), "enough for a settings file");
     }
 

@@ -248,6 +248,17 @@ fn age(sent_at: u64, now: u64) -> String {
     }
 }
 
+/// `text`, followed by a line on the message files that could not be read, if any.
+fn with_broken(text: String, broken: &[PathBuf]) -> String {
+    let Some(first) = broken.first() else {
+        return text;
+    };
+    let folder = first.parent().map_or_else(String::new, |dir| dir.display().to_string());
+    let count = broken.len();
+    let (plural, were) = if count == 1 { ("", "was") } else { ("s", "were") };
+    format!("{text}\n\n{count} message{plural} could not be read (damaged file) and {were} put aside in {folder}. Tell the user: they may ask the sender again.")
+}
+
 pub fn format_messages(messages: &[Message], now: u64) -> String {
     if messages.is_empty() {
         return "No new messages.".to_string();
@@ -397,11 +408,11 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     }
 
     fn read_messages(&self, me: &Identity) -> Result<String, String> {
-        let messages = self
+        let unread = self
             .mailbox
             .take_unread(&me.session_id)
             .map_err(|error| format!("cannot read messages: {error}"))?;
-        Ok(format_messages(&messages, mailbox::now_secs()))
+        Ok(with_broken(format_messages(&unread.messages, mailbox::now_secs()), &unread.broken))
     }
 
     /// A path as Claude gives it: absolute, `~/…`, or relative to the session's folder.
@@ -502,6 +513,15 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::accounts::SessionState;
+
+    #[test]
+    fn messages_put_aside_are_told_with_their_folder() {
+        assert_eq!(with_broken("No new messages.".into(), &[]), "No new messages.");
+        let folder = Path::new("/m").join("aaaa").join("broken");
+        let told = with_broken("No new messages.".into(), &[folder.join("1.json")]);
+        assert_eq!(told, format!("No new messages.\n\n1 message could not be read (damaged file) and was put aside in {}. Tell the user: they may ask the sender again.", folder.display()));
+        assert!(with_broken(String::new(), &[folder.join("1.json"), folder.join("2.json")]).contains("2 messages could not be read"));
+    }
 
     fn session(account: &str, name: &str, session_id: &str, short_id: Option<&str>) -> SessionInfo {
         SessionInfo {

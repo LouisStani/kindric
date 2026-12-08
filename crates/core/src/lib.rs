@@ -14,6 +14,7 @@ pub mod codex_approval;
 pub mod codex_history;
 pub mod current_task;
 mod git;
+pub mod guard;
 pub mod history;
 pub mod images;
 pub mod known_malware;

@@ -396,7 +396,7 @@ pub fn user_words(session: &str, minutes: Option<u32>) -> String {
 /// and backquotes, so that `(…)`, `$(…)` and `` `…` `` count as commands of their own), each into
 /// its words, quotes taken off. Quoted text is one word and never splits: `git commit -m "a; rm b"`
 /// is one command. Not a shell: what `sh -c` and `eval` run is read again by `what_waits`.
-fn simple_commands(line: &str) -> Vec<Vec<String>> {
+pub(crate) fn simple_commands(line: &str) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -489,7 +489,7 @@ fn past_wrapper<'a>(wrapper: &Wrapper, args: &'a [String]) -> &'a [String] {
 
 /// The program a simple command runs, past wrappers (`sudo`, `timeout 60`, `xargs -n 1`…),
 /// shell words (`{`, `!`, `then`) and `VAR=value`, with its arguments.
-fn program(words: &[String]) -> Option<(&str, &[String])> {
+pub(crate) fn program(words: &[String]) -> Option<(&str, &[String])> {
     let mut rest = words;
     while let Some((first, after)) = rest.split_first() {
         // `VAR=value` before the program: the environment it runs with, the account among it.
@@ -514,7 +514,7 @@ fn program(words: &[String]) -> Option<(&str, &[String])> {
 
 /// git's subcommand and its arguments: the first word that is not an option, past `-C <dir>`
 /// and `-c <setting>`.
-fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
+pub(crate) fn git_subcommand(args: &[String]) -> Option<(&str, &[String])> {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         match arg.as_str() {
@@ -553,11 +553,11 @@ fn find_runs(args: &[String]) -> impl Iterator<Item = &str> {
 }
 
 /// Shells read again what they are given to run, this deep at most.
-const SHELL_DEPTH: usize = 3;
+pub(crate) const SHELL_DEPTH: usize = 3;
 
 /// What `sh -c '…'` (or bash, zsh, dash) runs: the first word after an option made of letters
 /// that holds `c` (`-c`, `-lc`, `-ec`).
-fn shell_script(args: &[String]) -> Option<&str> {
+pub(crate) fn shell_script(args: &[String]) -> Option<&str> {
     let at = args.iter().position(|arg| arg.starts_with('-') && !arg.starts_with("--") && arg[1..].chars().all(|c| c.is_ascii_alphabetic()) && arg.contains('c'))?;
     args.get(at + 1..)?.iter().find(|arg| !arg.starts_with('-')).map(String::as_str)
 }

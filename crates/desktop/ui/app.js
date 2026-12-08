@@ -1345,18 +1345,23 @@ function onKey(event) {
   traced(`key ${keyName(event)}`, shortcut.run);
 }
 
+// A list of accounts asks Claude Code to trust a folder in the helper's window.
+function trustFromList(account, directory, onClosed) {
+  return askTrust(outbox, account, directory, onClosed);
+}
+
 // Before the panes: their first change already places the list of a project with no session.
 const dialogLaunch = new AccountList(document.getElementById("quick-launch"), {
   labelsOf: accountLabels,
   onStart: startInProject,
   onForm: openFormFromList,
-  onTrust: askTrust,
+  onTrust: trustFromList,
 });
 const tabLaunch = new AccountList(document.getElementById("quick"), {
   labelsOf: accountLabels,
   onStart: startInProject,
   onForm: () => openNewSessionForm(),
-  onTrust: askTrust,
+  onTrust: trustFromList,
 });
 // The account of the full form: picked only, the session starts when the form is sent.
 const newAccount = new AccountList(document.getElementById("new-account"), {
