@@ -47,6 +47,7 @@ import {
   linkTarget,
 } from "./atlas-scene.js";
 import { Triage } from "./atlas-triage.js";
+import { PlanetPainter } from "./planet-gl.js";
 
 const { invoke } = window.__TAURI__.core;
 // The moon of a note a session used in the last day; the legend says so.
@@ -219,6 +220,8 @@ export class AtlasWindow {
     this.loop = 0;
     this.textures = new Map();
     this.sprites = new Map();
+    // The planets in 3D, made at the first one drawn (planet-gl.js).
+    this.painter = null;
     this.glows = new Map();
     // Gas sprites by hue and seed (`gasSvg`): null while drawn, then their canvas.
     this.gases = new Map();
@@ -1118,6 +1121,7 @@ export class AtlasWindow {
     this.drawSky();
     this.drawHalos();
     this.drawBodies(this.collect());
+    this.painter?.flush(this.clock, now);
     this.drawLabels();
     this.drawSelection();
     const vignette = context.createRadialGradient(this.width / 2, this.height / 2, Math.min(this.width, this.height) * 0.35, this.width / 2, this.height / 2, Math.max(this.width, this.height) * 0.75);
@@ -1322,7 +1326,8 @@ export class AtlasWindow {
         continue;
       }
       const { planet } = body;
-      if (planet.ring && body.pr >= 2) this.drawRing(body, "back", fog);
+      const image = this.image3d(body);
+      if (planet.ring && body.pr >= 2 && !image) this.drawRing(body, "back", fog);
       if (body.pr >= 0.9) {
         // A planet is solid: the gas behind it does not show through, even once it is dimmed.
         context.globalAlpha = this.fog(body.z) * (lit ? 1 : 0.12);
@@ -1336,6 +1341,21 @@ export class AtlasWindow {
         context.fillStyle = planet.lost ? "#9a9a9a" : `hsl(${this.again.has(planet.note.path) ? 0 : planet.hue},95%,65%)`;
         context.fillRect(body.sx, body.sy, 1.2, 1.2);
         context.globalCompositeOperation = "source-over";
+      } else if (image) {
+        const r = body.pr * image.extent;
+        context.globalAlpha = fog;
+        if (body.pr < 3) {
+          const { small } = image;
+          context.drawImage(small.canvas, small.x, small.y, small.side, small.side, body.sx - r, body.sy - r, r * 2, r * 2);
+        } else {
+          // The image is lit from its right: turn that side to the sun.
+          const angle = body.sun ? Math.atan2(body.sun.y - body.sy, body.sun.x - body.sx) : 0;
+          context.save();
+          context.translate(body.sx, body.sy);
+          context.rotate(angle);
+          context.drawImage(image.canvas, image.x, image.y, image.side, image.side, -r, -r, r * 2, r * 2);
+          context.restore();
+        }
       } else if (body.pr < 9) {
         const sprite = this.planetSprite(planet);
         const r = body.pr * sprite.scale;
@@ -1356,7 +1376,7 @@ export class AtlasWindow {
         this.drawClose(body);
       }
       context.globalAlpha = 1;
-      if (planet.ring && body.pr >= 2) this.drawRing(body, "front", fog);
+      if (planet.ring && body.pr >= 2 && !image) this.drawRing(body, "front", fog);
       if (this.again.has(planet.note.path) && this.level() > 0 && body.pr > 0.5) {
         const pulse = 0.5 + 0.5 * Math.sin(this.clock * 3);
         context.strokeStyle = `rgba(255,70,60,${(0.4 + 0.5 * pulse) * fog})`;
@@ -1394,6 +1414,15 @@ export class AtlasWindow {
       }
       this.drawn.push({ ...body, hit: Math.max(14, body.pr * 1.4 + 4) });
     }
+  }
+
+  // The planet in 3D (`PlanetPainter.image`), or null for the 2D drawing: a dot, the grey rock
+  // of a note INDEX.md does not name, the red planet of a lesson given again, or no WebGL2.
+  image3d(body) {
+    const { planet } = body;
+    if (body.pr < 0.9 || planet.lost || this.again.has(planet.note.path)) return null;
+    this.painter ??= new PlanetPainter({ still: this.still });
+    return this.painter.image(planet, body.pr * this.ratio, body.pr >= 9, performance.now());
   }
 
   drawSun(body, fog) {
