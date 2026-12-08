@@ -6,6 +6,7 @@ use crate::accounts::{self, Catalog};
 use crate::package_add::package_to_add;
 use crate::registry::{self, Kind, RegistryServer};
 use crate::registry_add::remote_to_add;
+use crate::session_add::What;
 use kindric_accounts::marketplace::{Contents, Plugin, Review};
 
 /// Results given of each kind: enough to choose, few enough to stay short.
@@ -52,6 +53,53 @@ pub fn answer(query: &str, find: impl Fn(&str) -> Found) -> Result<String, Strin
     Ok(format!("MCP servers of the official MCP Registry:\n{servers}\n\nPlugins of the marketplace:\n{plugins}\n\n{FOOTER}"))
 }
 
+/// What `name` designates for the `add` tool: a plugin of the directory by its id or short name,
+/// else a server of the registry by its full name, latest version. Refused, in words the session
+/// passes on (decision 725), when kindric cannot add it.
+pub fn to_add(name: &str) -> Result<(String, What), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("say what to add: a server's name or a plugin's id, as search gives them".into());
+    }
+    if let Ok(catalog) = accounts::marketplace()
+        && let Some(found) = plugin_to_add(&catalog.plugins, name)
+    {
+        return found;
+    }
+    let servers = registry::search(name, None).map_err(|error| format!("{error}: nothing was added"))?.servers;
+    server_to_add(&servers, name)
+}
+
+/// The plugin whose id or short name is `name`, if one is.
+fn plugin_to_add(plugins: &[Plugin], name: &str) -> Option<Result<(String, What), String>> {
+    let plugin = plugins.iter().find(|plugin| plugin.id == name || plugin.slug == name)?;
+    Some(match serde_json::to_value(plugin) {
+        Ok(entry) => Ok((plugin.name.clone(), What::Plugin { id: plugin.id.clone(), entry })),
+        Err(error) => Err(format!("cannot read the entry of {name}: {error}")),
+    })
+}
+
+/// The server of `servers` named `name`, once kindric knows how to add it.
+fn server_to_add(servers: &[RegistryServer], name: &str) -> Result<(String, What), String> {
+    let Some(server) = servers.iter().find(|server| server.name == name) else {
+        return Err(format!("{name} is neither a server of the official MCP Registry nor a plugin of the marketplace: kindric cannot add it. Use search to find what kindric can add, or tell the user; do not write its config yourself."));
+    };
+    if let Err(why) = addable(server) {
+        return Err(format!("kindric cannot add {name}: {why}. Tell the user; do not write its config yourself."));
+    }
+    let entry = serde_json::to_value(server).map_err(|error| format!("cannot read the entry of {name}: {error}"))?;
+    let title = server.title.clone().unwrap_or_else(|| server.name.clone());
+    Ok((title, What::Server { name: server.name.clone(), version: server.version.clone(), entry }))
+}
+
+/// Whether kindric knows how to add `server`, and why not.
+fn addable(server: &RegistryServer) -> Result<(), String> {
+    match server.kind {
+        Kind::Remote => remote_to_add(server).map(|_| ()),
+        _ => package_to_add(server).map(|_| ()),
+    }
+}
+
 /// The first `SHOWN` lines, and how many more there are.
 fn list(lines: Vec<String>) -> String {
     if lines.is_empty() {
@@ -79,11 +127,7 @@ fn matching<'a>(plugins: &'a [Plugin], query: &str) -> Vec<&'a Plugin> {
 
 fn server_line(server: &RegistryServer) -> String {
     let title = server.title.as_deref().map_or_else(String::new, |title| format!(" · {title}"));
-    let addable = match server.kind {
-        Kind::Remote => remote_to_add(server).map(|_| ()),
-        _ => package_to_add(server).map(|_| ()),
-    };
-    let addable = match addable {
+    let addable = match addable(server) {
         Ok(()) => "kindric can add it".to_string(),
         Err(why) => format!("kindric cannot add it: {why}"),
     };
@@ -209,6 +253,24 @@ mod tests {
         assert!(text.contains("- linear-tools"), "{text}");
         let missing = |_: &str| Found { servers: Ok(Vec::new()), catalog: Ok(Catalog { problem: Some("start Claude Code once".into()), ..Catalog::default() }) };
         assert!(answer("x", missing).unwrap().contains("No plugin directory: start Claude Code once"));
+    }
+
+    #[test]
+    fn what_to_add_is_found_by_its_name_or_refused_with_why() {
+        let plugins = vec![plugin("plugin_01", "Distinctive interfaces.", true)];
+        let (title, what) = plugin_to_add(&plugins, "plugin_01").unwrap().unwrap();
+        assert_eq!(title, "plugin_01");
+        assert!(matches!(what, What::Plugin { id, entry } if id == "plugin_01" && entry["summary"] == "Distinctive interfaces."));
+        assert!(plugin_to_add(&plugins, "nope").is_none());
+        let (title, what) = server_to_add(&servers(), "app.linear/linear").unwrap();
+        assert_eq!(title, "Linear");
+        assert!(matches!(what, What::Server { name, version, entry } if name == "app.linear/linear" && version == "1.0.0" && entry["remotes"][0]["url"] == "https://mcp.linear.app/mcp"));
+        assert_eq!(
+            server_to_add(&servers(), "com.example/old").unwrap_err(),
+            "kindric cannot add com.example/old: it only speaks the old SSE transport, which kindric does not read. Tell the user; do not write its config yourself."
+        );
+        assert!(server_to_add(&servers(), "com.example/elsewhere").unwrap_err().contains("is neither a server of the official MCP Registry nor a plugin"));
+        assert!(to_add("  ").is_err());
     }
 
     #[test]

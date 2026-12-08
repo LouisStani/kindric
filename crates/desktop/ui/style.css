@@ -4617,3 +4617,47 @@ span.groups-blocked {
 .agents-try-head span:first-child { font-weight: 700; color: var(--text-strong); white-space: nowrap; }
 .agents-try-requests { font: inherit; color: var(--text); background: var(--terminal); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; resize: vertical; }
 .agents-try button { align-self: flex-start; cursor: pointer; }
+
+/* The window « a session wants to add » (decisions 722, 726): two columns while choosing. */
+#addition { width: 520px; }
+#addition.add-wide { width: 780px; }
+.add-box { display: grid; gap: 12px; }
+.add-who { display: flex; gap: 8px; align-items: center; margin: 0; color: var(--faint-text); font-size: 12px; }
+.add-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--waiting); flex: none; }
+.add-dot-done { background: var(--done); }
+.add-dot-error { background: var(--error); }
+.add-title { margin: 0; font-size: 16px; color: var(--text-strong); }
+.add-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.add-col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+.add-label { margin: 0; font-size: 12px; color: var(--muted); }
+.add-facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; font-size: 12px; }
+.add-facts dt { color: var(--faint-text); }
+.add-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.add-why { margin: 0; padding: 8px 10px; border-left: 2px solid var(--line-strong); color: var(--muted); background: var(--surface); border-radius: 0 var(--radius) var(--radius) 0; overflow-wrap: anywhere; }
+.add-why::before { content: "the session says: "; color: var(--faint-text); }
+.add-places { list-style: none; margin: 0; padding: 4px; display: grid; gap: 2px; max-height: 240px; overflow-y: auto; border: var(--stroke) solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.add-place { display: grid; grid-template-columns: 14px 1fr; column-gap: 8px; padding: 6px 10px; border-radius: var(--radius); cursor: pointer; }
+.add-place .add-detail { grid-column: 2; color: var(--faint-text); font-size: 12px; overflow-wrap: anywhere; }
+.add-name { color: var(--text); }
+.add-mark { color: var(--waiting); }
+.add-picked { background: var(--line); box-shadow: inset 2px 0 0 var(--waiting); }
+.add-picked .add-name { color: var(--text-strong); font-weight: 700; }
+.add-idle { color: var(--faint); cursor: default; }
+.add-search { width: 100%; padding: 6px 10px; border-radius: var(--radius); border: var(--stroke) solid var(--line); background: var(--background); color: var(--text); font: inherit; }
+.add-review { margin: 0; font-size: 12px; color: var(--faint-text); }
+.add-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+.add-hint { margin-right: auto; color: var(--faint); font-size: 11px; }
+.add-button { padding: 6px 14px; border-radius: var(--radius); border: var(--stroke) solid var(--line-strong); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.add-main { background: var(--active); border-color: var(--active); color: var(--on-active); font-weight: 700; }
+.add-button:disabled { opacity: 0.5; cursor: default; }
+.add-key { margin-left: 8px; opacity: 0.7; font-size: 11px; font-weight: 400; }
+.add-steps { margin: 0; padding-left: 18px; display: grid; gap: 6px; color: var(--muted); }
+.add-progress { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.add-progress i { display: block; width: 30%; height: 100%; background: var(--waiting); animation: add-slide 1.6s ease-in-out infinite; }
+@keyframes add-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.add-result { margin: 0; padding: 10px 12px; border-radius: var(--radius); border: var(--stroke) solid; display: grid; gap: 2px; }
+.add-good { border-color: var(--done); }
+.add-good strong { color: var(--done); }
+.add-bad { border-color: var(--error); }
+.add-bad strong { color: var(--error); }
+.add-finding { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }

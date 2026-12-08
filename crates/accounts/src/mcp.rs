@@ -19,6 +19,11 @@ type Servers = Map<String, Value>;
 /// The name of kindric's messages server, as Codex and OpenCode accounts declare it too.
 const MESSAGES_SERVER: &str = "kindric";
 
+/// How long an agent lets a tool of kindric's server run: a day, the time the user has to answer
+/// the window `add` opens (decision 728). Claude Code would wait about 28 h by itself; Codex's own
+/// limit is not known.
+pub const TOOL_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
+
 /// Written instead of deleting: a background session keeps the `--mcp-config` path it
 /// started with, and Claude Code refuses to start when that file is missing.
 const EMPTY: &str = "{\"mcpServers\":{}}\n";
@@ -79,7 +84,7 @@ pub fn prepare(paths: &Paths, name: &str, kindric: Option<&Path>) -> Result<Shar
         return Ok(SharedMcp { file: None, warnings: Vec::new() });
     };
     // Claude Code tells the server its session and account by the environment it starts it with.
-    let server = serde_json::json!({ "type": "stdio", "command": kindric, "args": ["mcp"] });
+    let server = serde_json::json!({ "type": "stdio", "command": kindric, "args": ["mcp"], "timeout": TOOL_TIMEOUT_SECONDS * 1000 });
     let content = format!("{}\n", serde_json::json!({ "mcpServers": { MESSAGES_SERVER: server } }));
     match write(&file, &content) {
         Ok(()) => Ok(SharedMcp { file: Some(file), warnings: Vec::new() }),
@@ -125,7 +130,7 @@ mod tests {
         assert_eq!(result.file, Some(paths.shared_mcp_file("me")));
         assert_eq!(
             shared(&paths, "me")["mcpServers"],
-            serde_json::json!({ "kindric": { "type": "stdio", "command": "/bin/kindric", "args": ["mcp"] } })
+            serde_json::json!({ "kindric": { "type": "stdio", "command": "/bin/kindric", "args": ["mcp"], "timeout": 86_400_000 } })
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -138,7 +143,7 @@ mod tests {
         assert_eq!(result.file, Some(paths.shared_mcp_file("work1")));
         assert_eq!(
             shared(&paths, "work1")["mcpServers"],
-            serde_json::json!({ "kindric": { "type": "stdio", "command": "/bin/kindric", "args": ["mcp"] } }),
+            serde_json::json!({ "kindric": { "type": "stdio", "command": "/bin/kindric", "args": ["mcp"], "timeout": 86_400_000 } }),
             "kindric's server only, nothing of its mate"
         );
         let without = prepare(&paths, "work1", None).unwrap();

@@ -766,6 +766,25 @@ fn registry_added(shared: State<'_, Shared>) -> Result<Vec<kindric_core::registr
     kindric_core::registry_add::added(&paths).map_err(|error| error.to_string())
 }
 
+fn additions_root() -> Result<PathBuf, String> {
+    kindric_core::session_add::default_root().map_err(|error| format!("cannot find kindric's data: {error}"))
+}
+
+/// What sessions ask to add with the `add` tool, oldest first: kindric's window shows each in turn
+/// (decisions 700, 729).
+#[tauri::command(async)]
+fn additions_pending(shared: State<'_, Shared>) -> Result<Vec<kindric_core::session_add::Request>, String> {
+    let _span = shared.trace.span("additions_pending");
+    Ok(kindric_core::session_add::live_pending(&additions_root()?, std::time::SystemTime::now()))
+}
+
+/// What became of the request `id` of `session`: its `add` tool gives it back to the session.
+#[tauri::command(async)]
+fn addition_answer(shared: State<'_, Shared>, session: String, id: String, outcome: kindric_core::session_add::Outcome) -> Result<(), String> {
+    let _span = shared.trace.span("addition_answer");
+    kindric_core::session_add::answer(&additions_root()?, &session, &id, &outcome).map_err(|error| error.to_string())
+}
+
 /// The agents of every session, then those of each project (settings, category « agents »).
 #[tauri::command(async)]
 fn agents_list(shared: State<'_, Shared>) -> Result<Vec<accounts::AgentView>, String> {
@@ -2421,6 +2440,8 @@ fn main() -> ExitCode {
             registry_add,
             registry_remove,
             registry_added,
+            additions_pending,
+            addition_answer,
             memory_zone,
             tabs,
             split_pane,

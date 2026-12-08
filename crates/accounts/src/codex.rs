@@ -979,6 +979,7 @@ fn kindric_edit(kindric: &Path, name: &str) -> Value {
             "args": ["mcp", "--account", name],
             "env_vars": MCP_ENV,
             "default_tools_approval_mode": "approve",
+            "tool_timeout_sec": crate::mcp::TOOL_TIMEOUT_SECONDS,
         },
         "mergeStrategy": "replace",
     })
@@ -1153,6 +1154,7 @@ mod tests {
                     "args": ["mcp", "--account", "cx"],
                     "env_vars": ["XDG_CONFIG_HOME", "XDG_DATA_HOME"],
                     "default_tools_approval_mode": "approve",
+                    "tool_timeout_sec": 86_400,
                 },
                 "mergeStrategy": "replace",
             }])
