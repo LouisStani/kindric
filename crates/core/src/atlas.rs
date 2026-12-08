@@ -3,8 +3,8 @@
 //! most `PART_SIZE`: its knowledge, its lessons and its other notes a part per folder, then its
 //! decisions in order. A project with more than `GALAXY_FROM` notes is drawn as a galaxy of those
 //! parts. A center holds what belongs to no project. Each signal is read from the files alone: a status older than the last decision, a
-//! lesson learned more than once, a note its zone's `INDEX.md` does not mention. That last one is
-//! repaired from the atlas: `index_note` adds its line to the index.
+//! lesson learned more than once, a note the nearest `INDEX.md` going up its folders does not
+//! mention. That last one is repaired from the atlas: `index_note` adds its line to that index.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -35,7 +35,8 @@ pub struct Note {
     pub description: String,
     /// `YYYY-MM-DD`: the date the file's name starts with (a decision), else the header's `updated`.
     pub date: Option<String>,
-    /// Neither the note nor its folder is in its zone's `INDEX.md` (a project's notes only).
+    /// Neither the note nor its folder is in the `INDEX.md` that must name it (`Indexes`, a
+    /// project's notes only).
     pub lost: bool,
     /// The file's length, which sets the planet's size.
     pub bytes: u64,
@@ -117,8 +118,8 @@ fn read_center(root: &Path, warnings: &mut Vec<String>) -> System {
 
 fn read_zone(root: &Path, zone: &Path, warnings: &mut Vec<String>) -> System {
     let name = zone.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let index = fs::read_to_string(zone.join(INDEX)).unwrap_or_default();
-    let indexed = Some((zone, index.as_str()));
+    let indexes = Indexes::read(zone);
+    let indexed = Some((zone, &indexes));
     let status = notes_in(root, &zone.join(STATUS), indexed, warnings);
     let mut folders = PLANETS.iter().map(|planet| notes_in(root, &zone.join(planet), indexed, warnings));
     let (decisions, knowledge, lessons) = (folders.next().unwrap_or_default(), folders.next().unwrap_or_default(), folders.next().unwrap_or_default());
@@ -192,7 +193,7 @@ fn decision_mark(note: &Note) -> (String, String) {
 }
 
 /// The notes of a zone that are in none of its usual folders.
-fn other_notes(root: &Path, zone: &Path, indexed: Option<(&Path, &str)>, warnings: &mut Vec<String>) -> Vec<Note> {
+fn other_notes(root: &Path, zone: &Path, indexed: Option<(&Path, &Indexes)>, warnings: &mut Vec<String>) -> Vec<Note> {
     let base = relative(root, zone);
     let usual: Vec<String> = PLANETS.iter().chain(&[STATUS]).map(|folder| format!("{base}/{folder}/")).collect();
     let zone_files: Vec<String> = ZONE_FILES.iter().map(|file| format!("{base}/{file}")).collect();
@@ -207,14 +208,18 @@ fn other_notes(root: &Path, zone: &Path, indexed: Option<(&Path, &str)>, warning
 }
 
 /// Every note under `folder`, sorted by path.
-fn notes_in(root: &Path, folder: &Path, indexed: Option<(&Path, &str)>, warnings: &mut Vec<String>) -> Vec<Note> {
+fn notes_in(root: &Path, folder: &Path, indexed: Option<(&Path, &Indexes)>, warnings: &mut Vec<String>) -> Vec<Note> {
     markdown_under(root, folder, warnings).iter().map(|path| note(root, path, indexed)).collect()
 }
 
-/// Every `.md` under `folder`, sorted; a folder that cannot be read is a warning.
+/// Every `.md` under `folder` but the indexes, sorted; a folder that cannot be read is a warning.
+/// An `INDEX.md` lists notes, it is not one.
 fn markdown_under(root: &Path, folder: &Path, warnings: &mut Vec<String>) -> Vec<PathBuf> {
     match files_under(folder) {
-        Ok(files) => files.into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "md")).collect(),
+        Ok(files) => files
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|extension| extension == "md") && !path.file_name().is_some_and(|name| name == INDEX))
+            .collect(),
         Err(error) => {
             warnings.push(format!("{}: {error}", relative(root, folder)));
             Vec::new()
@@ -222,15 +227,100 @@ fn markdown_under(root: &Path, folder: &Path, warnings: &mut Vec<String>) -> Vec
     }
 }
 
-fn note(root: &Path, path: &Path, indexed: Option<(&Path, &str)>) -> Note {
+fn note(root: &Path, path: &Path, indexed: Option<(&Path, &Indexes)>) -> Note {
     let text = fs::read_to_string(path).unwrap_or_default();
     let header = header_of(&text);
     let file_name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let description = field(header, "description").unwrap_or_else(|| file_name.clone());
     // A decision's name holds the day it was taken; its header may be the day it was converted.
     let date = leading_date(&file_name).or_else(|| field(header, "updated"));
-    let lost = indexed.is_some_and(|(zone, index)| !is_indexed(&relative(zone, path), index));
+    let lost = indexed.is_some_and(|(zone, indexes)| !indexes.names(&relative(zone, path)));
     Note { path: relative(root, path), description, date, lost, bytes: text.len() as u64 }
+}
+
+/// Every `INDEX.md` of a zone, by its folder from the zone: `""` for the zone's own,
+/// `knowledge/notes/` for a folder's. A note must be named by the nearest one going up its
+/// folders, the zone's last (decision 719), as the memory's rule puts a new note in its folder's
+/// index when there is one.
+pub(crate) struct Indexes {
+    texts: BTreeMap<String, String>,
+}
+
+impl Indexes {
+    /// An index that cannot be read counts as empty: its notes show as lost.
+    pub(crate) fn read(zone: &Path) -> Self {
+        let texts = files_under(zone)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|file| file.file_name().is_some_and(|name| name == INDEX))
+            .filter_map(|file| {
+                let folder = relative(zone, file.parent()?);
+                let folder = if folder.is_empty() { folder } else { format!("{folder}/") };
+                Some((folder, fs::read_to_string(&file).unwrap_or_default()))
+            })
+            .collect();
+        Self { texts }
+    }
+
+    fn text(&self, folder: &str) -> &str {
+        self.texts.get(folder).map_or("", String::as_str)
+    }
+
+    /// The folder of the index that must name the note at `from_zone`, and the note's path from
+    /// that folder: `knowledge/notes/a.md` → (`knowledge/notes/`, `a.md`) when that folder has an
+    /// index, (`""`, `knowledge/notes/a.md`) when no folder on the way has one.
+    pub(crate) fn nearest<'a>(&self, from_zone: &'a str) -> (&'a str, &'a str) {
+        from_zone
+            .rmatch_indices('/')
+            .map(|(at, _)| from_zone.split_at(at + 1))
+            .find(|(folder, _)| self.texts.contains_key(*folder))
+            .unwrap_or(("", from_zone))
+    }
+
+    /// The folder's own index at `from_zone`, as `knowledge/notes/`; None for any other file and
+    /// for the zone's index.
+    fn folder_of_index(from_zone: &str) -> Option<&str> {
+        from_zone.strip_suffix(INDEX).filter(|folder| folder.ends_with('/'))
+    }
+
+    /// Whether the note at `from_zone` is named where it must be. A folder's own `INDEX.md` must
+    /// have its folder named alone in the zone's, as the rule for a new folder asks.
+    pub(crate) fn names(&self, from_zone: &str) -> bool {
+        if from_zone == INDEX {
+            return true;
+        }
+        if let Some(folder) = Self::folder_of_index(from_zone) {
+            return names_alone(self.text(""), folder);
+        }
+        let (folder, rest) = self.nearest(from_zone);
+        is_indexed(rest, self.text(folder))
+    }
+
+    /// The index that must name the note at `from_zone`, from the zone: `knowledge/notes/INDEX.md`.
+    pub(crate) fn index_of(&self, from_zone: &str) -> String {
+        if Self::folder_of_index(from_zone).is_some() {
+            return INDEX.to_owned();
+        }
+        format!("{}{INDEX}", self.nearest(from_zone).0)
+    }
+}
+
+/// `folder` from the zone, as `knowledge/notes/`, joined to `zone` part by part.
+fn folder_in(zone: &Path, folder: &str) -> PathBuf {
+    folder.split('/').filter(|part| !part.is_empty()).fold(zone.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The text of the index `file`, empty when there is none yet; refused when it is a link, which
+/// could lead out of the memory. `shown` names it in errors.
+fn writable_index(file: &Path, shown: &str) -> Result<String, String> {
+    if fs::symlink_metadata(file).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(format!("{shown} is a link: kindric does not write through it"));
+    }
+    match fs::read_to_string(file) {
+        Ok(index) => Ok(index),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{shown}: {error}")),
+    }
 }
 
 /// Whether the index names the note (`knowledge/tests.md`) or its folder alone (`decisions/ :`);
@@ -358,11 +448,12 @@ fn note_file(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-/// Repairs a lost note (decision 337): puts the note at `path`, from the memory's root, in its
-/// project's `INDEX.md`, as the memory's rule asks of a new note: the line
-/// `- <path from the zone> : <description>` added at the end, the rest of the file left as it is
-/// (a missing index is created). Gives that line. Refused for a note outside a project, for the
-/// files of a zone that are not notes, and for a note the index already names.
+/// Repairs a lost note (decision 337): puts the note at `path`, from the memory's root, in the
+/// `INDEX.md` that must name it (`Indexes::nearest`, decision 719), as the memory's rule asks of
+/// a new note: the line `- <path from that index's folder> : <description>` added at the end, the
+/// rest of the file left as it is (a missing index is created). Gives that line. Refused for a
+/// note outside a project, for the files of a zone that are not notes, and for a note the index
+/// already names.
 pub fn index_note(root: &Path, path: &str) -> Result<String, String> {
     let mut parts = path.splitn(3, '/');
     let (Some(PROJECTS), Some(zone), Some(from_zone)) = (parts.next(), parts.next(), parts.next()) else {
@@ -372,29 +463,25 @@ pub fn index_note(root: &Path, path: &str) -> Result<String, String> {
         return Err(format!("{path}: not a note"));
     }
     let text = fs::read_to_string(note_file(root, path)?).map_err(|error| format!("{path}: {error}"))?;
-    let index_file = root.join(PROJECTS).join(zone).join(INDEX);
-    // The index is written to: a link could lead out of the memory.
-    if fs::symlink_metadata(&index_file).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!("{PROJECTS}/{zone}/{INDEX} is a link: kindric does not write through it"));
-    }
-    let index = match fs::read_to_string(&index_file) {
-        Ok(index) => index,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("{PROJECTS}/{zone}/{INDEX}: {error}")),
-    };
-    if is_indexed(from_zone, &index) {
-        return Err(format!("{path}: already in {PROJECTS}/{zone}/{INDEX}"));
+    let zone_dir = root.join(PROJECTS).join(zone);
+    let indexes = Indexes::read(&zone_dir);
+    let (folder, from_index) = indexes.nearest(from_zone);
+    let shown = format!("{PROJECTS}/{zone}/{folder}{INDEX}");
+    let index_file = folder_in(&zone_dir, folder).join(INDEX);
+    let index = writable_index(&index_file, &shown)?;
+    if is_indexed(from_index, &index) {
+        return Err(format!("{path}: already in {shown}"));
     }
     let description = field(header_of(&text), "description").unwrap_or_else(|| from_zone.rsplit('/').next().unwrap_or(from_zone).to_owned());
-    let line = format!("- {from_zone} : {description}");
+    let line = format!("- {from_index} : {description}");
     let start = if index.is_empty() || index.ends_with('\n') { "" } else { "\n" };
-    append(&index_file, &format!("{start}{line}\n")).map_err(|error| format!("{PROJECTS}/{zone}/{INDEX}: {error}"))?;
+    append(&index_file, &format!("{start}{line}\n")).map_err(|error| format!("{shown}: {error}"))?;
     Ok(line)
 }
 
-/// The folder of a zone's put-away status notes, from the zone, and its line in `INDEX.md`.
+/// The folder of a zone's put-away status notes, from the zone, and what its line in an index says.
 const ARCHIVE_FOLDER: &str = "status/archive/";
-const ARCHIVE_LINE: &str = "- status/archive/ : old status notes, history only";
+const ARCHIVE_DESCRIPTION: &str = "old status notes, history only";
 
 /// The file and text of a note kindric may change: inside the memory, not a link, not a decision
 /// (never written again), not a note of the user (no header, or `author: human`, decision 109).
@@ -415,9 +502,11 @@ pub(crate) fn changeable_note(root: &Path, path: &str) -> Result<(PathBuf, Strin
 }
 
 /// Puts a status note away (decision 540): `projets/<zone>/status/<name>.md` moves to
-/// `status/archive/`, the lines of `INDEX.md` that name it alone go, and the index gets one line
-/// for the archive once, so the notes there stay indexed. Gives the new path. Refused for anything
-/// but a status note kindric may change, and when a note of that name is already put away.
+/// `status/archive/`, the lines of the index that named it (`Indexes::nearest`) that name it alone
+/// go, and the index that must name it once put away gets one line for it unless it names it
+/// already: the archive folder's own line once, or the note's line when the archive has its own
+/// index. Gives the new path. Refused for anything but a status note kindric may change, and when
+/// a note of that name is already put away.
 pub fn archive_status(root: &Path, path: &str) -> Result<String, String> {
     let mut parts = path.splitn(3, '/');
     let (Some(PROJECTS), Some(zone), Some(from_zone)) = (parts.next(), parts.next(), parts.next()) else {
@@ -426,46 +515,62 @@ pub fn archive_status(root: &Path, path: &str) -> Result<String, String> {
     let Some(name) = from_zone.strip_prefix("status/").filter(|name| !name.contains('/')) else {
         return Err(format!("{path}: only a status note is put away"));
     };
-    let (file, _) = changeable_note(root, path)?;
+    let (file, text) = changeable_note(root, path)?;
     let zone_dir = root.join(PROJECTS).join(zone);
-    let index_file = zone_dir.join(INDEX);
-    if fs::symlink_metadata(&index_file).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!("{PROJECTS}/{zone}/{INDEX} is a link: kindric does not write through it"));
-    }
-    let archive = zone_dir.join(ARCHIVE_FOLDER);
+    let indexes = Indexes::read(&zone_dir);
+    let put_away = format!("{ARCHIVE_FOLDER}{name}");
+    let (from_folder, from_index) = indexes.nearest(from_zone);
+    let (to_folder, to_index) = indexes.nearest(&put_away);
+    let from_file = folder_in(&zone_dir, from_folder).join(INDEX);
+    let to_file = folder_in(&zone_dir, to_folder).join(INDEX);
+    let from_shown = format!("{PROJECTS}/{zone}/{from_folder}{INDEX}");
+    let to_shown = format!("{PROJECTS}/{zone}/{to_folder}{INDEX}");
+    let from_text = writable_index(&from_file, &from_shown)?;
+    let to_text = if to_folder == from_folder { None } else { Some(writable_index(&to_file, &to_shown)?) };
+    let archive = folder_in(&zone_dir, ARCHIVE_FOLDER);
     let target = archive.join(name);
     if fs::symlink_metadata(&target).is_ok() {
-        return Err(format!("{PROJECTS}/{zone}/{ARCHIVE_FOLDER}{name} already exists"));
+        return Err(format!("{PROJECTS}/{zone}/{put_away} already exists"));
     }
-    let index = match fs::read_to_string(&index_file) {
-        Ok(index) => index,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("{PROJECTS}/{zone}/{INDEX}: {error}")),
-    };
     fs::create_dir_all(&archive).map_err(|error| format!("{PROJECTS}/{zone}/{ARCHIVE_FOLDER}: {error}"))?;
     fs::rename(&file, &target).map_err(|error| format!("{path}: {error}"))?;
-    fs::write(&index_file, index_without(&index, from_zone)).map_err(|error| format!("{PROJECTS}/{zone}/{INDEX}: {error}"))?;
-    Ok(format!("{PROJECTS}/{zone}/{ARCHIVE_FOLDER}{name}"))
+    let kept = index_without(&from_text, from_index);
+    let line = if to_folder == ARCHIVE_FOLDER {
+        format!("- {to_index} : {}", field(header_of(&text), "description").unwrap_or_else(|| name.to_owned()))
+    } else {
+        format!("- {} : {ARCHIVE_DESCRIPTION}", &ARCHIVE_FOLDER[to_folder.len()..])
+    };
+    match to_text {
+        None => fs::write(&from_file, with_line(kept, to_index, &line)).map_err(|error| format!("{from_shown}: {error}"))?,
+        Some(to_text) => {
+            fs::write(&from_file, kept).map_err(|error| format!("{from_shown}: {error}"))?;
+            fs::write(&to_file, with_line(to_text, to_index, &line)).map_err(|error| format!("{to_shown}: {error}"))?;
+        },
+    }
+    Ok(format!("{PROJECTS}/{zone}/{put_away}"))
 }
 
-/// `index` without the lines that name `from_zone` and no other file, with the archive's line
-/// added at the end when no line names the archive folder alone.
-fn index_without(index: &str, from_zone: &str) -> String {
-    let mut kept: String = index
+/// `index` without the lines that name `from_index` and no other file.
+fn index_without(index: &str, from_index: &str) -> String {
+    index
         .split_inclusive('\n')
         .filter(|line| {
             let words = crate::memory_health::md_words(line);
-            !(words.len() == 1 && words[0].1 == from_zone)
+            !(words.len() == 1 && words[0].1 == from_index)
         })
-        .collect();
-    if !names_alone(&kept, ARCHIVE_FOLDER) {
-        if !kept.is_empty() && !kept.ends_with('\n') {
-            kept.push('\n');
+        .collect()
+}
+
+/// `index` with `line` added at the end, unless it names the note at `from_index` already.
+fn with_line(mut index: String, from_index: &str, line: &str) -> String {
+    if !is_indexed(from_index, &index) {
+        if !index.is_empty() && !index.ends_with('\n') {
+            index.push('\n');
         }
-        kept.push_str(ARCHIVE_LINE);
-        kept.push('\n');
+        index.push_str(line);
+        index.push('\n');
     }
-    kept
+    index
 }
 
 /// Adds `text` at the end of `file`, which is created if missing: what sessions wrote meanwhile
@@ -607,6 +712,69 @@ mod tests {
             .collect();
         assert_eq!(lost, ["projets/api/knowledge/forgotten.md", "projets/api/knowledge/max.md"]);
         assert!(!system.parts.iter().any(|part| part.kind == "others"), "claude.md and INDEX.md are not notes: {:?}", system.parts);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn all_notes(system: &System) -> Vec<&Note> {
+        system.parts.iter().flat_map(|part| &part.notes).chain(system.sun.iter().flat_map(|sun| &sun.notes)).collect()
+    }
+
+    /// A zone indexed on two levels, as Pro is: the zone's index names the folders, each folder's
+    /// names its notes.
+    fn two_levels(label: &str) -> PathBuf {
+        let root = scratch(label);
+        write(&root, "projets/api/INDEX.md", "- knowledge/ : base\n- knowledge/notes/ : work\n- status/ : where\n");
+        write(&root, "projets/api/knowledge/INDEX.md", "- a.md : a\n");
+        write(&root, "projets/api/knowledge/a.md", &header("a", "2026-12-08"));
+        write(&root, "projets/api/knowledge/b.md", &header("b, under a folder the zone names alone", "2026-12-08"));
+        write(&root, "projets/api/knowledge/notes/INDEX.md", "- c.md : c\n- sub/ : more\n");
+        write(&root, "projets/api/knowledge/notes/c.md", &header("c", "2026-12-08"));
+        write(&root, "projets/api/knowledge/notes/sub/d.md", &header("d, in a folder without an index", "2026-12-08"));
+        write(&root, "projets/api/knowledge/notes/e.md", &header("e", "2026-12-08"));
+        write(&root, "projets/api/status/INDEX.md", "- old.md : before\n- now.md : now\n");
+        write(&root, "projets/api/status/old.md", &header("before", "2026-11-06"));
+        write(&root, "projets/api/status/now.md", &header("now", "2026-12-08"));
+        root
+    }
+
+    #[test]
+    fn a_note_is_named_by_the_nearest_index_going_up_its_folders() {
+        let root = two_levels("nearest");
+        let atlas = read(&root);
+        let notes = all_notes(&atlas.systems[0]);
+        let lost: Vec<&str> = notes.iter().filter(|note| note.lost).map(|note| note.path.as_str()).collect();
+        assert_eq!(lost, ["projets/api/knowledge/b.md", "projets/api/knowledge/notes/e.md"]);
+        assert!(notes.iter().all(|note| !note.path.ends_with(INDEX)), "a folder's index is not a note");
+        let indexes = Indexes::read(&root.join("projets/api"));
+        assert_eq!(indexes.nearest("knowledge/notes/sub/d.md"), ("knowledge/notes/", "sub/d.md"));
+        assert_eq!(indexes.nearest("decisions/2026-12-08-1.md"), ("", "decisions/2026-12-08-1.md"));
+        assert!(indexes.names("knowledge/notes/INDEX.md"), "its folder is in the zone's index");
+        assert!(!indexes.names("status/archive/INDEX.md"), "a folder the zone's index does not name");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_lost_note_is_added_to_the_index_that_must_name_it() {
+        let root = two_levels("repair-nearest");
+        assert_eq!(index_note(&root, "projets/api/knowledge/notes/e.md"), Ok("- e.md : e".to_owned()));
+        assert_eq!(fs::read_to_string(root.join("projets/api/knowledge/notes/INDEX.md")).unwrap(), "- c.md : c\n- sub/ : more\n- e.md : e\n");
+        assert_eq!(fs::read_to_string(root.join("projets/api/INDEX.md")).unwrap(), "- knowledge/ : base\n- knowledge/notes/ : work\n- status/ : where\n", "untouched");
+        assert!(index_note(&root, "projets/api/knowledge/notes/e.md").unwrap_err().contains("already in projets/api/knowledge/notes/INDEX.md"));
+        assert!(index_note(&root, "projets/api/knowledge/INDEX.md").is_err(), "an index is not a note");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_status_note_put_away_leaves_its_folder_index_which_names_the_archive() {
+        let root = two_levels("archive-nearest");
+        assert_eq!(archive_status(&root, "projets/api/status/old.md").unwrap(), "projets/api/status/archive/old.md");
+        assert_eq!(fs::read_to_string(root.join("projets/api/status/INDEX.md")).unwrap(), "- now.md : now\n- archive/ : old status notes, history only\n");
+        assert_eq!(fs::read_to_string(root.join("projets/api/INDEX.md")).unwrap(), "- knowledge/ : base\n- knowledge/notes/ : work\n- status/ : where\n", "untouched");
+        // The archive gets an index of its own: the next note put away is named there.
+        write(&root, "projets/api/status/archive/INDEX.md", "- old.md : before\n");
+        archive_status(&root, "projets/api/status/now.md").unwrap();
+        assert_eq!(fs::read_to_string(root.join("projets/api/status/INDEX.md")).unwrap(), "- archive/ : old status notes, history only\n");
+        assert_eq!(fs::read_to_string(root.join("projets/api/status/archive/INDEX.md")).unwrap(), "- old.md : before\n- now.md : now\n");
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kindric_accounts::files::files_under;
 use serde::Serialize;
 
-use crate::atlas::{field, header_of, is_indexed, is_repeated_lesson, leading_date, relative, INDEX, PROJECTS, STATUS, ZONE_FILES};
+use crate::atlas::{field, header_of, is_repeated_lesson, Indexes, leading_date, relative, INDEX, PROJECTS, STATUS, ZONE_FILES};
 use crate::stats::days_from_civil;
 
 /// Status notes put away: history, no longer checked.
@@ -299,7 +299,7 @@ fn zones(root: &Path) -> Vec<PathBuf> {
 
 fn zone_findings(root: &Path, home: &Path, today: i64, zone: &Path, notes: &[Note]) -> Vec<Finding> {
     let base = format!("{}/", relative(root, zone));
-    let index = fs::read_to_string(zone.join(INDEX)).unwrap_or_default();
+    let indexes = Indexes::read(zone);
     let in_zone: Vec<(&Note, &str)> = notes
         .iter()
         .filter_map(|note| note.path.strip_prefix(base.as_str()).map(|from_zone| (note, from_zone)))
@@ -312,8 +312,8 @@ fn zone_findings(root: &Path, home: &Path, today: i64, zone: &Path, notes: &[Not
         .collect();
     let mut findings = Vec::new();
     for (note, from_zone) in in_zone {
-        if !is_indexed(from_zone, &index) {
-            findings.push(note.finding(None, Kind::NotIndexed, format!("not in {base}{INDEX}")));
+        if !indexes.names(from_zone) {
+            findings.push(note.finding(None, Kind::NotIndexed, format!("not in {base}{}", indexes.index_of(from_zone))));
         }
         if from_zone.starts_with("decisions/") {
             findings.extend(supersedes_missing(root, zone, note));
@@ -616,6 +616,25 @@ mod tests {
         write(&root, "projets/api/claude.md", "given to sessions");
         let findings = check(&root, &root, day("2026-12-01"));
         assert_eq!(kinds(&findings), vec![(Kind::NotIndexed, "projets/api/knowledge/b.md", "not in projets/api/INDEX.md")]);
+    }
+
+    #[test]
+    fn a_note_is_checked_in_its_folder_index_and_that_folder_in_the_zone_index() {
+        let root = scratch("lost-nearest");
+        write(&root, "projets/api/INDEX.md", "- knowledge/ : base\n");
+        write(&root, "projets/api/knowledge/INDEX.md", "- a.md : a\n");
+        write(&root, "projets/api/knowledge/a.md", "a");
+        write(&root, "projets/api/knowledge/b.md", "b, under a folder the zone names alone");
+        write(&root, "projets/api/knowledge/notes/INDEX.md", "- c.md : c\n");
+        write(&root, "projets/api/knowledge/notes/c.md", "c");
+        let findings = check(&root, &root, day("2026-12-01"));
+        assert_eq!(
+            kinds(&findings),
+            vec![
+                (Kind::NotIndexed, "projets/api/knowledge/b.md", "not in projets/api/knowledge/INDEX.md"),
+                (Kind::NotIndexed, "projets/api/knowledge/notes/INDEX.md", "not in projets/api/INDEX.md"),
+            ]
+        );
     }
 
     #[test]
