@@ -272,7 +272,7 @@ test_shared_mcp() {
 	out=$(PATH="$with_kindric:$PATH" "$SCRIPT" run pro1 hello)
 	check "avec kindric : son serveur passé avec --mcp-config=" grep -qF -- "--mcp-config=$shared/pro1.json" <<<"$out"
 	check "le serveur kindric lancé par kindric mcp" bash -c \
-		'jq -e --arg k "$1" ".mcpServers.kindric == {\"type\": \"stdio\", \"command\": \$k, \"args\": [\"mcp\"]}" "$0" >/dev/null' \
+		'jq -e --arg k "$1" ".mcpServers.kindric == {\"type\": \"stdio\", \"command\": \$k, \"args\": [\"mcp\"], \"timeout\": 86400000}" "$0" >/dev/null' \
 		"$shared/pro1.json" "$with_kindric/kindric"
 	check "aucun MCP d'un autre compte" json_true '.mcpServers | has("alpha") | not' "$shared/pro1.json"
 	check "fichier commun en 700" test "$(perm_of "$shared")" = 700
