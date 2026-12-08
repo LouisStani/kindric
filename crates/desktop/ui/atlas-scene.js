@@ -152,6 +152,65 @@ export function planetPosition(planet, clock) {
   return orbitPoint(planet.system, planet.orbit, planet.theta0 + planet.omega * clock);
 }
 
+// The normal of a system's orbit plane: the turn of orbitPoint applied to the up direction.
+export function orbitNormal(system) {
+  const si = Math.sin(system.inc);
+  const sn = Math.sin(system.node);
+  const cn = Math.cos(system.node);
+  return { x: -si * sn, y: Math.cos(system.inc), z: si * cn };
+}
+
+function cross(a, b) {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+}
+
+function dot(a, b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function unit(v) {
+  const l = Math.hypot(v.x, v.y, v.z) || 1;
+  return { x: v.x / l, y: v.y / l, z: v.z / l };
+}
+
+// The axis a planet turns on, fixed in the world, and a direction across it that marks where its
+// longitude starts: the normal of its orbit, leant by an angle and toward a side drawn from its path.
+export function planetAxis(planet) {
+  const n = orbitNormal(planet.system);
+  const { seed, tilt } = planet.look3d;
+  const u = unit(cross(n, Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }));
+  const v = cross(n, u);
+  const side = ((seed * 7.31) % 1) * TAU;
+  const lean = 0.25 + Math.abs(tilt);
+  const d = { x: u.x * Math.cos(side) + v.x * Math.sin(side), y: u.y * Math.cos(side) + v.y * Math.sin(side), z: u.z * Math.cos(side) + v.z * Math.sin(side) };
+  const axis = unit({ x: n.x * Math.cos(lean) + d.x * Math.sin(lean), y: n.y * Math.cos(lean) + d.y * Math.sin(lean), z: n.z * Math.cos(lean) + d.z * Math.sin(lean) });
+  const east = unit(cross(axis, Math.abs(axis.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }));
+  return { axis, east };
+}
+
+// A direction of the world turned as the camera sees it: x right, y up, z toward the viewer.
+function toView(angles, d) {
+  const { cy, sy, cp, sp } = angles;
+  const z1 = d.x * sy + d.z * cy;
+  return { x: d.x * cy - d.z * sy, y: d.y * cp + z1 * sp, z: d.y * sp - z1 * cp };
+}
+
+// What a planet's image needs to be lit and turned as it stands, in the frame of the square it is
+// drawn in: x right, y up, z toward the viewer along the ray from the eye to the planet, so that a
+// planet off the middle of the screen is seen a little from its side. `light` points to the sun.
+export function planetFrame(camera, angles, at, sun, turn) {
+  const p = toView(angles, { x: at.x - camera.target.x, y: at.y - camera.target.y, z: at.z - camera.target.z });
+  const back = unit({ x: -p.x, y: -p.y, z: camera.dist - p.z });
+  const right = unit(cross({ x: 0, y: 1, z: 0 }, back));
+  const up = cross(back, right);
+  const frame = (d) => {
+    const v = toView(angles, d);
+    return [dot(v, right), dot(v, up), dot(v, back)];
+  };
+  const toSun = unit({ x: sun.x - at.x, y: sun.y - at.y, z: sun.z - at.z });
+  return { light: frame(toSun), axis: frame(turn.axis), east: frame(turn.east) };
+}
+
 // ----- The scene: projects, systems, planets, out of what atlas.rs read -----
 
 function planetOf(note, kind, system, project, random) {
