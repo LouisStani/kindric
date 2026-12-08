@@ -1,51 +1,60 @@
-// The planets of the memory atlas in real 3D (decisions 705, 713-715), light on the machine. One
-// WebGL2 canvas, kept out of the page, paints them in a few draw calls. A far planet is painted once,
-// in a batch, copied into a canvas of its own and a few pixels of it into a shared sheet. The near
-// ones, LIVE_AT_ONCE at most, are painted again together LIVE_EVERY_MS apart at most, and atlas.js
-// draws them straight from the WebGL canvas: reading WebGL back is what costs. Without WebGL2, `ok`
-// stays false and the atlas keeps its 2D planets.
+// The planets of the memory atlas in real 3D (decisions 705, 713, 714 and the one after 715), light on
+// the machine. What is costly, a planet's ground, colours, relief and clouds, is worked out once and
+// kept as a flat map of the world in two textures; what moves is done cheaply: the planets visible are
+// lit by their own sun and turned on their own axis, in one pass, each into a square of a WebGL
+// canvas, LIGHT_EVERY_MS apart at most. Their pixels are asked back without waiting for the GPU,
+// which may be busy with something else (a model running beside), and copied once ready into a 2D
+// canvas that atlas.js draws from: drawing from the WebGL canvas itself would wait for the GPU.
+// Without WebGL2, `ok` stays false and the atlas keeps its 2D planets.
 
 import { TYPES } from "./planet-look.js";
 
-// The side of a far planet's image, in pixels.
-const SPRITE_SIZE = 64;
-// The side of the copy drawn for planets a few pixels wide.
-const SMALL_SIZE = 16;
-// A near planet's image never grows past this side, in pixels.
-const LIVE_MAX = 512;
-const LIVE_AT_ONCE = 6;
-// A near planet is painted again at most this often: it turns slowly.
-const LIVE_EVERY_MS = 66;
-const SPRITES_AT_ONCE = 24;
-// Far planets wait to be painted together, a few at least, unless one waited this long.
-const SPRITES_AT_LEAST = 8;
-const SPRITES_WAIT_MS = 250;
-// The small copies share sheets of this side, so drawing hundreds of them reads few images.
-const SMALL_SHEET = 1024;
 // How much of their glow, lightning and aurora the planets keep (decision 714: light to the eye).
 const CALM = 0.5;
-const SHEET_WIDTH = 1024;
-// The WebGL canvas: near planets in a band at the top (two rows of LIVE_MAX), far ones below.
-const LIVE_REGION = 1040;
-const SPRITE_REGION = 136;
+// The canvas the planets are lit into, each in a square of its own. The page reads it back whole
+// after each lighting, so it is only as big as what it holds: a width of SHEET_WIDTHS, a height of a
+// power of two from SHEET_LOW to SHEET_HEIGHT, given back after SHRINK_AFTER_MS once too big.
+const SHEET_WIDTHS = [512, 1024, 2048];
+const SHEET_WIDTH = 2048;
+const SHEET_LOW = 64;
+const SHEET_HEIGHT = 1024;
+const SHRINK_AFTER_MS = 2000;
+const CELL_MAX = 1024;
 const GAP = 2;
-// The sun stands to the right, a little up and toward the viewer: atlas.js turns the image to it.
-const LIGHT = (() => {
-  const v = [0.85, 0.15, 0.5];
-  const l = Math.hypot(...v);
-  return v.map((c) => c / l);
-})();
-const FLOATS_PER_PLANET = 44;
+// A map is twice as wide as it is high, and about four texels wide per pixel of radius on screen.
+const MAP_MIN = 16;
+const MAP_MAX = 2048;
+// The texture holding the maps of one width: its size in texels. Each map has a column of the
+// other side on each side, so that the seam where longitude starts again never shows.
+const MAP_SHEETS = new Map([
+  [16, [1024, 512]], [32, [1024, 1024]], [64, [1024, 1024]], [128, [1024, 1024]],
+  [256, [2048, 1024]], [512, [1028, 1024]], [1024, [1026, 1024]], [2048, [2050, 1024]],
+]);
+// Texels of maps worked out per frame at most: a big map is made in bands over several frames.
+const BAKE_TEXELS = 2048 * 64;
+// The glow kept in a map channel is divided by this, so that the brightest still fits.
+const GLOW_SCALE = 6;
+const FLOATS_PER_PLANET = 56;
+// The planets are lit again this often at most: their light and their turn change slowly, and each
+// time the canvas is read again whole by the page. Sooner when one shows up or grows or shrinks a lot.
+const LIGHT_EVERY_MS = 66;
+const SIDE_KEPT = [0.8, 1.25];
 
 // How far past its radius a planet's image reaches: its ring, or its air.
 export function extentOf(look) {
   return look.ring ? look.ring.outer * 1.02 : 1.08;
 }
 
+// The width of the map a planet `radius` pixels wide on screen is drawn from.
+export function mapWidthFor(radius) {
+  const want = 2 ** Math.ceil(Math.log2(Math.max(1, radius * 4)));
+  return Math.max(MAP_MIN, Math.min(MAP_MAX, want));
+}
+
 const INSTANCE_INPUTS = `
 layout(location = 0) in vec2 a_corner;
-layout(location = 1) in vec4 i_center;   // the cell: centre and half size, in clip space
-layout(location = 2) in vec4 i_seed;     // seed, type, tilt, spin
+layout(location = 1) in vec4 i_center;   // the square drawn: centre and half size, in clip space
+layout(location = 2) in vec4 i_seed;     // seed, type, east x, spin
 layout(location = 3) in vec4 i_c1;       // colour, sea level
 layout(location = 4) in vec4 i_c2;       // colour, clouds
 layout(location = 5) in vec4 i_c3;       // colour, bands
@@ -55,22 +64,28 @@ layout(location = 8) in vec4 i_ringc;    // colour, phase
 layout(location = 9) in vec4 i_c4;       // colour, detail
 layout(location = 10) in vec4 i_fx;      // aurora, polar hexagon, two faced, ring style
 layout(location = 11) in vec4 i_cell;    // radius in pixels, time, extent
+layout(location = 12) in vec4 i_light;   // toward the sun, east y
+layout(location = 13) in vec4 i_axis;    // the axis it turns on, east z
+layout(location = 14) in vec4 i_map;     // where its map starts in the map sheet, the map's width
 `;
 
-const SPHERE_VERTEX = `#version 300 es
+const FLATS = `seed, c1, c2, c3, atm, ring, ringc, c4, fx, cell, light, axis, map`;
+
+const SQUARE_VERTEX = `#version 300 es
 ${INSTANCE_INPUTS}
 out vec3 v_world;
-flat out vec4 v_center, v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc, v_c4, v_fx;
-flat out float v_px, v_time;
+flat out vec4 v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc, v_c4, v_fx, v_cell, v_light, v_axis, v_map;
 void main() {
   v_world = vec3(a_corner * i_cell.z, 0.0);
   gl_Position = vec4(i_center.xy + a_corner * i_center.zw, 0.0, 1.0);
-  v_center = vec4(0.0, 0.0, 0.0, 1.0);
-  v_seed = i_seed; v_c1 = i_c1; v_c2 = i_c2; v_c3 = i_c3;
-  v_atm = i_atm; v_ring = i_ring; v_ringc = i_ringc; v_c4 = i_c4; v_fx = i_fx;
-  v_px = i_cell.x;
-  v_time = i_cell.y;
+  v_seed = i_seed; v_c1 = i_c1; v_c2 = i_c2; v_c3 = i_c3; v_atm = i_atm; v_ring = i_ring;
+  v_ringc = i_ringc; v_c4 = i_c4; v_fx = i_fx; v_cell = i_cell; v_light = i_light; v_axis = i_axis; v_map = i_map;
 }`;
+
+const FLAT_INPUTS = `
+in vec3 v_world;
+flat in vec4 v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc, v_c4, v_fx, v_cell, v_light, v_axis, v_map;
+`;
 
 const NOISE = `
 float hash(vec3 p) {
@@ -119,30 +134,29 @@ vec2 cells(vec3 p, out vec3 cell) {
 }
 `;
 
-const ROTATIONS = `
-mat3 rotY(float a) { float c = cos(a), s = sin(a); return mat3(c, 0, -s, 0, 1, 0, s, 0, c); }
-mat3 rotZ(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0, -s, c, 0, 0, 0, 1); }
-mat3 rotX(float a) { float c = cos(a), s = sin(a); return mat3(1, 0, 0, 0, c, s, 0, -s, c); }
-// The spin axis leans two ways: sideways by the tilt, toward or away from the viewer by the seed.
-float leanOf(float seed) {
-  float k = fract(seed * 91.7) * 2.0 - 1.0;
-  return sign(k) * (0.3 + 0.35 * abs(k));
+// The colour a planet's glow has: the map keeps how much, not which.
+const GLOW_COLOR = `
+vec3 glowColor(int type) {
+  if (type == 1) return vec3(1.0, 0.72, 0.38);
+  if (type == 4) return v_c2.rgb;
+  if (type == 8) return vec3(1.0, 0.35, 0.05);
+  return v_c4.rgb;
 }
-vec3 axisOf(float tilt, float seed) { return rotZ(tilt) * rotX(leanOf(seed)) * vec3(0, 1, 0); }
+float maxOf(vec3 c) { return max(c.r, max(c.g, c.b)); }
 `;
 
-const PLANET_FRAGMENT = `#version 300 es
+// Works out a planet's map, a band of rows at a time: for each texel, the point of the sphere at
+// its longitude and latitude, what the validated surface gives there (decision 713), kept in two
+// textures: colour and shine; glow, cloud cover and the slope of the ground east and north.
+const BAKE_FRAGMENT = `#version 300 es
 precision highp float;
-in vec3 v_world;
-flat in vec4 v_center, v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc, v_c4, v_fx;
-flat in float v_px, v_time;
-uniform vec3 u_light;
-uniform float u_calm;
-out vec4 color;
+${FLAT_INPUTS}
+layout(location = 0) out vec4 out0;
+layout(location = 1) out vec4 out1;
 float u_time;
+float v_px;
 ${NOISE}
-${ROTATIONS}
-
+${GLOW_COLOR}
 float octaves;
 vec3 offset;
 float sunSide;   // how much this point faces the sun, -1..1, for planets locked to it
@@ -309,8 +323,7 @@ vec3 albedoAt(vec3 l, int type, float h, out float shine, out vec3 glow) {
     c = mix(c, v_c3.rgb, line);
     float trench = smoothstep(0.045, 0.03, abs(l.y));
     c = mix(c, v_c3.rgb * 0.5, trench);
-    float run = 0.5 + 0.5 * sin(atan(l.z, l.x) * 40.0 - u_time * 3.0);
-    glow = v_c4.rgb * (line * 0.9 + window * 0.7 + (1.0 - sharp) * 0.18 + trench * (0.6 + 1.4 * run));
+    glow = v_c4.rgb * (line * 0.9 + window * 0.7 + (1.0 - sharp) * 0.18);
     shine = 0.5;
     return c;
   }
@@ -326,7 +339,7 @@ vec3 albedoAt(vec3 l, int type, float h, out float shine, out vec3 glow) {
   if (type == 14) {       // living: dark jungle that glows at night along its rivers and in its seas
     float sea = v_c1.w;
     float ground = fbm(q * 1.5, octaves) + 0.3 * fbm(q * 5.0, octaves - 1.0);
-    float pulse = 0.6 + 0.4 * sin(u_time * 1.3 + fbm(q * 2.0, 3.0) * 6.0);
+    float pulse = 1.0;
     if (ground <= sea) {
       float shore = smoothstep(sea - 0.3, sea, ground);
       float bloom = smoothstep(0.05, 0.45, fbm(q * 3.0 + 2.0, octaves - 1.0));
@@ -351,7 +364,7 @@ vec3 albedoAt(vec3 l, int type, float h, out float shine, out vec3 glow) {
     float clock = u_time * v_c4.w * 3.0 + hash(cell) * 10.0;
     float flash = step(0.8, hash(cell + floor(clock) * 0.37)) * pow(1.0 - fract(clock), 3.0);
     float bolt = 1.0 - smoothstep(0.0, 0.05, abs(fbm(q * 18.0 + floor(clock), 3.0)));
-    glow = v_c4.rgb * flash * (smoothstep(0.4, 0.0, d.x) * 1.8 + bolt * smoothstep(0.35, 0.05, d.x) * 3.0);
+    glow = vec3(0.0 * flash * bolt);
     shine = 0.02;
     return c;
   }
@@ -425,31 +438,21 @@ vec3 albedoAt(vec3 l, int type, float h, out float shine, out vec3 glow) {
   return mix(c, v_c3.rgb, rock * 0.7);
 }
 
-void main() {
-  vec3 c = v_center.xyz;
-  float r = v_center.w;
-  u_time = v_time;
-  vec3 rd = vec3(0.0, 0.0, -1.0);
-  vec3 eye = vec3(v_world.xy, 4.0);
-  vec3 oc = eye - c;
-  float b = dot(oc, rd);
-  float h = b * b - (dot(oc, oc) - r * r);
-  if (h < 0.0) discard;
-  float t = -b - sqrt(h);
-  vec3 p = eye + rd * t;
-  vec3 n = (p - c) / r;
-  gl_FragDepth = 0.5 - 0.2 * p.z;
 
+void main() {
+  vec2 local = gl_FragCoord.xy - v_map.xy;
+  float width = v_map.z;
+  float lon = (floor(local.x) - 0.5) / width * 6.2831853;
+  float lat = ((floor(local.y) + 0.5) / (width * 0.5) - 0.5) * 3.14159265;
+  vec3 l = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
+  u_time = 0.0;
+  v_px = v_cell.x;
   int type = int(v_seed.y + 0.5);
-  float tilt = v_seed.z;
-  float turn = v_ringc.w + u_time * v_seed.w;
-  mat3 toLocal = rotY(-turn) * rotX(-leanOf(v_seed.x)) * rotZ(-tilt);
-  mat3 toWorld = transpose(toLocal);
-  vec3 l = toLocal * n;
   octaves = clamp(2.5 + log2(max(v_px, 1.0) / 6.0), 2.0, 9.0);
   offset = vec3(v_seed.x * 53.1, v_seed.x * 31.7, v_seed.x * 17.3);
+  sunSide = 0.0;
+  facing = 1.0;
 
-  // Relief: the slope of the ground tilts the normal; a crystal's facets each keep one normal.
   vec3 nl = l;
   float h0 = heightAt(l, type);
   bool smooth_ = type == 2 || type == 6 || type == 7 || type == 13 || type == 15;
@@ -472,15 +475,10 @@ void main() {
                : type == 10 || type == 16 || type == 17 ? 0.11 : 0.08;
     nl = normalize(l - bump * ((h1 - h0) / eps * t1 + (h2 - h0) / eps * t2));
   }
-  vec3 nb = toWorld * nl;
 
   float shine;
   vec3 glow;
-  sunSide = dot(n, u_light);
-  facing = max(dot(type == 11 ? nb : n, -rd), 0.0);
   vec3 albedo = albedoAt(l, type, h0, shine, glow);
-
-  // A storm at the north pole, held in a six-sided wall.
   if (v_fx.y > 0.5 && l.y > 0.0) {
     float side = 1.0472;
     float a = atan(l.z, l.x) + offset.x;
@@ -491,44 +489,154 @@ void main() {
     albedo = mix(albedo, v_c3.rgb, smoothstep(0.015, 0.0, abs(r - wall)) * 0.8);
     albedo = mix(albedo, v_c2.rgb * 0.4, smoothstep(0.05, 0.02, r));
   }
-  // One half coated dark, the other bright.
   if (v_fx.z > 0.5) {
     float half_ = smoothstep(-0.12, 0.12, l.x + 0.15 * fbm((l + offset) * 2.0, 4.0));
     albedo = mix(albedo, albedo * 0.16 + v_c3.rgb * 0.04, half_);
   }
+  float cover = 0.0;
+  if (v_c2.w > 0.0 && !smooth_) {
+    vec3 lc = l + offset * 1.7;
+    float edgeOf = 0.62 - 0.16 * v_c2.w;
+    cover = smoothstep(edgeOf, edgeOf + 0.12, fbm(lc * vec3(2.5, 5.0, 2.5), octaves - 1.0) * 0.5 + 0.5);
+  }
+  float amount = maxOf(glow) / max(maxOf(glowColor(type)), 1e-3) / ${GLOW_SCALE}.0;
+  if (type == 9) amount = h0 * 0.5 + 0.5;
+  if (type == 11) shine = hash(facetCell + 2.2);
+  vec3 east = normalize(vec3(l.z, 0.0, -l.x) + vec3(1e-6, 0.0, 0.0));
+  vec3 north = cross(l, east);
+  out0 = vec4(sqrt(clamp(albedo * 0.5, 0.0, 1.0)), shine);
+  out1 = vec4(clamp(amount, 0.0, 1.0), cover, dot(nl, east) * 0.5 + 0.5, dot(nl, north) * 0.5 + 0.5);
+}`;
 
-  float lit = dot(nb, u_light);
-  float soft = dot(n, u_light);
+// The frame of a planet as it turns: its axis, and where longitude starts after turning by `turn`.
+const TURNING = `
+vec3 axisNow;
+vec3 xNow;
+vec3 zNow;
+void turnBy(float turn) {
+  axisNow = normalize(v_axis.xyz);
+  vec3 east = normalize(vec3(v_seed.z, v_light.w, v_axis.w));
+  vec3 north = cross(east, axisNow);
+  float c = cos(turn), s = sin(turn);
+  xNow = east * c - north * s;
+  zNow = cross(xNow, axisNow);
+}
+vec3 toLocal(vec3 v) { return vec3(dot(v, xNow), dot(v, axisNow), dot(v, zNow)); }
+vec3 toFrame(vec3 v) { return xNow * v.x + axisNow * v.y + zNow * v.z; }
+`;
+
+// Lights a planet every frame from its map: the sphere seen from the front, its sun where it really
+// stands (a crescent before it, full behind it), what moves done here at little cost.
+const LIGHT_FRAGMENT = `#version 300 es
+precision highp float;
+${FLAT_INPUTS}
+uniform sampler2D u_map0;
+uniform sampler2D u_map1;
+uniform vec2 u_sheet;
+uniform float u_calm;
+out vec4 color;
+${NOISE}
+${GLOW_COLOR}
+${TURNING}
+vec2 mapAt(vec3 l, float shift) {
+  float lon = fract(atan(l.z, l.x) / 6.2831853 + shift);
+  float lat = asin(clamp(l.y, -1.0, 1.0)) / 3.14159265 + 0.5;
+  float width = v_map.z;
+  float height = width * 0.5;
+  return (v_map.xy + vec2(1.0 + lon * width, clamp(lat * height, 0.5, height - 0.5))) / u_sheet;
+}
+void main() {
+  vec3 rd = vec3(0.0, 0.0, -1.0);
+  vec3 eye = vec3(v_world.xy, 4.0);
+  float b = dot(eye, rd);
+  float h = b * b - (dot(eye, eye) - 1.0);
+  if (h < 0.0) discard;
+  vec3 p = eye + rd * (-b - sqrt(h));
+  vec3 n = p;
+  gl_FragDepth = 0.5 - 0.2 * p.z;
+
+  int type = int(v_seed.y + 0.5);
+  float time = v_cell.y;
+  vec3 L = normalize(v_light.xyz);
+  turnBy(v_ringc.w + time * v_seed.w);
+  vec3 l = toLocal(n);
+  vec2 at = mapAt(l, 0.0);
+  vec4 m0 = texture(u_map0, at);
+  vec4 m1 = texture(u_map1, at);
+  vec3 east = normalize(vec3(l.z, 0.0, -l.x) + vec3(1e-6, 0.0, 0.0));
+  vec3 north = cross(l, east);
+  vec2 slope = m1.zw * 2.0 - 1.0;
+  vec3 nl = normalize(slope.x * east + slope.y * north + sqrt(max(0.0, 1.0 - dot(slope, slope))) * l);
+  vec3 nb = toFrame(nl);
+  vec3 albedo = m0.rgb * m0.rgb * 2.0;
+  float shine = m0.a;
+  vec3 glow = glowColor(type) * m1.x * ${GLOW_SCALE}.0;
+  float soft = dot(n, L);
+  vec3 offset = vec3(v_seed.x * 53.1, v_seed.x * 31.7, v_seed.x * 17.3);
+  bool smooth_ = type == 2 || type == 6 || type == 7 || type == 13 || type == 15;
+
+  if (type == 9) {        // eyeball: burnt where its sun stands, frozen behind, a band of life between
+    float h0 = m1.x * 2.0 - 1.0;
+    float hot = smoothstep(0.35, 0.75, soft + h0 * 0.25);
+    float cold = smoothstep(0.1, -0.25, soft + h0 * 0.25);
+    vec3 c = mix(v_c3.rgb, v_c1.rgb, hot);
+    float band = (1.0 - hot) * (1.0 - cold);
+    shine = 0.04;
+    if (h0 < 0.0 && band > 0.3) { shine = 1.0; c = v_c2.rgb; }
+    albedo = mix(c, vec3(0.86, 0.9, 0.95), cold);
+    glow = vec3(0.0);
+  } else if (type == 11) { // crystal: its facets change colour with the angle it is seen at
+    float k = m0.a;
+    float edge = clamp(m1.x * ${GLOW_SCALE}.0 / max(v_c4.w * 2.5, 1e-3), 0.0, 1.0);
+    vec3 c = mix(v_c1.rgb, v_c2.rgb, k);
+    vec3 film = 0.5 + 0.5 * cos(6.283 * (vec3(0.0, 0.33, 0.67) + k * 0.6 + (1.0 - max(nb.z, 0.0)) * 1.4));
+    c = mix(c, c * film * 2.2, 0.55);
+    albedo = mix(c, v_c3.rgb, edge * 0.6);
+    shine = 1.0;
+  } else if (type == 12) { // machine: light running along the trench round its middle
+    float trench = smoothstep(0.045, 0.03, abs(l.y));
+    float run = 0.5 + 0.5 * sin(atan(l.z, l.x) * 40.0 - time * 3.0);
+    glow += v_c4.rgb * trench * (0.6 + 1.4 * run);
+  } else if (type == 14) { // living: its glow comes and goes in slow waves
+    glow *= 0.6 + 0.4 * sin(time * 1.3 + dot(l, vec3(4.0, 6.0, 3.0)));
+  } else if (type == 15) { // storm: lightning flashing here and there
+    vec3 cell;
+    vec2 d = cells((l + offset) * 5.0, cell);
+    float clock = time * v_c4.w * 3.0 + hash(cell) * 10.0;
+    float flash = step(0.8, hash(cell + floor(clock) * 0.37)) * pow(1.0 - fract(clock), 3.0);
+    glow = v_c4.rgb * flash * smoothstep(0.4, 0.0, d.x) * 1.8;
+  }
+
+  float lit = dot(nb, L);
   float day = clamp(lit, 0.0, 1.0) * smoothstep(-0.15, 0.1, soft);
   vec3 sun = vec3(1.0, 0.96, 0.9) * 2.4;
 
   // Shadow of the ring on the ground.
   float shade = 1.0;
   if (v_ring.w > 0.5) {
-    vec3 axis = axisOf(tilt, v_seed.x);
-    float along = dot(u_light, axis);
+    float along = dot(L, axisNow);
     if (abs(along) > 1e-3) {
-      float s = -dot(p - c, axis) / along;
+      float s = -dot(p, axisNow) / along;
       if (s > 0.0) {
-        float rho = length(p + u_light * s - c) / r;
+        float rho = length(p + L * s);
         if (rho > v_ring.x && rho < v_ring.y) shade = 1.0 - v_ring.z * 0.75;
       }
     }
   }
 
   vec3 col = albedo * (sun * day * shade + vec3(0.012, 0.010, 0.014));
-  vec3 halfway = normalize(u_light - rd);
+  vec3 halfway = normalize(L - rd);
   float sharpness = type == 11 ? 30.0 : 140.0;
   col += sun * shine * pow(max(dot(nb, halfway), 0.0), sharpness) * day * shade * 0.45;
   float dayGlow = type == 1 ? 0.0 : type == 14 ? 0.04 : type == 12 ? 0.1 : 0.35;
   col += glow * u_calm * (dayGlow + (1.0 - dayGlow) * smoothstep(0.3, -0.2, soft));
 
   // Aurora round both poles, seen on the night side.
-  if (v_fx.x > 0.0) {
+  if (v_fx.x > 0.0 && abs(l.y) > 0.7) {
     float a = atan(l.z, l.x);
-    float wave = fbm(vec3(cos(a) * 3.0, sin(a) * 3.0, u_time * 0.3 + sign(l.y) * 4.0) + offset, 3.0);
+    float wave = fbm(vec3(cos(a) * 3.0, sin(a) * 3.0, time * 0.3 + sign(l.y) * 4.0) + offset, 2.0);
     float band = exp(-pow((abs(l.y) - 0.86 - 0.04 * wave) / 0.035, 2.0));
-    float curtain = 0.55 + 0.45 * sin(a * 18.0 + wave * 6.0 + u_time * 0.8);
+    float curtain = 0.55 + 0.45 * sin(a * 18.0 + wave * 6.0 + time * 0.8);
     vec3 tint = fract(v_seed.x * 13.1) > 0.6 ? vec3(0.85, 0.25, 1.0)
               : fract(v_seed.x * 13.1) > 0.3 ? vec3(1.0, 0.3, 0.35) : vec3(0.15, 1.0, 0.45);
     col += tint * band * curtain * v_fx.x * u_calm * (0.2 + 0.8 * smoothstep(0.2, -0.3, soft));
@@ -536,16 +644,13 @@ void main() {
 
   // Clouds, drifting a little faster than the ground.
   if (v_c2.w > 0.0 && !smooth_) {
-    vec3 lc = rotY(-u_time * 0.02) * l + offset * 1.7;
-    float edgeOf = 0.62 - 0.16 * v_c2.w;
-    float cover = smoothstep(edgeOf, edgeOf + 0.12, fbm(lc * vec3(2.5, 5.0, 2.5), octaves - 1.0) * 0.5 + 0.5);
+    float cover = texture(u_map1, mapAt(l, time * 0.02 / 6.2831853)).y;
     float cloudLit = smoothstep(-0.1, 0.4, soft) * shade;
     col = mix(col, vec3(0.9) * sun * cloudLit * 0.42 + vec3(0.01), cover * 0.9);
   }
 
   // Air seen edge on.
-  float edge = 1.0 - max(dot(n, -rd), 0.0);
-  float rim = pow(edge, 2.6) * v_atm.w;
+  float rim = pow(1.0 - max(n.z, 0.0), 2.6) * v_atm.w;
   col += v_atm.rgb * rim * smoothstep(-0.35, 0.45, soft) * 1.6;
 
   col = vec3(1.0) - exp(-col * 1.2);
@@ -554,36 +659,32 @@ void main() {
 
 const HALO_FRAGMENT = `#version 300 es
 precision highp float;
-in vec3 v_world;
-flat in vec4 v_center, v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc;
-flat in float v_px;
-uniform vec3 u_light;
+${FLAT_INPUTS}
 out vec4 color;
 void main() {
-  vec3 c = v_center.xyz;
-  float r = v_center.w;
-  float miss = length(v_world.xy - c.xy);
-  if (miss < r || v_atm.w <= 0.0) discard;
-  float x = (miss - r) / (r * 0.06);
+  float miss = length(v_world.xy);
+  if (miss < 1.0 || v_atm.w <= 0.0) discard;
+  float x = (miss - 1.0) / 0.06;
   if (x > 1.0) discard;
-  vec3 near = vec3(v_world.xy, 0.0);
   gl_FragDepth = 0.5;
-  float lit = smoothstep(-0.45, 0.55, dot(normalize(near - c), u_light));
+  float lit = smoothstep(-0.45, 0.55, dot(normalize(vec3(v_world.xy, 0.0)), normalize(v_light.xyz)));
   float glow = exp(-x * 4.0) * (1.0 - x) * v_atm.w * lit * 0.55;
   vec3 col = pow(vec3(1.0) - exp(-v_atm.rgb * glow * 1.5), vec3(1.0 / 2.2));
   color = vec4(col, max(col.r, max(col.g, col.b)));
 }`;
 
+// The ring lies square to the axis, as the planet really stands: it opens and closes as the camera
+// turns, and is seen edge on from the plane of the orbit.
 const RING_VERTEX = `#version 300 es
 ${INSTANCE_INPUTS}
-${ROTATIONS}
 out vec3 v_world;
-flat out vec4 v_center, v_seed, v_ring, v_ringc, v_fx;
+flat out vec4 v_seed, v_c1, v_c2, v_c3, v_atm, v_ring, v_ringc, v_c4, v_fx, v_cell, v_light, v_axis, v_map;
 void main() {
-  v_center = vec4(0.0, 0.0, 0.0, 1.0); v_seed = i_seed; v_ring = i_ring; v_ringc = i_ringc; v_fx = i_fx;
+  v_seed = i_seed; v_c1 = i_c1; v_c2 = i_c2; v_c3 = i_c3; v_atm = i_atm; v_ring = i_ring;
+  v_ringc = i_ringc; v_c4 = i_c4; v_fx = i_fx; v_cell = i_cell; v_light = i_light; v_axis = i_axis; v_map = i_map;
   if (i_ring.w < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_world = vec3(0.0); return; }
-  vec3 axis = axisOf(i_seed.z, i_seed.x);
-  vec3 u = normalize(cross(axis, vec3(0.0, 0.0, 1.0)));
+  vec3 axis = normalize(i_axis.xyz);
+  vec3 u = normalize(cross(axis, abs(axis.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
   vec3 w = cross(axis, u);
   v_world = (u * a_corner.x + w * a_corner.y) * i_ring.y;
   gl_Position = vec4(i_center.xy + v_world.xy / i_cell.z * i_center.zw, -0.4 * v_world.z, 1.0);
@@ -591,16 +692,11 @@ void main() {
 
 const RING_FRAGMENT = `#version 300 es
 precision highp float;
-in vec3 v_world;
-flat in vec4 v_center, v_seed, v_ring, v_ringc, v_fx;
-uniform vec3 u_light;
+${FLAT_INPUTS}
 out vec4 color;
 ${NOISE}
-${ROTATIONS}
 void main() {
-  vec3 c = v_center.xyz;
-  float r = v_center.w;
-  float rho = length(v_world - c) / r;
+  float rho = length(v_world);
   if (rho < v_ring.x || rho > v_ring.y) discard;
   float k = (rho - v_ring.x) / (v_ring.y - v_ring.x);
   float s = v_seed.x * 40.0;
@@ -614,13 +710,12 @@ void main() {
   float alpha = v_ring.z * clamp(bands, 0.0, 1.0) * gap * smoothstep(0.0, 0.06, k) * smoothstep(1.0, 0.9, k);
 
   // Shadow of the planet on the ring.
-  vec3 oc = v_world - c;
-  float b = dot(oc, u_light);
-  float h = b * b - (dot(oc, oc) - r * r);
+  vec3 L = normalize(v_light.xyz);
+  float b = dot(v_world, L);
+  float h = b * b - (dot(v_world, v_world) - 1.0);
   float shade = (h > 0.0 && -b - sqrt(h) > 0.0) ? 0.08 : 1.0;
 
-  vec3 axis = axisOf(v_seed.z, v_seed.x);
-  float face = abs(dot(axis, u_light));
+  float face = abs(dot(normalize(v_axis.xyz), L));
   vec3 tint = v_ringc.rgb;
   if (style == 1) tint *= 1.6 * (0.5 + 0.5 * cos(6.283 * (vec3(0.0, 0.33, 0.67) + k * 1.2 + v_seed.x)));
   vec3 col = tint * (0.35 + 1.6 * face) * shade * 1.8;
@@ -644,16 +739,18 @@ function program(gl, vertex, fragment) {
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fragment));
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || "a planet shader did not link");
-  return { p, light: gl.getUniformLocation(p, "u_light"), calm: gl.getUniformLocation(p, "u_calm") };
+  const at = (name) => gl.getUniformLocation(p, name);
+  return { p, calm: at("u_calm"), sheet: at("u_sheet"), map0: at("u_map0"), map1: at("u_map1") };
 }
 
-// The floats of one planet painted into a cell (x, y, side, in pixels of a sheet of width × height).
-function planetFloats(look, cell, width, height, time) {
+// The floats of one planet: `rect` is the square it is drawn in, in clip space; `turn` its light and
+// axis (planetFrame in atlas-scene.js); `map` where its map is.
+function planetFloats(look, rect, radius, time, turn, map) {
   const ring = look.ring;
-  const extent = extentOf(look);
+  const { light, axis, east } = turn;
   return [
-    ((cell.x + cell.side / 2) / width) * 2 - 1, 1 - ((cell.y + cell.side / 2) / height) * 2, cell.side / width, cell.side / height,
-    look.seed, TYPES.indexOf(look.type), look.tilt, look.spin,
+    ...rect,
+    look.seed, TYPES.indexOf(look.type), east[0], look.spin,
     ...look.c1, look.sea,
     ...look.c2, look.clouds,
     ...look.c3, look.bands,
@@ -662,19 +759,23 @@ function planetFloats(look, cell, width, height, time) {
     ...(ring ? ring.color : [0, 0, 0]), look.phase,
     ...look.c4, look.detail,
     look.aurora, look.hexagon, look.twoFaced, ring ? ring.style : 0,
-    cell.side / 2 / extent, time, extent, 0,
+    radius, time, extentOf(look), 0,
+    ...light, east[1],
+    ...axis, east[2],
+    map.x, map.y, map.width, 0,
   ];
 }
 
-// Shelves of cells, the biggest first, in a sheet SHEET_WIDTH wide.
-function packCells(sides) {
+// Shelves of squares, the biggest first, in a sheet `width` wide: where each goes, and how high the
+// shelves reach.
+export function packSquares(sides, width) {
   const order = sides.map((side, index) => ({ side, index })).sort((a, b) => b.side - a.side);
   const cells = new Array(sides.length);
   let x = 0;
   let y = 0;
   let row = 0;
   for (const { side, index } of order) {
-    if (x + side > SHEET_WIDTH) {
+    if (x + side > width) {
       x = 0;
       y += row + GAP;
       row = 0;
@@ -686,19 +787,60 @@ function packCells(sides) {
   return { cells, height: y + row };
 }
 
+// The maps of one width, in one pair of textures, the one used longest ago given up when full.
+class MapSheet {
+  constructor(gl, width) {
+    const [w, h] = MAP_SHEETS.get(width);
+    this.width = width;
+    this.size = [w, h];
+    this.columns = Math.floor(w / (width + 2));
+    this.rows = Math.floor(h / (width / 2));
+    this.holders = new Array(this.columns * this.rows).fill(null);
+    const texture = () => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    this.map0 = texture();
+    this.map1 = texture();
+    this.frame = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.map0, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, this.map1, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("the planet maps cannot be drawn into");
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  // A place for the map of `entry`: a free one, else the one used longest ago, whose map is lost.
+  take(entry) {
+    let index = this.holders.indexOf(null);
+    if (index < 0) {
+      index = 0;
+      for (let k = 1; k < this.holders.length; k += 1) if (this.holders[k].used < this.holders[index].used) index = k;
+      this.holders[index].maps.delete(this.width);
+    }
+    this.holders[index] = entry;
+    return { x: (index % this.columns) * (this.width + 2), y: Math.floor(index / this.columns) * (this.width / 2), width: this.width, index, rows: 0 };
+  }
+}
+
 export class PlanetPainter {
-  // `still`: the window asks for less motion; near planets then do not turn.
+  // `still`: the window asks for less motion; the planets then do not turn on themselves.
   constructor({ still = false } = {}) {
     this.still = still;
-    this.sprites = new Map();
-    this.live = new Map();
-    this.askedLive = new Map();
-    this.liveKeys = "";
-    this.liveAt = 0;
-    this.askedSprites = new Map();
-    this.spritesWaitSince = 0;
-    this.smallSheets = [];
-    this.smallCount = 0;
+    this.entries = new Map();
+    this.sheets = new Map();
+    this.queue = [];
+    this.finished = 0;
+    this.drawn = new Map();
+    this.sides = new Map();
+    this.litAt = -Infinity;
     this.ok = false;
     try {
       this.setUp();
@@ -710,17 +852,23 @@ export class PlanetPainter {
 
   setUp() {
     this.canvas = document.createElement("canvas");
-    this.canvas.width = SHEET_WIDTH;
-    this.canvas.height = LIVE_REGION + SPRITE_REGION;
-    // Kept between frames: atlas.js draws the near planets from it until they are painted again.
+    this.canvas.width = SHEET_WIDTHS[0];
+    this.canvas.height = SHEET_LOW;
+    this.readBack = 0;
+    this.bigSince = null;
+    this.pending = null;
+    this.image = null;
+    this.shown = document.createElement("canvas");
+    // Kept between frames: atlas.js copies the planets from it after they are lit.
     const gl = this.canvas.getContext("webgl2", { premultipliedAlpha: true, antialias: false, depth: true, preserveDrawingBuffer: true });
     if (!gl) throw new Error("WebGL2 is not available");
     this.gl = gl;
     this.canvas.addEventListener("webglcontextlost", () => {
       this.ok = false;
     });
-    this.planet = program(gl, SPHERE_VERTEX, PLANET_FRAGMENT);
-    this.halo = program(gl, SPHERE_VERTEX, HALO_FRAGMENT);
+    this.bake = program(gl, SQUARE_VERTEX, BAKE_FRAGMENT);
+    this.light = program(gl, SQUARE_VERTEX, LIGHT_FRAGMENT);
+    this.halo = program(gl, SQUARE_VERTEX, HALO_FRAGMENT);
     this.ring = program(gl, RING_VERTEX, RING_FRAGMENT);
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
@@ -728,6 +876,10 @@ export class PlanetPainter {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    this.pixelBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pixelBuffer);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, SHEET_WIDTH * SHEET_HEIGHT * 4, gl.STREAM_READ);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     this.instances = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
     for (let k = 0; k < FLOATS_PER_PLANET / 4; k += 1) {
@@ -738,140 +890,301 @@ export class PlanetPainter {
     gl.bindVertexArray(null);
   }
 
-  // The image of `planet` to draw now, or null while it is not painted yet: `{ canvas, x, y, side,
-  // extent, small }`, the square of `canvas` at (x, y) holding it; `small`, the same for a copy of a
-  // few pixels in a shared sheet. `pixels`: its radius on screen in device pixels; `live`: near
-  // enough to be seen turning.
-  image(planet, pixels, live, now) {
-    if (!this.ok) return null;
-    const key = planet.note.path;
-    const look = planet.look3d;
-    const sprite = this.sprites.get(key) ?? null;
-    if (!live) {
-      if (!sprite && !this.askedSprites.has(key)) {
-        if (this.askedSprites.size === 0) this.spritesWaitSince = now;
-        this.askedSprites.set(key, { key, look, live: false, side: SPRITE_SIZE });
+  sheet(width) {
+    let sheet = this.sheets.get(width);
+    if (!sheet) {
+      sheet = new MapSheet(this.gl, width);
+      this.sheets.set(width, sheet);
+    }
+    return sheet;
+  }
+
+  // Lights the planets of `planets` for this frame, each `{ key, look, radius }` (`radius` in device
+  // pixels; `turnOf(planet)` gives its light and axis, asked only when it is lit again), and gives
+  // back where each one is: key → `{ canvas, x, y, side, extent }`. A planet whose map is not made
+  // yet is left out, the atlas draws it in 2D meanwhile.
+  frame(planets, time, now, turnOf) {
+    if (!this.ok) return new Map();
+    this.collect();
+    this.work();
+    if (this.pending) return this.drawn;
+    if (!this.still && now - this.litAt < LIGHT_EVERY_MS && this.stillFits(planets)) return this.drawn;
+    const ready = [];
+    for (const planet of planets) {
+      const map = this.mapFor(planet, now);
+      if (map) ready.push({ planet, map });
+    }
+    const wanted = ready.map(({ planet }) => Math.max(3, Math.min(CELL_MAX, Math.ceil(planet.radius * 2 * extentOf(planet.look)))));
+    const kept = ready.every(({ planet, map }, index) => {
+      const side = this.sides.get(planet.key);
+      return side && side.map === map && wanted[index] >= side.wanted * SIDE_KEPT[0] && wanted[index] <= side.wanted * SIDE_KEPT[1];
+    });
+    const due = !kept || (!this.still && now - this.litAt >= LIGHT_EVERY_MS);
+    if (!due) return this.drawn;
+    this.litAt = now;
+    this.finishedAtLight = this.finished;
+    if (ready.length === 0) {
+      this.drawn = new Map();
+      this.sides = new Map();
+      return this.drawn;
+    }
+    const drawn = new Map();
+    const placed = new Map();
+    let sides = wanted;
+    const area = sides.reduce((sum, side) => sum + (side + GAP) * (side + GAP), 0);
+    const biggest = Math.max(...sides);
+    const across = SHEET_WIDTHS.find((width) => width >= biggest && width * width >= area * 2) ?? SHEET_WIDTH;
+    let packed = packSquares(sides, across);
+    for (let tries = 0; packed.height > SHEET_HEIGHT && tries < 4; tries += 1) {
+      const k = Math.sqrt(SHEET_HEIGHT / packed.height) * 0.97;
+      sides = sides.map((side) => Math.max(3, Math.floor(side * k)));
+      packed = packSquares(sides, across);
+    }
+    this.fit(across, packed.height, now);
+    const shown = ready.filter((_, index) => packed.cells[index].y + packed.cells[index].side <= this.canvas.height);
+    const cells = packed.cells.filter((cell) => cell.y + cell.side <= this.canvas.height);
+    const tall = Math.min(this.canvas.height, packed.height);
+    this.paint(shown, cells, tall, this.still ? 0 : time, turnOf);
+    shown.forEach(({ planet, map }, index) => {
+      drawn.set(planet.key, { canvas: this.shown, ...cells[index], extent: extentOf(planet.look) });
+      placed.set(planet.key, { wanted: wanted[ready.indexOf(shown[index])], map });
+    });
+    this.askBack(this.canvas.width, tall, drawn, placed);
+    return this.drawn;
+  }
+
+  // Asks the GPU for the `width` × `tall` pixels just lit, into a buffer, with a fence: nothing waits.
+  askBack(width, tall, drawn, placed) {
+    const gl = this.gl;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pixelBuffer);
+    gl.readPixels(0, 0, width, tall, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    this.pending = { sync, width, tall, drawn, placed };
+    this.readBack += width * tall * 4;
+  }
+
+  // Once the GPU is done with the pixels asked: copies them into the 2D canvas atlas.js draws from,
+  // and what was lit takes the place of what was shown.
+  collect() {
+    const pending = this.pending;
+    if (!pending) return;
+    const gl = this.gl;
+    if (gl.getSyncParameter(pending.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return;
+    gl.deleteSync(pending.sync);
+    this.pending = null;
+    const { width, tall } = pending;
+    const length = width * tall * 4;
+    if (!this.image || this.image.width !== width || this.image.height !== tall) {
+      this.image = new ImageData(new Uint8ClampedArray(length), width, tall);
+    }
+    const data = this.image.data;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pixelBuffer);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, data, 0, length);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    // WebGL gives colours multiplied by their alpha; a 2D canvas takes them as they are.
+    for (let i = 3; i < length; i += 4) {
+      const a = data[i];
+      if (a !== 0 && a !== 255) {
+        const k = 255 / a;
+        data[i - 3] *= k;
+        data[i - 2] *= k;
+        data[i - 1] *= k;
       }
-      return sprite;
     }
-    const side = Math.max(SPRITE_SIZE, Math.min(LIVE_MAX, Math.ceil((pixels * 2 * extentOf(look)) / 32) * 32));
-    this.askedLive.set(key, { key, look, live: true, side });
-    if (!sprite && !this.askedSprites.has(key)) {
-      if (this.askedSprites.size === 0) this.spritesWaitSince = now;
-      this.askedSprites.set(key, { key, look, live: false, side: SPRITE_SIZE });
+    if (this.shown.width !== width || this.shown.height !== tall) {
+      this.shown.width = width;
+      this.shown.height = tall;
     }
-    return this.live.get(key) ?? sprite;
+    this.shown.getContext("2d").putImageData(this.image, 0, 0);
+    this.drawn = pending.drawn;
+    this.sides = pending.placed;
   }
 
-  // Paints what was asked during the frame, for the next one. Near planets are painted again
-  // together, LIVE_EVERY_MS apart at most, straight into the top of the WebGL canvas that atlas.js
-  // draws from: no copy. Far planets wait for a batch, painted below and copied once.
-  flush(clock, now) {
-    if (!this.ok) return;
-    const asked = [...this.askedLive.values()].sort((a, b) => b.side - a.side).slice(0, LIVE_AT_ONCE);
-    this.askedLive.clear();
-    const keys = asked.map((job) => job.key).join("|");
-    const changed = keys !== this.liveKeys || asked.some((job) => this.live.get(job.key)?.side !== job.side);
-    if (asked.length === 0) {
-      this.live.clear();
-      this.liveKeys = "";
-    } else if (changed || (!this.still && now - this.liveAt >= LIVE_EVERY_MS)) {
-      const { cells } = packCells(asked.map((job) => job.side));
-      this.paint(asked, cells, 0, LIVE_REGION, this.still ? 0 : clock);
-      this.live = new Map(asked.map((job, index) => [job.key, { canvas: this.canvas, ...cells[index], extent: extentOf(job.look) }]));
-      this.liveKeys = keys;
-      this.liveAt = now;
+  // Whether what was lit last still does for `planets`: each placed, at about the size it needs, and
+  // no better map made since.
+  stillFits(planets) {
+    if (this.finished !== this.finishedAtLight) return false;
+    for (const planet of planets) {
+      const side = this.sides.get(planet.key);
+      if (!side) return false;
+      const wanted = planet.radius * 2 * extentOf(planet.look);
+      if (wanted < side.wanted * SIDE_KEPT[0] || wanted > side.wanted * SIDE_KEPT[1]) return false;
     }
-    const due = this.askedSprites.size >= SPRITES_AT_LEAST || (this.askedSprites.size > 0 && now - this.spritesWaitSince >= SPRITES_WAIT_MS);
-    if (!due) return;
-    const sprites = [...this.askedSprites.values()].slice(0, SPRITES_AT_ONCE);
-    for (const job of sprites) this.askedSprites.delete(job.key);
-    this.spritesWaitSince = now;
-    const { cells, height } = packCells(sprites.map((job) => job.side));
-    this.paint(sprites, cells, LIVE_REGION, SPRITE_REGION, 0);
-    const copy = this.readBack(LIVE_REGION, height);
-    sprites.forEach((job, index) => this.keep(job, cells[index], copy));
+    return true;
   }
 
-  // Paints `jobs` into `cells`, in the band of the canvas from `top`, `tall` pixels high, and clears
-  // that band only: the other one keeps what it holds.
-  paint(jobs, cells, top, tall, clock) {
+  // Sizes the canvas for `width` × `height` pixels of squares: grown at once, made smaller only once
+  // it was too big for SHRINK_AFTER_MS (resizing drops what the canvas holds and costs).
+  fit(width, height, now) {
+    const tall = Math.max(SHEET_LOW, Math.min(SHEET_HEIGHT, 2 ** Math.ceil(Math.log2(Math.max(1, height)))));
+    const canvas = this.canvas;
+    const small = width < canvas.width || tall < canvas.height;
+    if (width > canvas.width || tall > canvas.height) {
+      canvas.width = Math.max(width, canvas.width);
+      canvas.height = Math.max(tall, canvas.height);
+      this.bigSince = null;
+    } else if (small) {
+      this.bigSince ??= now;
+      if (now - this.bigSince >= SHRINK_AFTER_MS) {
+        canvas.width = width;
+        canvas.height = tall;
+        this.bigSince = null;
+      }
+    } else {
+      this.bigSince = null;
+    }
+  }
+
+  // The map to light `planet` from now: the one of the width it needs, else the nearest made, while
+  // the right one is made. Null before its first map.
+  mapFor(planet, now) {
+    let entry = this.entries.get(planet.key);
+    if (!entry) {
+      entry = { key: planet.key, look: planet.look, maps: new Map(), used: now };
+      this.entries.set(planet.key, entry);
+    }
+    entry.used = now;
+    const want = mapWidthFor(planet.radius);
+    if (entry.want === want && entry.seen === this.finished && entry.chosen && entry.maps.get(entry.chosen.width) === entry.chosen) return entry.chosen;
+    entry.want = want;
+    entry.seen = this.finished;
+    entry.chosen = this.choose(entry, want);
+    return entry.chosen;
+  }
+
+  choose(entry, want) {
+    const made = [...entry.maps.values()].filter((map) => map.rows >= map.width / 2);
+    if (!entry.maps.has(want)) this.ask(entry, want);
+    if (made.length === 0 && want !== MAP_MIN && !entry.maps.has(MAP_MIN)) this.ask(entry, MAP_MIN, true);
+    if (made.length === 0) return null;
+    const exact = made.find((map) => map.width === want);
+    if (exact) return exact;
+    const below = made.filter((map) => map.width < want).sort((a, b) => b.width - a.width)[0];
+    return below ?? made.sort((a, b) => a.width - b.width)[0];
+  }
+
+  ask(entry, width, first = false) {
+    const map = this.sheet(width).take(entry);
+    entry.maps.set(width, map);
+    const job = { entry, map };
+    if (first) this.queue.unshift(job);
+    else this.queue.push(job);
+  }
+
+  // Works out maps waiting, BAKE_TEXELS at most this frame, a big one in bands of rows.
+  work() {
+    let budget = BAKE_TEXELS;
+    const bands = new Map();
+    while (this.queue.length > 0 && budget > 0) {
+      const job = this.queue[0];
+      const { entry, map } = job;
+      const height = map.width / 2;
+      if (entry.maps.get(map.width) !== map) {
+        this.queue.shift();
+        continue;
+      }
+      const rows = Math.max(1, Math.min(height - map.rows, Math.floor(budget / (map.width + 2))));
+      if (rows <= 0) break;
+      const list = bands.get(map.width) ?? [];
+      list.push({ entry, map, from: map.rows, rows });
+      bands.set(map.width, list);
+      budget -= rows * (map.width + 2);
+      map.rows += rows;
+      if (map.rows >= height) {
+        this.queue.shift();
+        this.finished += 1;
+      } else break;
+    }
+    for (const [width, list] of bands) this.bakeBands(this.sheet(width), list);
+  }
+
+  bakeBands(sheet, list) {
+    const gl = this.gl;
+    const [w, h] = sheet.size;
+    const data = new Float32Array(list.length * FLOATS_PER_PLANET);
+    const none = { light: [0, 0, 1], axis: [0, 1, 0], east: [1, 0, 0] };
+    list.forEach(({ entry, map, from, rows }, index) => {
+      const x0 = map.x;
+      const y0 = map.y + from;
+      const across = map.width + 2;
+      const rect = [((x0 + across / 2) / w) * 2 - 1, ((y0 + rows / 2) / h) * 2 - 1, across / w, rows / h];
+      data.set(planetFloats(entry.look, rect, map.width / 4, 0, none, map), index * FLOATS_PER_PLANET);
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sheet.frame);
+    gl.viewport(0, 0, w, h);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
+    gl.useProgram(this.bake.p);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, list.length);
+    gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  // Lights `shown` into `cells` of the canvas: the planets by width of map, then rings and air.
+  paint(shown, cells, tall, time, turnOf) {
     const gl = this.gl;
     const width = this.canvas.width;
-    const sheet = this.canvas.height;
-    const placed = cells.map((cell) => ({ ...cell, y: cell.y + top }));
-    const data = new Float32Array(jobs.length * FLOATS_PER_PLANET);
-    jobs.forEach((job, index) => data.set(planetFloats(job.look, placed[index], width, sheet, job.live ? clock : 0), index * FLOATS_PER_PLANET));
-    gl.viewport(0, 0, width, sheet);
+    const height = this.canvas.height;
+    const order = shown.map((item, index) => ({ ...item, cell: cells[index] })).sort((a, b) => a.map.width - b.map.width);
+    const data = new Float32Array(order.length * FLOATS_PER_PLANET);
+    order.forEach(({ planet, map, cell }, index) => {
+      // Rows counted from the bottom and the square upside down: read back, rows come top down.
+      const rect = [((cell.x + cell.side / 2) / width) * 2 - 1, ((cell.y + cell.side / 2) / height) * 2 - 1, cell.side / width, -cell.side / height];
+      const radius = cell.side / 2 / extentOf(planet.look);
+      data.set(planetFloats(planet.look, rect, radius, time, turnOf(planet), map), index * FLOATS_PER_PLANET);
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(0, sheet - top - tall, width, tall);
+    gl.scissor(0, 0, width, Math.min(height, tall + 1));
     gl.clearColor(0, 0, 0, 0);
     gl.clearDepth(1);
     gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.disable(gl.BLEND);
-    this.use(this.planet);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, jobs.length);
+    gl.useProgram(this.light.p);
+    gl.uniform1f(this.light.calm, CALM);
+    gl.uniform1i(this.light.map0, 0);
+    gl.uniform1i(this.light.map1, 1);
+    let start = 0;
+    while (start < order.length) {
+      const mapWidth = order[start].map.width;
+      let end = start;
+      while (end < order.length && order[end].map.width === mapWidth) end += 1;
+      const sheet = this.sheet(mapWidth);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, sheet.map0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, sheet.map1);
+      gl.uniform2f(this.light.sheet, sheet.size[0], sheet.size[1]);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, end - start);
+      start = end;
+      if (start < order.length) {
+        // The next width of maps reads further on in the same buffer.
+        for (let k = 0; k < FLOATS_PER_PLANET / 4; k += 1) gl.vertexAttribPointer(1 + k, 4, gl.FLOAT, false, FLOATS_PER_PLANET * 4, start * FLOATS_PER_PLANET * 4 + k * 16);
+      }
+    }
+    for (let k = 0; k < FLOATS_PER_PLANET / 4; k += 1) gl.vertexAttribPointer(1 + k, 4, gl.FLOAT, false, FLOATS_PER_PLANET * 4, k * 16);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.use(this.ring);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, jobs.length);
-    this.use(this.halo);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, jobs.length);
+    gl.useProgram(this.ring.p);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, order.length);
+    gl.useProgram(this.halo.p);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, order.length);
     gl.depthMask(true);
-    gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(null);
-  }
-
-  // `height` pixels of the canvas from `top`, as a 2D canvas: reading WebGL back is what costs, so
-  // once per batch.
-  readBack(top, height) {
-    if (!this.copy) this.copy = document.createElement("canvas");
-    if (this.copy.width !== SHEET_WIDTH || this.copy.height < height) {
-      this.copy.width = SHEET_WIDTH;
-      this.copy.height = SPRITE_REGION;
-    }
-    const context = this.copy.getContext("2d");
-    context.clearRect(0, 0, SHEET_WIDTH, height);
-    context.drawImage(this.canvas, 0, top, SHEET_WIDTH, height, 0, 0, SHEET_WIDTH, height);
-    return this.copy;
-  }
-
-  // Copies a painted far planet into a canvas of its own, and a few pixels of it into a small sheet.
-  keep(job, cell, copy) {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = job.side;
-    canvas.getContext("2d").drawImage(copy, cell.x, cell.y, cell.side, cell.side, 0, 0, job.side, job.side);
-    const small = this.smallCell();
-    small.canvas.getContext("2d").drawImage(canvas, small.x, small.y, small.side, small.side);
-    this.sprites.set(job.key, { canvas, x: 0, y: 0, side: job.side, extent: extentOf(job.look), small });
-  }
-
-  use(prog) {
-    const gl = this.gl;
-    gl.useProgram(prog.p);
-    if (prog.light) gl.uniform3fv(prog.light, LIGHT);
-    if (prog.calm) gl.uniform1f(prog.calm, CALM);
-  }
-
-  // The next free cell of the small sheets, a new sheet once the last one is full.
-  smallCell() {
-    const perRow = SMALL_SHEET / SMALL_SIZE;
-    const perSheet = perRow * perRow;
-    const index = this.smallCount % perSheet;
-    if (index === 0) {
-      const sheet = document.createElement("canvas");
-      sheet.width = sheet.height = SMALL_SHEET;
-      this.smallSheets.push(sheet);
-    }
-    this.smallCount += 1;
-    const canvas = this.smallSheets[this.smallSheets.length - 1];
-    return { canvas, x: (index % perRow) * SMALL_SIZE, y: Math.floor(index / perRow) * SMALL_SIZE, side: SMALL_SIZE };
   }
 }

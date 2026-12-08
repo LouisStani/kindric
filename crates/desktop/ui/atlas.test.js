@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint, formReach, overviewOf } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint, formReach, overviewOf, orbitPoint, orbitNormal, planetAxis, planetFrame } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -386,5 +386,60 @@ test("the biggest project has a side of its own, and the overview reaches every 
   const { middle: at, reach } = overviewOf(scene.projects);
   for (const each of scene.projects) {
     assert.ok(Math.hypot(each.center.x - at.x, each.center.y - at.y, each.center.z - at.z) + each.radius <= reach + 1e-6, each.name);
+  }
+});
+
+// ----- The frame a planet is lit and turned in (real 3D, the decision after 715) -----
+
+const angleBetween = (a, b) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
+const frameSystem = { center: { x: 0, y: 0, z: 0 }, inc: 0, node: 0 };
+const frameCamera = { target: { x: 0, y: 0, z: 0 }, dist: 200, yaw: 0, pitch: 0.06 };
+const frameTurn = planetAxis({ system: frameSystem, look3d: { seed: 0.3, tilt: 0.2 } });
+
+test("the orbit normal stands square to the orbit", () => {
+  const s = { center: { x: 0, y: 0, z: 0 }, inc: 0.5, node: 1.2 };
+  const n = orbitNormal(s);
+  for (const angle of [0, 1, 2.5, 4]) {
+    const p = orbitPoint(s, 10, angle);
+    assert.ok(Math.abs(p.x * n.x + p.y * n.y + p.z * n.z) < 1e-9);
+  }
+});
+
+test("seen edge on, the light never jumps as a planet passes in front of its sun and behind it", () => {
+  const angles = anglesOf(frameCamera);
+  let last = null;
+  let worst = 0;
+  for (let k = 0; k <= 720; k += 1) {
+    const at = orbitPoint(frameSystem, 30, (k / 720) * Math.PI * 2);
+    const { light } = planetFrame(frameCamera, angles, at, frameSystem.center, frameTurn);
+    if (last) worst = Math.max(worst, angleBetween(last, light));
+    last = light;
+  }
+  assert.ok(worst < (3 * Math.PI) / 180, `a step of ${(worst * 180) / Math.PI} degrees`);
+});
+
+test("behind its sun a planet is lit on the side it shows, in front of it on the far side", () => {
+  const angles = anglesOf(frameCamera);
+  const behind = planetFrame(frameCamera, angles, { x: 0, y: 0, z: 30 }, frameSystem.center, frameTurn).light;
+  const before = planetFrame(frameCamera, angles, { x: 0, y: 0, z: -30 }, frameSystem.center, frameTurn).light;
+  assert.ok(behind[2] > 0.9, `behind: ${behind}`);
+  assert.ok(before[2] < -0.9, `in front: ${before}`);
+});
+
+test("the axis stays put while the planet goes round, and turns with the camera", () => {
+  const angles = anglesOf(frameCamera);
+  const first = planetFrame(frameCamera, angles, orbitPoint(frameSystem, 30, 0), frameSystem.center, frameTurn).axis;
+  for (const angle of [1, 2, 3, 4, 5]) {
+    const axis = planetFrame(frameCamera, angles, orbitPoint(frameSystem, 30, angle), frameSystem.center, frameTurn).axis;
+    assert.ok(angleBetween(first, axis) < (10 * Math.PI) / 180);
+  }
+  const turned = planetFrame({ ...frameCamera, yaw: 1 }, anglesOf({ ...frameCamera, yaw: 1 }), orbitPoint(frameSystem, 30, 0), frameSystem.center, frameTurn).axis;
+  assert.ok(angleBetween(first, turned) > 0.3 || Math.abs(first[1]) > 0.95);
+});
+
+test("the axis and the start of longitude stay square to each other", () => {
+  for (const seed of [0.1, 0.5, 0.9]) {
+    const { axis, east } = planetAxis({ system: { inc: 0.7, node: 2 }, look3d: { seed, tilt: -0.4 } });
+    assert.ok(Math.abs(axis.x * east.x + axis.y * east.y + axis.z * east.z) < 1e-9);
   }
 });

@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lookOf, TYPES, sizeScale } from "./planet-look.js";
+import { lookOf, TYPES, sizeScale, markedLook } from "./planet-look.js";
 
 const paths = Array.from({ length: 5000 }, (_, index) => `projets/kindric/decisions/2026-12-08-${index}.md`);
 
@@ -41,4 +41,16 @@ test("colours stay between 0 and 1", () => {
 test("giants are drawn bigger than rocks of the same weight", () => {
   assert.ok(sizeScale("gas") > sizeScale("rocky"));
   assert.ok(sizeScale("storm") > sizeScale("ice"));
+});
+
+
+test("a lost note is a grey rock and a lesson given again a red planet, without ring", () => {
+  const lost = markedLook("knowledge/x.md", "lost");
+  assert.equal(lost.type, "cratered");
+  assert.equal(lost.ring, null);
+  for (const c of [lost.c1, lost.c2, lost.c3]) assert.ok(Math.max(...c) - Math.min(...c) < 0.04, `grey: ${c}`);
+  const again = markedLook("lessons/lecons.md", "again");
+  assert.equal(again.type, "rocky");
+  assert.equal(again.ring, null);
+  assert.ok(again.c1[0] > again.c1[1] * 3 && again.c1[0] > again.c1[2] * 3, `red: ${again.c1}`);
 });

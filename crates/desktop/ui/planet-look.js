@@ -290,3 +290,23 @@ export function lookOf(path, forcedType) {
   }
   return look;
 }
+
+// The look of a planet whose colour says something: a grey rock for a note its INDEX.md does not
+// name ("lost"), a red planet for a lesson given again ("again"). Its relief still comes from its path.
+export function markedLook(path, mark) {
+  const look = lookOf(path, mark === "lost" ? "cratered" : "rocky");
+  Object.assign(look, { mark, ring: null, aurora: 0, hexagon: 0, twoFaced: 0, variant: mark });
+  if (mark === "lost") {
+    look.c1 = linearColor(30, 0.03, 0.42);
+    look.c2 = linearColor(30, 0.03, 0.6);
+    look.c3 = linearColor(30, 0.03, 0.2);
+    look.haze = 0;
+  } else {
+    look.c1 = linearColor(4, 0.75, 0.38);
+    look.c2 = linearColor(10, 0.7, 0.55);
+    look.c3 = linearColor(0, 0.6, 0.18);
+    look.atmosphere = linearColor(5, 0.7, 0.6);
+    look.haze = 0.4;
+  }
+  return look;
+}
