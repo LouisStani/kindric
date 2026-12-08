@@ -382,13 +382,15 @@ kindric keeps the files a session made for you (a page, an image, a PDF) when th
 
 A zone names its folders in the header of its `claude.md`, for example `directory: ~/Dev/api, ~/Dev/api-docs`. A session started in one of them, or below, belongs to that zone; the deepest folder wins. It then receives:
 
-- the files of `global/` and `setup/`, then the `INDEX.md` of the zone, as startup text, followed by a line on keeping files with `keep_artifact`
+- the files of `global/` and `setup/`, then the rules of its mode if it has one (below), then the `INDEX.md` of the zone, as startup text, followed by a line on keeping files with `keep_artifact`
 - the skills listed in `skills.md`, one name per line, as `memory:<name>`
 - `CLAUDE.md` and `AGENTS.md`, written in the zone's folder from its `claude.md`, so that the project still works without kindric
 
 Each file is written only for an agent that has an account: `CLAUDE.md` when there is a Claude account (`~/.claude` counts as one), `AGENTS.md` when there is a Codex or OpenCode account. A file written earlier stays when its agent no longer has an account. A session of Codex or OpenCode writes them too, with the same rules for the zone, and receives nothing else from the memory. It writes them when it starts from kindric's window, or from `kindric-accounts run` with no argument other than options.
 
 A generated `CLAUDE.md` or `AGENTS.md` starts with a mark that holds the fingerprint of its text. A file without that mark, or edited by hand since, is never overwritten: the session starts with a warning instead. A session outside every zone receives `global/` and `setup/` only, and a line that offers to create a zone.
+
+A zone can name how you work in it with a line of its header, for example `mode: apprendre`. Its sessions then receive `modes/apprendre.md` of the memory, and no other file of `modes/`: rules that would contradict each other from one project to another live in one mode each. A mode whose file is missing, or whose name is not a plain file name, is a warning of the session, which starts without it. A closed group receives no mode.
 
 A zone can be reserved to some accounts with a second line of its header, for example `accounts: pro`. Only these accounts receive it, and only in its folders. Another account that starts in them receives the zone above it if there is one, else what a session outside every zone does, without the offer to create a zone. A zone without `accounts:` never goes to an isolated account, see below.
 
