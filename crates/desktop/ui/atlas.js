@@ -14,6 +14,7 @@ import {
   TAU,
   PLANET_SCALE,
   START,
+  overviewOf,
   seeded,
   ease,
   day,
@@ -63,6 +64,12 @@ const FLIGHT_MS = 1600;
 // A zoom gesture is over once no event came for this long.
 const GESTURE_END_MS = 180;
 const SPIN_MAX = 10;
+// The overview stands this far at least, and this many times the scene's reach: the reach then
+// fills a little less than half the shorter side of the window.
+const OVERVIEW_DIST = 3000;
+const OVERVIEW_FIT = 1.6;
+// Pulling out stops here, or at twice the overview when the memory is bigger.
+const ZOOM_OUT_MAX = 30000;
 const HINTS = [
   "type to search · drag or two fingers sideways to turn · pinch or wheel in and out · click a project · esc closes",
   "click a system · pinch out or esc to come back · type to search",
@@ -224,8 +231,9 @@ export class AtlasWindow {
   }
 
   resetState() {
-    this.camera = { target: { x: 0, y: 0, z: 0 }, dist: 3000, yaw: START.yaw, pitch: START.pitch };
+    this.camera = { target: { x: 0, y: 0, z: 0 }, dist: OVERVIEW_DIST, yaw: START.yaw, pitch: START.pitch };
     this.focus = { project: null, system: null, planet: null };
+    this.framed = true;
     this.flight = null;
     this.clock = 0;
     this.spin = { yaw: 0, pitch: 0, last: 0, wheelAt: 0 };
@@ -334,6 +342,8 @@ export class AtlasWindow {
     }
     if (!this.dialog.open) return;
     this.scene = buildScene(atlas);
+    this.camera.dist = this.overviewDist();
+    this.camera.target = overviewOf(this.scene.projects).middle;
     const files = this.scene.systems.reduce((sum, system) => sum + system.planets.length + (system.status?.length ?? 0), 0);
     this.counted = `${files} files · ${atlas.systems.length} projects`;
     this.notRead = atlas.warnings.length > 0 ? ` · not read: ${atlas.warnings.join(" · ")}` : "";
@@ -553,11 +563,17 @@ export class AtlasWindow {
     if (planet) return { at: () => planetPosition(planet, this.clock), dist: planet.size * PLANET_SCALE * 12 + 10 };
     if (system) return { at: () => system.center, dist: Math.max(60, system.radius * 3.2) };
     if (project) return { at: () => project.center, dist: project.radius * 2.8 };
-    return { at: () => ({ x: 0, y: 0, z: 0 }), dist: 3000 };
+    return { at: () => (this.scene ? overviewOf(this.scene.projects).middle : { x: 0, y: 0, z: 0 }), dist: this.overviewDist() };
+  }
+
+  // Far enough to see every project at once, the biggest included (decision 704).
+  overviewDist() {
+    return this.scene ? Math.max(OVERVIEW_DIST, overviewOf(this.scene.projects).reach * OVERVIEW_FIT) : OVERVIEW_DIST;
   }
 
   setFocus(project, system, planet, finding = null) {
     this.focus = { project, system: system ?? (project && !project.galaxy ? project.systems[0] : null), planet };
+    this.framed = !project;
     this.selected = -1;
     this.flight = { from: { target: { ...this.camera.target }, dist: this.camera.dist }, goal: this.goal(), start: performance.now() };
     if (planet) this.showNote(planet.note, planet, finding);
@@ -588,9 +604,10 @@ export class AtlasWindow {
   zoom(factor, sx = this.middle ?? this.width / 2, sy = this.height / 2) {
     if (!this.scene || !Number.isFinite(factor) || factor <= 0) return;
     if (!this.gesture.active) Object.assign(this.gesture, { active: true, startDist: this.camera.dist });
+    this.framed = false;
     this.gesture.x = sx;
     this.gesture.y = sy;
-    const next = Math.min(30000, Math.max(4, this.camera.dist * factor));
+    const next = Math.min(Math.max(ZOOM_OUT_MAX, this.overviewDist() * 2), Math.max(4, this.camera.dist * factor));
     const applied = next / this.camera.dist;
     if (!this.focus.planet) {
       const p = this.groundUnder(sx, sy);
@@ -1091,7 +1108,8 @@ export class AtlasWindow {
       camera.target = { x: from.target.x + (to.x - from.target.x) * e, y: from.target.y + (to.y - from.target.y) * e, z: from.target.z + (to.z - from.target.z) * e };
       camera.dist = Math.exp(Math.log(from.dist) + (Math.log(this.flight.goal.dist) - Math.log(from.dist)) * e);
       if (k >= 1) this.flight = null;
-    } else if (!this.gesture.active && this.level() > 0) {
+    } else if (!this.gesture.active && (this.level() > 0 || this.framed)) {
+      // The overview keeps every project in view while they turn, until a zoom moves it.
       camera.target = this.goal().at();
     }
     this.setAngles();
