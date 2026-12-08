@@ -653,6 +653,9 @@ void main() {
   float rim = pow(1.0 - max(n.z, 0.0), 2.6) * v_atm.w;
   col += v_atm.rgb * rim * smoothstep(-0.35, 0.45, soft) * 1.6;
 
+  // A little shadow toward the edge, as on a real sphere: the ground there is seen slanting.
+  col *= mix(0.4, 1.0, sqrt(max(n.z, 0.0)));
+
   col = vec3(1.0) - exp(-col * 1.2);
   color = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
 }`;
