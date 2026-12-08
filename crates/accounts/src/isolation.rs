@@ -12,12 +12,11 @@ use serde_json::{Map, Value};
 
 use crate::error::{Result, fail};
 use crate::files;
-use crate::memory::Memory;
+use crate::memory::{self, Memory};
 use crate::paths::{MEMORY_ROOT_VARIABLE, Paths};
 use crate::registry;
 
 const RULE_TOOLS: [&str; 2] = ["Read", "Edit"];
-const GLOBAL_RULES_DIR: &str = "global";
 
 /// The settings of a session of an isolated account.
 #[derive(Debug, PartialEq, Eq)]
@@ -230,10 +229,11 @@ fn memory_root(paths: &Paths) -> Option<PathBuf> {
         .or_else(|| paths.default_memory_root())
 }
 
-/// The files of `global/`, joined. `None` when there is nothing to give.
+/// The files of the rules of closed groups (`global-ferme/`, else `global/`), joined. `None` when
+/// there is nothing to give.
 fn global_rules_text(memory_root: &Path) -> io::Result<Option<String>> {
     let mut parts = Vec::new();
-    for file in files::files_under(&memory_root.join(GLOBAL_RULES_DIR))? {
+    for file in files::files_under(&memory::closed_global_dir(memory_root))? {
         let text = fs::read_to_string(file)?;
         if !text.trim().is_empty() {
             parts.push(text.trim().to_string());
@@ -254,7 +254,7 @@ fn write_global_rules(paths: &Paths, name: &str, memory_root: &Path, warnings: &
         Ok(true) => Some(file),
         Ok(false) => None,
         Err(error) => {
-            warnings.push(format!("rules of {} not loaded: {error}", memory_root.join(GLOBAL_RULES_DIR).display()));
+            warnings.push(format!("rules of {} not loaded: {error}", memory::closed_global_dir(memory_root).display()));
             None
         }
     }
@@ -520,6 +520,18 @@ mod tests {
                 rules.into_os_string(),
             ]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_session_gets_the_frozen_copy_of_global_once_it_exists() {
+        let (root, paths) = setup("frozen-global", &["work"]);
+        isolate(&paths, "work").unwrap();
+        let memory = root.join("memory");
+        memory_file(&memory, "global/a.md", "NEW\n");
+        memory_file(&memory, "global-ferme/a.md", "FROZEN\n");
+        let settings = settings_for(&paths, "work", Some(memory)).unwrap().unwrap();
+        assert_eq!(fs::read_to_string(settings.global_rules.unwrap()).unwrap(), "FROZEN");
         fs::remove_dir_all(root).unwrap();
     }
 

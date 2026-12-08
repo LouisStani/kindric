@@ -60,6 +60,9 @@ const SKILLS_DIR: &str = "skills";
 const SKILL_FILE: &str = "SKILL.md";
 const TOP_LEVEL: [&str; 5] = ["global", "setup", "perso", SKILLS_DIR, PROJECTS];
 const GLOBAL: &str = "global";
+/// The rules of closed groups, when they keep their own: a copy of `global/` frozen at a date, so
+/// that the user's rules can change without changing theirs.
+pub const CLOSED_GLOBAL: &str = "global-ferme";
 const OPENED_AT_STARTUP: [&str; 2] = [GLOBAL, "setup"];
 const PROJECT_DIRS: [&str; 4] = ["status", "decisions", "lessons", "knowledge"];
 const INSTRUCTIONS: &str = "claude.md";
@@ -306,9 +309,9 @@ impl Memory {
         joined_text(files)
     }
 
-    /// The files of `global/`, the rules of every session.
-    pub fn global_text(&self) -> io::Result<String> {
-        joined_text(files_under(&self.root.join(GLOBAL))?)
+    /// The rules a closed group receives: the files of `global-ferme/` if it exists, else of `global/`.
+    pub fn closed_global_text(&self) -> io::Result<String> {
+        joined_text(files_under(&closed_global_dir(&self.root))?)
     }
 
     /// The `INDEX.md` of `project`: all a session of a closed group opens of its zone at startup.
@@ -399,6 +402,13 @@ impl Memory {
         }
         Ok(self.root.join(PROJECTS).join(project))
     }
+}
+
+/// Where the rules of closed groups are in the memory at `root`: `global-ferme/` when it exists,
+/// else `global/`, the rules of every session.
+pub fn closed_global_dir(root: &Path) -> PathBuf {
+    let frozen = root.join(CLOSED_GLOBAL);
+    if frozen.is_dir() { frozen } else { root.join(GLOBAL) }
 }
 
 /// The comma-separated values of the header lines starting with `key`, trimmed, blanks left out.
@@ -668,6 +678,22 @@ mod tests {
         write(root.join("projets/other/claude.md"), 1_000_000);
 
         assert_eq!(memory.startup_size("kindric", WARNING_BYTES).unwrap().bytes, 4683);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn closed_groups_keep_the_frozen_copy_of_global_once_it_exists() {
+        let root = scratch("closed-global");
+        let memory = Memory::at(root.clone());
+        memory.ensure_project("app").unwrap();
+        fs::write(root.join("global/rules.md"), "NEW").unwrap();
+        assert_eq!(closed_global_dir(&root), root.join("global"), "no copy: global/, as before");
+        assert_eq!(memory.closed_global_text().unwrap(), "NEW");
+        fs::create_dir_all(root.join("global-ferme")).unwrap();
+        fs::write(root.join("global-ferme/rules.md"), "FROZEN").unwrap();
+        assert_eq!(closed_global_dir(&root), root.join("global-ferme"));
+        assert_eq!(memory.closed_global_text().unwrap(), "FROZEN");
+        assert_eq!(memory.startup_text("app").unwrap(), "NEW", "every other session keeps global/");
         fs::remove_dir_all(root).unwrap();
     }
 
