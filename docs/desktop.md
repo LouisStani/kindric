@@ -155,18 +155,20 @@ kindric reads the folders in the session's transcript, a file Claude Code does n
 
 Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project.
 
-`Ctrl+Shift+A` opens the artifacts of the visible tab's project: unsorted first, then one block per group. The files new since the last opening are marked **new**; the control center counts them too.
+`Ctrl+Shift+A` opens the artifacts of the visible tab's project: every file in one list, the newest first, each with its group (or « unsorted »). Above the list, a bar of the groups: **all**, **unsorted**, then each group with its count, empty ones included; the one chosen keeps its files in the list, still the newest first. The files new since the last opening are marked **new**; the control center counts them too.
 
 | Key | Effect |
 | --- | --- |
 | `Enter` | Open: an image or an HTML page shows in the window, anything else opens with the system's app |
-| `a` | Add files from the system's picker, into the group chosen |
+| `←` `→` | The previous or next group of the bar |
+| `a` | Add files from the system's picker, into the group of the bar chosen (unsorted under **all**) |
 | `m` | Move the file to a group, or to a new one |
 | `n` | New group |
-| `r` | Rename the group |
-| `Delete` | Delete the file, or remove the group (its files go back to unsorted), after `Enter` |
+| `r` | Rename the group of the bar chosen, else the selected file's |
+| `Delete` | Delete the file, after `Enter` |
+| `Shift+Delete` | Remove the group of the bar chosen (its files go back to unsorted), after `Enter` |
 
-A file can also be dragged onto the head of a group.
+A file can also be dragged onto a group of the bar.
 
 An HTML page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed. `Esc` in the page goes back to the list, unless the page uses that key itself; a click on the name under it does too.
 

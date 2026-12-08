@@ -1,8 +1,10 @@
 // The artifacts window (Ctrl+Shift+A): the files sessions kept for the user in the project of the
-// visible tab, unsorted first then one block per group. Rust owns the files (artifacts.rs): every
-// change is a command, and this module draws what it reads back.
+// visible tab, the newest first, each with its group, under a bar of the groups that keeps one of
+// them in the list (decisions 706, 707). Rust owns the files (artifacts.rs): every change is a
+// command, and this module draws what it reads back.
 
 import { imageType } from "./panes.js";
+import { addTarget, chipIndex, groupChips, groupInPlay, groupLabel, keptBy, newestFirst } from "./artifacts-board.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 // The protocol Rust serves a kept HTML file by (artifact_page.rs).
@@ -12,7 +14,7 @@ const PAGE_SANDBOX = "allow-scripts allow-forms";
 // The preview in the list runs no script at all: a page that animates would run in every row.
 const PREVIEW_SANDBOX = "";
 
-const HINT = "a add · enter open · m move · n new group · r rename the group · del delete · esc close";
+const HINT = "a add · enter open · ← → group · m move · n new group · r rename · del delete · shift+del delete the group · esc close";
 // A press that moves less than this is a click, not a drag.
 const DRAG_PIXELS = 5;
 
@@ -23,7 +25,7 @@ function element(tag, className, text) {
   return node;
 }
 
-// A row is a group's head ({ type: "group", group }) or a file ({ type: "file", group, name, … }).
+// A row is a file ({ type: "file", group, name, … }).
 function sameRow(one, other) {
   return one !== null && other !== null && one.type === other.type && one.group === other.group && one.name === other.name;
 }
@@ -42,8 +44,14 @@ export class ArtifactsWindow {
     this.hint = dialog.querySelector(".artifacts-hint");
     this.project = null;
     this.blocks = [];
-    // Every row in the order shown: each group's head, then its files.
+    // The chips of the bar, and the one chosen: its files are the rows.
+    this.chips = [];
+    this.chip = null;
+    // Every file, the newest first, and those the chip keeps.
+    this.files = [];
     this.rows = [];
+    // What the confirmation is about: { type: "file", … } or { type: "group", group }.
+    this.confirming = null;
     this.selected = 0;
     // "list", or a step over it: "view", "move", "name", "confirm".
     this.mode = "list";
@@ -83,6 +91,7 @@ export class ArtifactsWindow {
   async open(project, label) {
     this.project = project;
     this.selected = 0;
+    this.chip = null;
     this.mode = "list";
     this.title.textContent = `artifacts · ${label}`;
     this.body.replaceChildren();
@@ -110,10 +119,9 @@ export class ArtifactsWindow {
     return this.rows[this.selected] ?? null;
   }
 
-  // The file chosen, or null on a group's head.
+  // The file chosen, or null when the list is empty.
   currentFile() {
-    const row = this.current();
-    return row && row.type === "file" ? row : null;
+    return this.current();
   }
 
   // Reads the files again; `keep` is the file to select afterwards, if it is still there.
@@ -129,15 +137,23 @@ export class ArtifactsWindow {
     if (request !== this.request) return;
     if (this.fresh === null) this.fresh = new Set(blocks.flatMap((block) => block.files.filter((file) => file.new).map((file) => file.name)));
     this.blocks = blocks;
-    this.rows = blocks.flatMap((block) => [
-      { type: "group", group: block.name, name: null, count: block.files.length },
-      ...block.files.map((file) => ({ ...file, type: "file", group: block.name })),
-    ]);
+    this.files = newestFirst(blocks);
+    this.chips = groupChips(blocks);
+    this.chip = this.chips[chipIndex(this.chips, this.chip)];
+    this.rows = keptBy(this.files, this.chip);
     const found = keep === null ? -1 : this.rows.findIndex((row) => sameRow(row, keep));
-    const firstFile = this.rows.findIndex((row) => row.type === "file");
-    const fallback = this.selected > 0 ? this.selected : Math.max(firstFile, 0);
-    this.selected = found >= 0 ? found : Math.min(fallback, Math.max(this.rows.length - 1, 0));
+    this.selected = found >= 0 ? found : Math.min(this.selected, Math.max(this.rows.length - 1, 0));
     this.mode = "list";
+    this.render();
+  }
+
+  // ← → : the next or previous chip; the list keeps its files, the newest first.
+  moveChip(step) {
+    if (this.chips.length === 0) return;
+    const at = this.chips.indexOf(this.chip);
+    this.chip = this.chips[(at + step + this.chips.length) % this.chips.length];
+    this.rows = keptBy(this.files, this.chip);
+    this.selected = 0;
     this.render();
   }
 
@@ -154,7 +170,7 @@ export class ArtifactsWindow {
   }
 
   renderList() {
-    if (this.rows.length <= 1) {
+    if (this.files.length === 0 && this.chips.length <= 2) {
       this.body.replaceChildren(element("p", "muted", "nothing kept yet: sessions keep the files you ask for with keep_artifact, or press a to add one"));
       return;
     }
@@ -164,23 +180,33 @@ export class ArtifactsWindow {
       this.previews?.disconnect();
       this.previews = new IntersectionObserver((seen) => this.loadPreviews(seen));
       const list = element("ol", "artifacts-list");
-      this.rows.forEach((row, index) => list.append(row.type === "group" ? this.head(row, index) : this.item(row, index)));
-      this.body.replaceChildren(list);
+      this.rows.forEach((row, index) => list.append(this.item(row, index)));
+      if (this.rows.length === 0) list.append(element("li", "artifact muted", `nothing in ${this.chip.label}: m moves a file here, or a adds one`));
+      this.body.replaceChildren(this.chipBar(), list);
       this.list = list;
       this.listRows = this.rows;
     }
     this.list.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
   }
 
-  head(row, index) {
-    const head = element("li", "artifact-group", `${row.group ?? "unsorted"} · ${row.count}`);
-    head.classList.toggle("selected", index === this.selected);
-    head.dataset.group = row.group ?? "";
-    head.onclick = () => {
-      this.selected = index;
-      this.render();
-    };
-    return head;
+  // The groups, empty ones included: a click keeps one in the list, a file dropped on one moves
+  // there ("all" takes no file).
+  chipBar() {
+    const bar = element("div", "artifacts-chips");
+    bar.setAttribute("role", "tablist");
+    for (const chip of this.chips) {
+      const button = element("button", "artifacts-chip", chip.label);
+      button.type = "button";
+      button.tabIndex = -1;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(chip === this.chip));
+      button.classList.toggle("selected", chip === this.chip);
+      button.append(element("span", "artifacts-chip-count", ` ${chip.count}`));
+      if (!chip.all) button.dataset.group = chip.group ?? "";
+      button.onclick = () => this.moveChip(this.chips.indexOf(chip) - this.chips.indexOf(this.chip));
+      bar.append(button);
+    }
+    return bar;
   }
 
   item(file, index) {
@@ -194,6 +220,7 @@ export class ArtifactsWindow {
     }
     row.append(thumb, element("span", "artifact-name", file.name));
     if (this.fresh?.has(file.name)) row.append(element("span", "artifact-new", "new"));
+    row.append(element("span", file.group === null ? "artifact-group-name unsorted" : "artifact-group-name", groupLabel(file.group)));
     row.append(element("span", "artifact-date", when(file.modified)));
     row.title = file.group ? `${file.group}/${file.name}` : file.name;
     row.onclick = () => {
@@ -332,11 +359,11 @@ export class ArtifactsWindow {
   }
 
   renderConfirm() {
-    const row = this.current();
+    const about = this.confirming;
     const text =
-      row.type === "file"
-        ? `delete ${row.name}? enter deletes it, esc keeps it`
-        : `remove the group ${row.group}? its files go back to unsorted. enter removes it, esc keeps it`;
+      about.type === "file"
+        ? `delete ${about.name}? enter deletes it, esc keeps it`
+        : `remove the group ${about.group}? its files go back to unsorted. enter removes it, esc keeps it`;
     this.body.replaceChildren(element("p", "artifact-confirm", text));
   }
 
@@ -354,12 +381,12 @@ export class ArtifactsWindow {
     await this.reload(keep);
   }
 
-  // Files chosen in the system's picker are copied into the group of the selected row, or into
-  // unsorted; the first one is selected afterwards.
+  // Files chosen in the system's picker are copied into the group of the chip chosen, or into
+  // unsorted under "all"; the first one is selected afterwards.
   async add() {
     if (this.adding || this.mode !== "list") return;
     this.adding = true;
-    const group = this.current()?.group ?? null;
+    const group = addTarget(this.chip);
     let added = { names: [], errors: [] };
     try {
       added = await invoke("add_artifacts", this.args({ group }));
@@ -422,7 +449,11 @@ export class ArtifactsWindow {
     const name = text.trim();
     const naming = this.naming;
     if (!name) return this.back();
-    if (naming.rename !== undefined) return this.run("rename_artifact_group", { from: naming.rename, to: name }, this.current());
+    if (naming.rename !== undefined) {
+      // The chip of the group renamed stays chosen under its new name.
+      if (!this.chip?.all && this.chip?.group === naming.rename) this.chip = { ...this.chip, group: name };
+      return this.run("rename_artifact_group", { from: naming.rename, to: name }, this.current() && { ...this.current(), group: this.current().group === naming.rename ? name : this.current().group });
+    }
     try {
       await invoke("create_artifact_group", this.args({ group: name }));
     } catch (error) {
@@ -433,17 +464,32 @@ export class ArtifactsWindow {
     await this.reload(this.current());
   }
 
-  // On a group's head or one of its files: that group. "unsorted" is not a group.
+  // The group of the chip chosen, else the selected file's. "unsorted" is not a group.
   startRename() {
-    const row = this.current();
-    if (!row || row.group === null) {
+    const group = groupInPlay(this.chip, this.currentFile());
+    if (group === null) {
       this.onError("choose a group, or a file of a group, to rename it");
       return;
     }
-    this.startNaming(`rename the group ${row.group}`, row.group, { rename: row.group });
+    this.startNaming(`rename the group ${group}`, group, { rename: group });
   }
 
-  // A file follows the mouse and drops on a group's head; a press that does not move is a click.
+  // Delete asks first: the selected file, or with shift the group of the chip chosen.
+  startDelete(group) {
+    const file = this.currentFile();
+    if (group) {
+      if (this.chip.all || this.chip.group === null) {
+        this.onError("choose a group with ← →, then shift+del to delete it");
+        return;
+      }
+      this.confirming = { type: "group", group: this.chip.group };
+    } else if (file) this.confirming = file;
+    else return;
+    this.mode = "confirm";
+    this.render();
+  }
+
+  // A file follows the mouse and drops on a chip of the bar; a press that does not move is a click.
   drag(event, row, file) {
     if (event.button !== 0 || this.mode !== "list") return;
     const startX = event.clientX;
@@ -454,7 +500,7 @@ export class ArtifactsWindow {
       if (!dragging && Math.hypot(moved.clientX - startX, moved.clientY - startY) < DRAG_PIXELS) return;
       dragging = true;
       row.classList.add("dragging");
-      const head = document.elementFromPoint(moved.clientX, moved.clientY)?.closest(".artifact-group");
+      const head = document.elementFromPoint(moved.clientX, moved.clientY)?.closest(".artifacts-chip[data-group]");
       if (head !== target) {
         target?.classList.remove("drop-target");
         target = head ?? null;
@@ -490,29 +536,27 @@ export class ArtifactsWindow {
       this.back();
       return;
     }
-    const handled = this.mode === "list" ? this.onListKey(event.key) : this.onStepKey(event.key);
+    const handled = this.mode === "list" ? this.onListKey(event.key, event.shiftKey) : this.onStepKey(event.key);
     if (handled) {
       event.preventDefault();
       event.stopPropagation();
     }
   }
 
-  onListKey(key) {
-    const row = this.current();
+  onListKey(key, shift) {
     const file = this.currentFile();
     if (key === "ArrowDown" || key === "ArrowUp") {
       const step = key === "ArrowDown" ? 1 : -1;
       this.selected = Math.min(Math.max(this.selected + step, 0), Math.max(this.rows.length - 1, 0));
       this.render();
-    } else if (key === "Enter" && file) this.openFile(file);
+    } else if (key === "ArrowLeft" || key === "ArrowRight") this.moveChip(key === "ArrowRight" ? 1 : -1);
+    else if (key === "Enter" && file) this.openFile(file);
     else if (key === "a") this.add();
     else if (key === "m" && file) this.startMove();
     else if (key === "n") this.startNaming("new group", "", {});
     else if (key === "r") this.startRename();
-    else if ((key === "Delete" || key === "Backspace") && row && (file || row.group !== null)) {
-      this.mode = "confirm";
-      this.render();
-    } else return false;
+    else if (key === "Delete" || key === "Backspace") this.startDelete(shift);
+    else return false;
     return true;
   }
 
@@ -523,9 +567,9 @@ export class ArtifactsWindow {
       this.render();
     } else if (this.mode === "move" && key === "Enter") this.chooseTarget();
     else if (this.mode === "confirm" && key === "Enter") {
-      const row = this.current();
-      if (row.type === "file") this.run("delete_artifact", { group: row.group, name: row.name }, null);
-      else this.run("remove_artifact_group", { group: row.group }, null);
+      const about = this.confirming;
+      if (about.type === "file") this.run("delete_artifact", { group: about.group, name: about.name }, null);
+      else this.run("remove_artifact_group", { group: about.group }, null);
     } else if (this.mode === "view" && (key === "Enter" || key === " ")) this.back();
     else return false;
     return true;
