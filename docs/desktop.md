@@ -282,6 +282,10 @@ The sessions section purges the sessions idle for more than 31 or 7 days, hidden
 
 The shortcuts section changes the key of an action: press **change**, then the new keys. A key needs Ctrl or Alt (F1 to F12 alone are fine), and one already taken is refused with the name of its action. **reset** gives the action its own key back. Changed keys are kept in `settings.json`.
 
+## Updates
+
+When kindric was built from a git copy (`cargo install --path …`), it knows the commit and the copy it was built from, its main checkout even when it was built from a worktree. At startup, then every 30 minutes, it fetches `origin main` in that copy (git never asks for a password) and counts what `main` has that this build lacks: a badge **↑ 3** then shows beside the app's name. A click lists the changes, the newest first: a pull request with its number and title, a commit pushed to `main` with its title. Nothing to show, or no check possible (no network, the copy gone, a build from an archive): no badge, and the reason is in the tooltip of the app's name.
+
 ## Themes
 
 `Ctrl+Shift+E` cycles through **ember** (the default), **paper** (light) and **graphite**. The choice is kept in `settings.json`.

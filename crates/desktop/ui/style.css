@@ -195,6 +195,47 @@ body {
   display: none;
 }
 
+/* The update badge (update.js): filled, in the pair of colours themes.test.js keeps readable. */
+#update {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--active);
+  color: var(--on-active);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#update[hidden] {
+  display: none;
+}
+
+#update-list {
+  width: 560px;
+}
+
+.update-lines {
+  display: grid;
+  gap: 6px;
+  max-height: 60vh;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.update-lines li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-pull {
+  color: var(--faint-text);
+}
+
 /* Cut short: the whole text is in its tooltip. Last in the bar, whatever order ui.json gives the
    other pieces (from -99 to 99). */
 #status {

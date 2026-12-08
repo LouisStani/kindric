@@ -18,6 +18,7 @@ import { pickerItems } from "./picker.js";
 import { HistoryWindow } from "./history.js";
 import { Typing } from "./typing.js";
 import { UsageWindow } from "./usage.js";
+import { UpdateBadge } from "./update.js";
 import { StatsWindow } from "./stats-window.js";
 import { GroupsPage } from "./groups-page.js";
 import { AgentsPage } from "./agents-page.js";
@@ -1524,6 +1525,7 @@ await listen("tauri://drag-drop", ({ payload }) => {
   panes.dropFiles(payload.paths, payload.position.x / ratio, payload.position.y / ratio);
 });
 await panes.load();
+new UpdateBadge(document.getElementById("update"), document.getElementById("brand"), document.getElementById("update-list")).start();
 render(await invoke("current_list"));
 setInterval(readRequests, 1000);
 setInterval(readNewArtifacts, 1000);

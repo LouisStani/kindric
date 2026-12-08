@@ -4,6 +4,7 @@
     "tabs": { "selector": "#tabs", "order": 2, "what": "the tabs of the projects, and \"other\"" },
     "chips": { "selector": "#chips", "order": 3, "what": "the sessions of the tab the user is in" },
     "brand": { "selector": "#brand", "order": 4, "what": "the app's name, where lasting errors also show" },
+    "update": { "selector": "#update", "order": 5, "what": "the \"↑ N\" badge beside the app's name when main has changes this build lacks" },
     "status": { "selector": "#status", "order": 100, "protected": true, "what": "the app's notices and errors" }
   },
   "overview": {

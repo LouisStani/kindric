@@ -36,7 +36,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, refresher, steps, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, refresher, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -141,6 +141,16 @@ fn current_list(shared: State<'_, Shared>) -> ListView {
 fn filter_sessions(shared: State<'_, Shared>, tab: PaneId, query: String) -> Vec<SessionRow> {
     let _span = shared.trace.span("filter_sessions");
     view::filter(&shared.view.lock().unwrap_or_else(PoisonError::into_inner), tab, &query)
+}
+
+/// What `origin/main` has over the commit this program was built from, in the copy it was built
+/// from (decisions 691, 721). Fetches first: off the window's thread.
+#[tauri::command(async)]
+fn update_changes(shared: State<'_, Shared>) -> Result<Vec<update::Change>, String> {
+    let _span = shared.trace.span("update_changes");
+    let copy = Path::new(env!("KINDRIC_BUILT_COPY"));
+    update::fetch(copy)?;
+    update::changes(copy, env!("KINDRIC_BUILT_COMMIT"))
 }
 
 /// Ctrl+Shift+F: the sessions of `tab` (all of them with none, from the overview), hidden ones
@@ -2393,7 +2403,8 @@ fn main() -> ExitCode {
             save_recap,
             helper_input,
             helper_resize,
-            close_helper
+            close_helper,
+            update_changes
         ])
         .setup(|app| {
             let handle = app.handle().clone();
