@@ -158,44 +158,33 @@ fn update_changes(shared: State<'_, Shared>) -> Result<Vec<update::Change>, Stri
     update::changes(copy, env!("KINDRIC_BUILT_COMMIT"))
 }
 
-/// Where an update is, for the page: `pull`, `build` (with the program and its place among
-/// them), then `install`.
+/// Where an update is, for the page: `pull`, `build`, then `install`.
 #[derive(Clone, Serialize)]
 struct UpdateStep {
     step: &'static str,
-    index: usize,
-    count: usize,
-    program: &'static str,
 }
 
 /// Updates kindric from the copy it was built from (decisions 691, 721): main brought forward,
-/// the three programs built aside, then put in place of those beside this one, only once all three
-/// are built. This program keeps running the old code until it starts again.
+/// the three programs built in the copy's target folder, then put in place of those beside this
+/// one, only once all three are built. This program keeps running the old code until it starts
+/// again.
 #[tauri::command(async)]
 fn update_install(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
     let _span = shared.trace.span("update_install");
     let Ok(_installing) = shared.installing.try_lock() else {
         return Err("kindric is already being updated".to_string());
     };
-    let count = self_install::PROGRAMS.len();
-    let tell = |step: &'static str, index: usize, program: &'static str| {
-        let _ = app.emit("update-progress", UpdateStep { step, index, count, program });
+    let tell = |step: &'static str| {
+        let _ = app.emit("update-progress", UpdateStep { step });
     };
     let copy = Path::new(env!("KINDRIC_BUILT_COPY"));
-    tell("pull", 0, "");
+    tell("pull");
     update::pull(copy)?;
     let cargo = self_install::cargo_program()?;
-    let root = mailbox::data_dir().map_err(|error| format!("no folder to build in: {error}"))?.join("update-build");
-    // kindric's own folder, emptied so that nothing of an earlier build is taken for this one.
-    match std::fs::remove_dir_all(&root) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot empty {}: {error}", root.display())),
-        _ => {},
-    }
-    self_install::build(&cargo, copy, &root, |index, _| tell("build", index, self_install::PROGRAMS[index].1))?;
-    tell("install", count, "");
-    let this = std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))?;
-    let bin = this.parent().ok_or_else(|| format!("{} has no folder", this.display()))?;
-    self_install::put_in_place(&root.join("bin"), bin)?;
+    tell("build");
+    let built = self_install::build(&cargo, copy)?;
+    tell("install");
+    self_install::put_in_place(&built, &programs_folder()?)?;
     shared.installed.store(true, Ordering::SeqCst);
     Ok(())
 }

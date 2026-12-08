@@ -1,6 +1,6 @@
 // What the update badge and its list say (decisions 691, 721). A change has the shape of core
 // update.rs's Change: `{ pull: number | null, title }`, the newest first; a step that of
-// main.rs's UpdateStep: `{ step: "pull" | "build" | "install", index, count, program }`.
+// main.rs's UpdateStep: `{ step: "pull" | "build" | "install" }`.
 
 export const INSTALLED = "installed: restart kindric to use it";
 
@@ -19,8 +19,8 @@ export function lineText(change) {
   return change.pull === null ? change.title : `#${change.pull} ${change.title}`;
 }
 
-export function stepText({ step, index, count, program }) {
+export function stepText({ step }) {
   if (step === "pull") return "bringing main forward…";
-  if (step === "build") return `building ${index + 1}/${count}: ${program}…`;
+  if (step === "build") return "building kindric-accounts, kindric and kindric-desktop…";
   return "putting the new programs in place…";
 }

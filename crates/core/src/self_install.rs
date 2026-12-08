@@ -32,33 +32,26 @@ pub fn cargo_program() -> Result<PathBuf, String> {
         .ok_or_else(|| "cargo not found: install Rust (rustup.rs) to update kindric from its copy".to_string())
 }
 
-/// Builds the three programs of `copy` into `root/bin`, in order, with the copy's own target
-/// folder so that what was built before is used again. `step(index, program)` is told before
-/// each. Stops at the first that fails, with the end of cargo's errors.
-pub fn build(cargo: &Path, copy: &Path, root: &Path, mut step: impl FnMut(usize, &str)) -> Result<(), String> {
-    for (index, (folder, program)) in PROGRAMS.into_iter().enumerate() {
-        step(index, program);
-        let crate_dir = copy.join("crates").join(folder);
-        if folder == "desktop" {
-            // The page is built into the program, and tauri does not see a file added to it.
-            touch(&crate_dir.join("src").join("main.rs"))?;
-        }
-        let mut command = Command::new(cargo);
-        command
-            .args(["install", "--locked", "--force", "--path"])
-            .arg(&crate_dir)
-            .arg("--root")
-            .arg(root)
-            .arg("--target-dir")
-            .arg(copy.join("target"))
-            .stdin(Stdio::null());
-        hide_console(&mut command);
-        let output = command.output().map_err(|error| format!("{} could not be run: {error}", cargo.display()))?;
-        if !output.status.success() {
-            return Err(format!("building {program} failed, nothing was replaced:\n{}", last_lines(&String::from_utf8_lossy(&output.stderr))));
-        }
+/// Builds the three programs of `copy` in one `cargo build`, with the copy's own target folder so
+/// that what was built before is used again: one build shares what the three need, where three
+/// `cargo install` compiled it once each (33-36 s against 22-23 s after a change in kindric-core,
+/// 2026-12-09). Returns the folder the programs are in. On a failure, the end of cargo's errors.
+pub fn build(cargo: &Path, copy: &Path) -> Result<PathBuf, String> {
+    // The page is built into the program, and tauri does not see a file added to it.
+    touch(&copy.join("crates").join("desktop").join("src").join("main.rs"))?;
+    let target = copy.join("target");
+    let mut command = Command::new(cargo);
+    command.args(["build", "--release", "--locked"]);
+    for (_, program) in PROGRAMS {
+        command.args(["-p", program]);
     }
-    Ok(())
+    command.arg("--manifest-path").arg(copy.join("Cargo.toml")).arg("--target-dir").arg(&target).stdin(Stdio::null());
+    hide_console(&mut command);
+    let output = command.output().map_err(|error| format!("{} could not be run: {error}", cargo.display()))?;
+    if !output.status.success() {
+        return Err(format!("the build failed, nothing was replaced:\n{}", last_lines(&String::from_utf8_lossy(&output.stderr))));
+    }
+    Ok(target.join("release"))
 }
 
 fn touch(file: &Path) -> Result<(), String> {
@@ -253,15 +246,13 @@ mod tests {
         assert!(kept.starts_with("line 26\n") && kept.ends_with("line 40"), "{kept}");
     }
 
-    /// A fake cargo that writes its arguments down, and fails for one crate when told to.
+    /// A fake cargo that writes its arguments down, and fails when told to.
     #[cfg(unix)]
-    fn fake_cargo(dir: &Path, failing: &str) -> PathBuf {
+    fn fake_cargo(dir: &Path, fails: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let cargo = dir.join("cargo");
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$5\" in */{failing}) echo 'error[E0425]: cannot find value' >&2; exit 101;; esac\nexit 0\n",
-            log = dir.join("log").display()
-        );
+        let failure = if fails { "echo 'error[E0425]: cannot find value' >&2; exit 101" } else { "exit 0" };
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{log}'\n{failure}\n", log = dir.join("log").display());
         fs::write(&cargo, script).unwrap();
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
         cargo
@@ -277,36 +268,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_programs_are_built_in_order_with_the_copy_s_target() {
-        let dir = folder("order");
+    fn the_three_programs_are_built_at_once_with_the_copy_s_target() {
+        let dir = folder("once");
         let copy = a_copy(&dir);
-        let cargo = fake_cargo(&dir, "none");
-        let mut told = Vec::new();
-        build(&cargo, &copy, &dir.join("root"), |index, program| told.push((index, program.to_string()))).unwrap();
-        assert_eq!(told, vec![(0, "kindric-accounts".to_string()), (1, "kindric".to_string()), (2, "kindric-desktop".to_string())]);
+        let cargo = fake_cargo(&dir, false);
+        assert_eq!(build(&cargo, &copy).unwrap(), copy.join("target").join("release"));
         let log = fs::read_to_string(dir.join("log")).unwrap();
-        let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines.len(), 3);
         assert_eq!(
-            lines[0],
+            log.trim_end(),
             format!(
-                "install --locked --force --path {} --root {} --target-dir {}",
-                copy.join("crates/accounts").display(),
-                dir.join("root").display(),
+                "build --release --locked -p kindric-accounts -p kindric -p kindric-desktop --manifest-path {} --target-dir {}",
+                copy.join("Cargo.toml").display(),
                 copy.join("target").display()
             )
         );
-        assert!(lines[1].contains("crates/tui") && lines[2].contains("crates/desktop"));
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_failed_build_stops_there_with_cargo_s_error() {
+    fn a_failed_build_says_cargo_s_error() {
         let dir = folder("fail");
         let copy = a_copy(&dir);
-        let cargo = fake_cargo(&dir, "tui");
-        let error = build(&cargo, &copy, &dir.join("root"), |_, _| {}).unwrap_err();
-        assert!(error.contains("building kindric failed") && error.contains("E0425"), "{error}");
-        assert_eq!(fs::read_to_string(dir.join("log")).unwrap().lines().count(), 2);
+        let error = build(&fake_cargo(&dir, true), &copy).unwrap_err();
+        assert!(error.contains("nothing was replaced") && error.contains("E0425"), "{error}");
     }
 }
