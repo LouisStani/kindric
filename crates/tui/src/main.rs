@@ -25,7 +25,7 @@ use ratatui::layout::Rect;
 use crate::app::{App, Flow};
 use crate::pane::PaneKey;
 
-const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | overview-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
+const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | overview-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
 
 pub enum AppEvent {
     Input(Event),
@@ -78,6 +78,12 @@ fn main() -> ExitCode {
         // list, which kindric's page shows.
         ["task-check"] => {
             kindric_core::task_list::run_hook();
+            Ok(())
+        },
+        // The PreToolUse hook of the sessions kindric-accounts starts: refuses what a rule of the
+        // user forbids and a program can tell (environment, decisions, git that writes, model servers).
+        ["guard-hook"] => {
+            kindric_core::guard::run_hook();
             Ok(())
         },
         // The Stop hook of the sessions kindric-accounts starts: a question the reply asks, as

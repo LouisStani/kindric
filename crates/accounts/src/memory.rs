@@ -72,6 +72,10 @@ const PROJECT_FILES: [&str; 3] = [INSTRUCTIONS, SKILLS, INDEX];
 const DIRECTORY_KEY: &str = "directory:";
 /// The accounts a zone is reserved to, in its header: `accounts: pro, work`.
 const ACCOUNTS_KEY: &str = "accounts:";
+/// How the user works in a zone, in its header: `mode: apprendre`. Its sessions receive the
+/// rules of `modes/apprendre.md`, and those of no other mode.
+const MODE_KEY: &str = "mode:";
+const MODES: &str = "modes";
 
 /// What a session of a project opens when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,11 +304,34 @@ impl Memory {
         Ok(header_values(header, ACCOUNTS_KEY).map(String::from).collect())
     }
 
+    /// The `mode:` of a zone's header, if it names one: the first value. A name that is not a
+    /// single folder name is an error of kind `InvalidInput`, so that nothing is read out of
+    /// `modes/`; a header that cannot be read is one of kind `InvalidData`.
+    pub fn mode(&self, project: &str) -> io::Result<Option<String>> {
+        let source = self.instructions_source(project)?.replace("\r\n", "\n");
+        let (header, _) = split_header(&source)?;
+        let Some(mode) = header_values(header, MODE_KEY).next() else {
+            return Ok(None);
+        };
+        if !is_single_folder_name(mode) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("mode {mode:?} must be the name of a file of {MODES}/, without .md")));
+        }
+        Ok(Some(mode.to_string()))
+    }
+
+    /// `modes/<mode>.md` for the mode of `project`, whether it exists or not.
+    pub fn mode_file(&self, project: &str) -> io::Result<Option<PathBuf>> {
+        Ok(self.mode(project)?.map(|mode| self.root.join(MODES).join(format!("{mode}.md"))))
+    }
+
     /// What a session of `project` receives at startup besides its `CLAUDE.md`: `global/`,
-    /// `setup/` and the index of the zone. Never `perso/`, skills or the zone's other folders.
+    /// `setup/`, the rules of its mode and the index of the zone. Never `perso/`, skills, the
+    /// other modes or the zone's other folders. A mode that cannot be read is left out: the
+    /// session is warned of it by `injection`.
     pub fn startup_text(&self, project: &str) -> io::Result<String> {
         let zone = self.zone(project)?;
         let mut files = self.opened_by_every_session()?;
+        files.extend(self.mode_file(project).ok().flatten());
         files.push(zone.join(INDEX));
         joined_text(files)
     }
@@ -392,6 +419,9 @@ impl Memory {
         }
         for name in PROJECT_FILES {
             bytes += file_size(&zone.join(name))?;
+        }
+        if let Some(mode) = self.mode_file(project).ok().flatten() {
+            bytes += file_size(&mode)?;
         }
         Ok(StartupSize { bytes, over_warning: bytes > warning_bytes })
     }
@@ -694,6 +724,47 @@ mod tests {
         assert_eq!(closed_global_dir(&root), root.join("global-ferme"));
         assert_eq!(memory.closed_global_text().unwrap(), "FROZEN");
         assert_eq!(memory.startup_text("app").unwrap(), "NEW", "every other session keeps global/");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_zone_receives_the_rules_of_its_mode_alone() {
+        let root = scratch("mode");
+        let memory = Memory::at(root.clone());
+        memory.ensure_project("app").unwrap();
+        fs::write(root.join("global/rules.md"), "GLOBAL").unwrap();
+        fs::write(root.join("projets/app/INDEX.md"), "INDEX").unwrap();
+        fs::create_dir_all(root.join("modes")).unwrap();
+        fs::write(root.join("modes/apprendre.md"), "LEARN").unwrap();
+        fs::write(root.join("modes/deleguer.md"), "DELEGATE").unwrap();
+        assert_eq!(memory.startup_text("app").unwrap(), "GLOBAL\n\nINDEX", "no mode, no block");
+        assert_eq!(memory.mode("app").unwrap(), None);
+
+        zone_with(&root, "app", "---\ndirectory: ~/app\nmode: apprendre\n---\nrules\n");
+        assert_eq!(memory.mode("app").unwrap().as_deref(), Some("apprendre"));
+        assert_eq!(memory.startup_text("app").unwrap(), "GLOBAL\n\nLEARN\n\nINDEX", "between global/ and the index");
+        assert_eq!(memory.startup_size("app", WARNING_BYTES).unwrap().bytes, 6 + 47 + 5 + 5, "global, claude.md, the index and the block");
+
+        zone_with(&root, "app", "---\nmode: deleguer\n---\n");
+        assert_eq!(memory.startup_text("app").unwrap(), "GLOBAL\n\nDELEGATE\n\nINDEX");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_mode_never_reads_out_of_its_folder_and_a_missing_one_gives_nothing() {
+        let root = scratch("mode-bad");
+        let memory = Memory::at(root.clone());
+        memory.ensure_project("app").unwrap();
+        fs::write(root.join("global/rules.md"), "GLOBAL").unwrap();
+        fs::write(root.join("perso/life.md"), "PRIVATE").unwrap();
+        for bad in ["../perso/life", "../global/rules", "a/b"] {
+            zone_with(&root, "app", &format!("---\nmode: {bad}\n---\n"));
+            assert_eq!(memory.mode("app").unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad}");
+            assert_eq!(memory.startup_text("app").unwrap(), "GLOBAL", "{bad}: left out, the session still starts");
+        }
+        zone_with(&root, "app", "---\nmode: missing\n---\n");
+        assert_eq!(memory.mode_file("app").unwrap(), Some(root.join("modes").join("missing.md")));
+        assert_eq!(memory.startup_text("app").unwrap(), "GLOBAL");
         fs::remove_dir_all(root).unwrap();
     }
 

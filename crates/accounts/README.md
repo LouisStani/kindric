@@ -357,6 +357,19 @@ kindric shows what your sessions are doing on one page, where you answer their q
 - Each is added only when the `kindric` in `PATH` knows it (`permission-hook`, `overview-start`, `question-check`, `task-check`).
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have them.
 
+## Guard, in kindric
+
+Some of your rules can be checked by a program instead of being read by the session. kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. It refuses before it runs, and tells the session why and what to do instead:
+
+- a command that changes the environment: pacman, yay or paru installing or removing, pip install, `python -m venv`, uv sync, venv or add, a global npm or yarn package, mise use or install, cargo install, rustup install or add, omarchy pkg add. Their reads pass (`pacman -Q`, `pip list`, `npm install` in a project, `cargo add`).
+- writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`.
+- git that writes. What reads passes: status, log, diff, show, fetch, `branch` and `tag` that list, `stash list`, `worktree list`, `remote -v`, `config --get`, and a few more. While you are away from a session, git is left to the hook of absence.
+- `ollama serve`, `llama-server` and `qwen4-server` started by hand: they start through their systemd unit.
+
+- It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen.
+- An isolated account does not get it: the rules are yours, not those of a closed group.
+- It is added only when the `kindric` in `PATH` knows `guard-hook`.
+
 ## Artifacts, in kindric
 
 kindric keeps the files a session made for you (a page, an image, a PDF) when the session calls `keep_artifact`. kindric-accounts adds `kindric artifact-check` to the sessions it starts, on Stop. When a turn made such files and kept none of them for you, the hook refuses the end of the turn once, with their names: the session keeps those made for you, or says that they only checked its own work, and stops.
@@ -382,13 +395,15 @@ kindric keeps the files a session made for you (a page, an image, a PDF) when th
 
 A zone names its folders in the header of its `claude.md`, for example `directory: ~/Dev/api, ~/Dev/api-docs`. A session started in one of them, or below, belongs to that zone; the deepest folder wins. It then receives:
 
-- the files of `global/` and `setup/`, then the `INDEX.md` of the zone, as startup text, followed by a line on keeping files with `keep_artifact`
+- the files of `global/` and `setup/`, then the rules of its mode if it has one (below), then the `INDEX.md` of the zone, as startup text, followed by a line on keeping files with `keep_artifact`
 - the skills listed in `skills.md`, one name per line, as `memory:<name>`
 - `CLAUDE.md` and `AGENTS.md`, written in the zone's folder from its `claude.md`, so that the project still works without kindric
 
 Each file is written only for an agent that has an account: `CLAUDE.md` when there is a Claude account (`~/.claude` counts as one), `AGENTS.md` when there is a Codex or OpenCode account. A file written earlier stays when its agent no longer has an account. A session of Codex or OpenCode writes them too, with the same rules for the zone, and receives nothing else from the memory. It writes them when it starts from kindric's window, or from `kindric-accounts run` with no argument other than options.
 
 A generated `CLAUDE.md` or `AGENTS.md` starts with a mark that holds the fingerprint of its text. A file without that mark, or edited by hand since, is never overwritten: the session starts with a warning instead. A session outside every zone receives `global/` and `setup/` only, and a line that offers to create a zone.
+
+A zone can name how you work in it with a line of its header, for example `mode: apprendre`. Its sessions then receive `modes/apprendre.md` of the memory, and no other file of `modes/`: rules that would contradict each other from one project to another live in one mode each. A mode whose file is missing, or whose name is not a plain file name, is a warning of the session, which starts without it. A closed group receives no mode.
 
 A zone can be reserved to some accounts with a second line of its header, for example `accounts: pro`. Only these accounts receive it, and only in its folders. Another account that starts in them receives the zone above it if there is one, else what a session outside every zone does, without the offer to create a zone. A zone without `accounts:` never goes to an isolated account, see below.
 
