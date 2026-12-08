@@ -212,9 +212,10 @@ mod tests {
     #[test]
     fn without_the_file_the_bar_is_as_it_was() {
         let ui = parse("{}").unwrap();
-        assert_eq!(ui.zones["bar"].len(), 5);
+        assert_eq!(ui.zones["bar"].len(), 6);
         assert_eq!(piece(&ui, "overview"), (true, 1));
         assert_eq!(piece(&ui, "brand"), (true, 4));
+        assert_eq!(piece(&ui, "update"), (true, 5));
         assert_eq!(piece(&ui, "status"), (true, 100));
         assert_eq!(ui.piece("bar", "tabs").unwrap().selector, "#tabs");
     }
@@ -270,7 +271,7 @@ mod tests {
         let zone = parse(r#"{"top": {}}"#).unwrap_err();
         assert!(zone.contains("\"top\"") && zone.contains("known: ") && zone.contains(" bar,"), "{zone}");
         let name = parse(r#"{"bar": {"overveiw": {"shown": false}}}"#).unwrap_err();
-        assert!(name.contains("\"overveiw\"") && name.contains("overview, tabs, chips, brand, status"), "{name}");
+        assert!(name.contains("\"overveiw\"") && name.contains("overview, tabs, chips, brand, update, status"), "{name}");
         let option = parse(r#"{"bar": {"tabs": {"hidden": true}}}"#).unwrap_err();
         assert!(option.contains("\"hidden\"") && option.contains("shown, order, width"), "{option}");
     }

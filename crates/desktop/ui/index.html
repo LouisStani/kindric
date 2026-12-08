@@ -18,6 +18,7 @@
     <nav id="tabs"></nav>
     <ol id="chips"></ol>
     <p id="brand">kindric<span class="cursor"></span></p>
+    <button id="update" type="button" hidden></button>
     <p id="status" role="status" hidden></p>
   </header>
   <div id="work">
@@ -325,6 +326,15 @@
       <span class="rock">grey rock: a file INDEX.md does not name</span>
       <span class="used">small green moon: a session read or wrote it in the last day</span>
     </details>
+  </dialog>
+  <dialog id="update-list" tabindex="-1">
+    <h1>update kindric</h1>
+    <ol class="update-lines"></ol>
+    <p class="update-state" hidden></p>
+    <div class="update-foot">
+      <p class="update-hint muted"></p>
+      <button type="button" class="update-go" hidden>update</button>
+    </div>
   </dialog>
   <dialog id="help">
     <h1>get started</h1>
