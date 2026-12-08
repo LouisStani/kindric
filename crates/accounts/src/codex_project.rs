@@ -193,6 +193,18 @@ pub(crate) enum Placed {
 /// of git; without content, takes back kindric's link and the folder when it is left empty. A file
 /// or link kindric did not lay is never touched.
 pub(crate) fn place_link(folder: &Path, dir_name: &str, file_name: &str, built_file: &Path, content: Option<&str>) -> io::Result<Placed> {
+    let placed = place(folder, dir_name, file_name, built_file, content, lay)?;
+    if matches!(placed, Placed::Laid(_))
+        && let Err(error) = exclude(folder, &format!("{dir_name}/{file_name}"))
+    {
+        return Ok(Placed::Laid(vec![format!("{} left visible to git: {error}", folder.join(dir_name).join(file_name).display())]));
+    }
+    Ok(placed)
+}
+
+/// `place_link` in a folder of kindric's own, an account's: no repository to keep it out of, and
+/// one holding that folder (a home directory under git) is not told about it.
+pub(crate) fn place_account_link(folder: &Path, dir_name: &str, file_name: &str, built_file: &Path, content: Option<&str>) -> io::Result<Placed> {
     place(folder, dir_name, file_name, built_file, content, lay)
 }
 
@@ -232,11 +244,7 @@ fn place(
         Some(true) => files::write_atomic(&link, text)?,
         Some(false) => {},
     }
-    let mut problems = Vec::new();
-    if let Err(error) = exclude(folder, &format!("{dir_name}/{file_name}")) {
-        problems.push(format!("{} left visible to git: {error}", link.display()));
-    }
-    Ok(Placed::Laid(problems))
+    Ok(Placed::Laid(Vec::new()))
 }
 
 fn is_link(path: &Path) -> bool {
