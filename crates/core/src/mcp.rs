@@ -1,5 +1,6 @@
 //! MCP server over stdio (newline-delimited JSON-RPC 2.0): lets Claude sessions of
-//! different accounts send each other messages, and keep the files worth keeping (artifacts).
+//! different accounts send each other messages, keep the files worth keeping (artifacts), and
+//! search what kindric can add to their projects.
 //! Messages are information, never orders.
 
 use std::io::{self, BufRead, Write};
@@ -10,6 +11,7 @@ use serde_json::{Value, json};
 use crate::accounts::{self, SessionInfo};
 use kindric_accounts::agent::Agent;
 use crate::artifacts::{self, Kind};
+use crate::catalog_search::{self, Found};
 use crate::mailbox::{self, Mailbox, Message};
 use crate::opencode;
 use crate::origins::{self, Origin};
@@ -117,6 +119,10 @@ fn current_session(file: &Path) -> Option<String> {
 /// The tools that let sessions see each other: never for a member of a closed group.
 const MESSAGE_TOOLS: [&str; 3] = ["list_sessions", "send_message", "read_messages"];
 
+/// The tools that find and add servers and plugins through kindric: never for a member of a
+/// closed group, whose servers and plugins are its own (decision 725).
+const ADD_TOOLS: [&str; 1] = ["search"];
+
 /// A member of a closed group gets its group's artifacts and nothing else of the server.
 pub struct Closed {
     pub group: String,
@@ -155,12 +161,16 @@ pub struct Place {
 /// Gives a session a prompt: how a session without hooks (OpenCode) learns of a message.
 pub type Notify = Box<dyn Fn(&SessionInfo, &str) -> io::Result<()>>;
 
+/// Looks in the marketplace for a query: the registry and the plugin directory.
+pub type Search = Box<dyn Fn(&str) -> Found>;
+
 pub struct Server<F> {
     caller: Caller,
     mailbox: Mailbox,
     sessions: F,
     place: Place,
     notify: Notify,
+    search: Search,
     closed: Option<Closed>,
 }
 
@@ -180,7 +190,7 @@ fn error_response(id: &Value, code: i64, message: &str) -> Value {
 fn tools_for(closed: bool) -> Value {
     let mut tools = tool_definitions();
     if closed && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name)));
+        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name)));
     }
     tools
 }
@@ -232,6 +242,20 @@ fn tool_definitions() -> Value {
                     "group": { "type": "string", "description": "Optional group (a folder) to put it in, created if needed" }
                 },
                 "required": ["path", "for"]
+            }
+        },
+        {
+            "name": "search",
+            "description": "Search what kindric can add to the user's projects: the MCP servers of the official \
+                MCP Registry and the plugins (skills, mods) of the marketplace. kindric manages them: use this \
+                tool, never claude mcp add or the config files by hand. Searching adds nothing. Each server says \
+                whether kindric can add it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "A name or a few words, such as linear or issues" }
+                },
+                "required": ["query"]
             }
         },
         {
@@ -313,7 +337,13 @@ pub fn format_messages(messages: &[Message], now: u64) -> String {
 
 impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     pub fn new(caller: Caller, mailbox: Mailbox, sessions: F, place: Place, notify: Notify) -> Self {
-        Self { caller, mailbox, sessions, place, notify, closed: None }
+        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), closed: None }
+    }
+
+    /// The server with `search` in place of the registry and the plugin directory.
+    pub fn searching(mut self, search: Search) -> Self {
+        self.search = search;
+        self
     }
 
     /// The server of a member of a closed group: its artifacts only.
@@ -357,12 +387,17 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             let account = self.caller.account();
             return tool_text(format!("account {account} is in the closed group {group}: messages between sessions are disabled"), true);
         }
+        if let Some(group) = self.closed_group().filter(|_| ADD_TOOLS.contains(&name)) {
+            let account = self.caller.account();
+            return tool_text(format!("account {account} is in the closed group {group}: kindric adds no servers or plugins there"), true);
+        }
         let result = self.caller.identity(params).and_then(|me| match name {
             "list_sessions" => self.list_sessions(&me),
             "send_message" => self.send_message(&me, &arguments),
             "read_messages" => self.read_messages(&me),
             "keep_artifact" => self.keep_artifact(&me, &arguments),
             "list_artifacts" => self.list_artifacts(&arguments),
+            "search" => catalog_search::answer(arguments.get("query").and_then(Value::as_str).unwrap_or_default(), &self.search),
             _ => Err(format!("unknown tool: {name}")),
         });
         match result {
@@ -589,6 +624,7 @@ mod tests {
         let identity = Identity { session_id: me.into(), account: account.into() };
         let place = Place { data_dir: root.join("data"), cwd: root.join("work") };
         Server::new(Caller::Session(identity), Mailbox::new(root.to_path_buf()), || Ok(fleet()), place, Box::new(|_, _| Ok(())))
+            .searching(Box::new(|query| Found { servers: Err(format!("no registry in tests, asked for {query}")), catalog: Ok(Default::default()) }))
     }
 
     fn call(server: &Server<impl Fn() -> io::Result<Vec<SessionInfo>>>, tool: &str, arguments: Value) -> Value {
@@ -620,7 +656,7 @@ mod tests {
         assert_eq!(server.handle(&note), None);
         let list = server.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["list_sessions", "send_message", "read_messages", "keep_artifact", "list_artifacts"]);
+        assert_eq!(names, ["list_sessions", "send_message", "read_messages", "keep_artifact", "search", "list_artifacts"]);
         let unknown = server.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -785,8 +821,8 @@ mod tests {
         let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
         assert_eq!(names, ["keep_artifact", "list_artifacts"]);
-        for tool in MESSAGE_TOOLS {
-            let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi" }));
+        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS) {
+            let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi", "query": "linear" }));
             assert_eq!(refused["isError"], true, "{tool}");
             assert!(text(&refused).contains("closed group work"), "{}", text(&refused));
         }
@@ -800,6 +836,19 @@ mod tests {
         let open = server("aaaaaaaa-1111", "louis", &root);
         assert!(!text(&call(&open, "list_artifacts", json!({ "for": "user" }))).contains("plan.pdf"), "the others never see it");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_session_searches_what_kindric_can_add() {
+        let root = temp_root("search");
+        let open = server("aaaaaaaa-1111", "louis", &root);
+        let found = call(&open, "search", json!({ "query": "linear" }));
+        assert_eq!(found["isError"], false, "{}", text(&found));
+        assert!(text(&found).contains("The MCP Registry could not be searched: no registry in tests, asked for linear"), "{}", text(&found));
+        let empty = call(&open, "search", json!({}));
+        assert_eq!(empty["isError"], true, "{}", text(&empty));
+        let refused = call(&closed_server(&root, Vec::new()), "search", json!({ "query": "linear" }));
+        assert_eq!(text(&refused), "account pro is in the closed group work: kindric adds no servers or plugins there");
     }
 
     #[test]

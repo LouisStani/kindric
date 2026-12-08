@@ -556,6 +556,9 @@ pub struct KindricHooks {
     /// Refuses before it runs what a rule of the user forbids: changing the environment, writing
     /// over a decision, git that writes, a model server started by hand.
     pub guard: Option<String>,
+    /// The tools of kindric's MCP server that find and add servers and plugins are allowed
+    /// without asking (decisions 723, 724). Not a hook: given with them, never to a closed group.
+    pub add_tools: bool,
 }
 
 impl KindricHooks {
@@ -563,6 +566,7 @@ impl KindricHooks {
         [&self.unread, &self.away, &self.wake, &self.permission, &self.start, &self.artifacts, &self.question, &self.tasks, &self.guard]
             .iter()
             .all(|hook| hook.is_none())
+            && !self.add_tools
     }
 }
 
@@ -594,6 +598,11 @@ pub fn with_additions(settings: Option<&str>, statusline: Option<&str>, hooks: &
         let hook = serde_json::json!({ "type": "command", "command": command, "asyncRewake": true, "timeout": WAIT_SECONDS });
         add_hook(&mut settings, &WAKE_EVENTS, &hook);
         allow_tool(&mut settings, READ_MESSAGES_TOOL);
+    }
+    if hooks.add_tools {
+        for tool in ADD_TOOLS {
+            allow_tool(&mut settings, tool);
+        }
     }
     if let Some(command) = &hooks.permission {
         // Waits for the user's answer: as long as a day, as for the wait above.
@@ -655,6 +664,10 @@ const WAIT_SECONDS: u32 = 24 * 60 * 60;
 /// The tool a session woken by a message calls first. Allowed, so that it reads without the user,
 /// who is not there (264); sending a message stays asked.
 const READ_MESSAGES_TOOL: &str = "mcp__kindric__read_messages";
+
+/// The tools that find and add servers and plugins through kindric: the search only reads, and
+/// what is added goes through kindric's own window (decisions 723, 724).
+const ADD_TOOLS: [&str; 1] = ["mcp__kindric__search"];
 
 /// Allows `tool` without asking, after the user's own rules. Permissions that are not in Claude
 /// Code's form are left as they are.
@@ -735,6 +748,7 @@ pub fn kindric_hooks() -> KindricHooks {
         tasks: answering("task-check"),
         question: answering("question-check"),
         guard: answering("guard-hook"),
+        add_tools: true,
     }
 }
 
@@ -1006,6 +1020,14 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&again).unwrap()["permissions"]["allow"].as_array().map(Vec::len), Some(2), "once");
         let (none, _) = with_additions(None, None, &wake);
         assert_eq!(serde_json::from_str::<Value>(&none).unwrap()["permissions"]["allow"][0], "mcp__kindric__read_messages");
+    }
+
+    #[test]
+    fn a_session_searches_through_kindric_without_asking() {
+        let adding = KindricHooks { add_tools: true, ..KindricHooks::default() };
+        assert!(!adding.is_empty(), "enough for a settings file");
+        let (text, _) = with_additions(Some(r#"{"permissions":{"allow":["Bash(ls)"]}}"#), None, &adding);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"], serde_json::json!(["Bash(ls)", "mcp__kindric__search"]));
     }
 
     #[test]

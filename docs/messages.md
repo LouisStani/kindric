@@ -4,7 +4,7 @@ kindric's MCP server lets sessions leave each other short messages, across accou
 
 ## The tools
 
-The server gives every session five tools:
+The server gives every session six tools:
 
 | Tool | Effect |
 | --- | --- |
@@ -13,6 +13,7 @@ The server gives every session five tools:
 | `read_messages` | Return the unread messages of this session, once |
 | `keep_artifact` | Keep a file it made, for you (`for=user`) or for later sessions of the project (`for=claude`), in a group if asked |
 | `list_artifacts` | List the files kept for this project, with their paths |
+| `search` | Search the MCP servers of the official MCP Registry and the plugins of the marketplace, and say which ones kindric can add. Adds nothing. Claude Code does not ask before it runs |
 
 Sessions of Claude Code get them, and so do sessions of [Codex](desktop.md#codex-accounts) and [OpenCode](desktop.md#opencode-accounts) accounts: kindric-accounts gives the account the server itself.
 
@@ -47,7 +48,7 @@ An isolated account, that is a member of a closed group of kindric-accounts (a w
 
 - its sessions never appear in `list_sessions`
 - they cannot receive messages
-- the MCP server gives them only `keep_artifact` and `list_artifacts`, for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
+- the MCP server gives them only `keep_artifact` and `list_artifacts` (no `search`), for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
 
 They can still be shown in a pane. Putting `default` in a closed group does the same for plain `~/.claude`.
 

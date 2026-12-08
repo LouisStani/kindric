@@ -402,6 +402,7 @@ mod tests {
             tasks: Some("k task-check".into()),
             question: Some("k question-check".into()),
             guard: Some("k guard-hook".into()),
+            add_tools: true,
         };
         let isolated = hooks_for(true, all.clone());
         let expected = usage::KindricHooks {
@@ -412,7 +413,7 @@ mod tests {
             question: Some("k question-check".into()),
             ..usage::KindricHooks::default()
         };
-        assert_eq!(isolated, expected, "no messages, no waking, no artifacts, no guard");
+        assert_eq!(isolated, expected, "no messages, no waking, no artifacts, no guard, no adding through kindric");
         assert_eq!(hooks_for(false, all.clone()), all, "a shared account gets them all");
         assert_eq!(hooks_for(true, usage::KindricHooks::default()), usage::KindricHooks::default(), "none when kindric has none");
     }
