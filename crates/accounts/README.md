@@ -369,6 +369,7 @@ Some of your rules can be checked by a program instead of being read by the sess
 - It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen.
 - An isolated account does not get it: the rules are yours, not those of a closed group.
 - It is added only when the `kindric` in `PATH` knows `guard-hook`.
+- A Codex account gets it too, in its `hooks.json`: Codex gives its shell commands to PreToolUse as `Bash`. Its edits through `apply_patch` are not seen.
 
 ## Artifacts, in kindric
 
