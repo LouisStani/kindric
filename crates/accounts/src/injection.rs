@@ -227,7 +227,7 @@ fn prepare_closed(
     threshold: &Threshold,
     agents: AgentSet,
 ) -> io::Result<Injection> {
-    let text = paragraphs(&[&memory.global_text()?, &memory.index_text(project)?, ARTIFACTS_LINE]);
+    let text = paragraphs(&[&memory.closed_global_text()?, &memory.index_text(project)?, ARTIFACTS_LINE]);
     let dir = data_dir.join(STARTUP_DIR).join(CLOSED_DIR);
     create_private_dir(&dir)?;
     let file = dir.join(format!("{project}.md"));
@@ -719,6 +719,20 @@ mod tests {
         s.prepare();
         assert!(s.plugin().join("skills/rust/SKILL.md").is_file());
         assert!(fs::symlink_metadata(s.plugin().join("skills/rust/life.md")).is_err());
+        s.finish();
+    }
+
+    #[test]
+    fn a_closed_group_receives_the_frozen_rules_and_the_others_the_new_ones() {
+        let s = setup("closed-frozen");
+        s.memory_file("global/rules.md", "NEW");
+        s.memory_file("global-ferme/rules.md", "FROZEN");
+        prepare_closed(&s.memory, &s.data, "p", &s.project, &threshold(memory::WARNING_BYTES), AgentSet::ALL).unwrap();
+        let closed = fs::read_to_string(s.data.join("startup").join("closed").join("p.md")).unwrap();
+        assert!(closed.starts_with("FROZEN") && !closed.contains("NEW"), "{closed}");
+        s.prepare();
+        let open = fs::read_to_string(s.data.join("startup").join("p.md")).unwrap();
+        assert!(open.starts_with("NEW") && !open.contains("FROZEN"), "{open}");
         s.finish();
     }
 
