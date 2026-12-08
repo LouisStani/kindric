@@ -1,11 +1,12 @@
 //! The memory atlas (decisions 270-280): the notes of `~/.kindric/memory` grouped for the app's
-//! map. Each project's sun is its `status/` notes; every other note is a planet, in parts: its
-//! knowledge, its lessons, and its decisions in runs of `PART_SIZE`, in order. A project with more
-//! than `GALAXY_FROM` notes is drawn as a galaxy of those parts. A center holds what belongs to no
-//! project. Each signal is read from the files alone: a status older than the last decision, a
+//! map. Each project's sun is its `status/` notes; every other note is a planet, in parts of at
+//! most `PART_SIZE`: its knowledge, its lessons and its other notes a part per folder, then its
+//! decisions in order. A project with more than `GALAXY_FROM` notes is drawn as a galaxy of those
+//! parts. A center holds what belongs to no project. Each signal is read from the files alone: a status older than the last decision, a
 //! lesson learned more than once, a note its zone's `INDEX.md` does not mention. That last one is
 //! repaired from the atlas: `index_note` adds its line to the index.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -21,7 +22,7 @@ const PLANETS: [&str; 3] = ["decisions", "knowledge", "lessons"];
 pub(crate) const STATUS: &str = "status";
 /// The folders of the center, in the order drawn.
 const CENTER: [&str; 4] = ["global", "setup", "perso", "skills"];
-/// Decisions are drawn in runs of this many, oldest first.
+/// Notes are drawn in runs of this many at most around one star; decisions oldest first.
 pub const PART_SIZE: usize = 24;
 /// A project with more notes than this is a galaxy rather than a single system.
 pub const GALAXY_FROM: usize = 30;
@@ -129,14 +130,39 @@ fn read_zone(root: &Path, zone: &Path, warnings: &mut Vec<String>) -> System {
         _ => false,
     };
     let others = other_notes(root, zone, indexed, warnings);
-    let mut parts: Vec<Part> = [("knowledge", knowledge), ("lessons", lessons), ("others", others)]
+    let base = relative(root, zone);
+    let mut parts: Vec<Part> = [("knowledge", knowledge, format!("{base}/knowledge/")), ("lessons", lessons, format!("{base}/lessons/")), ("others", others, format!("{base}/"))]
         .into_iter()
-        .filter(|(_, notes)| !notes.is_empty())
-        .map(|(kind, notes)| Part { kind: kind.to_owned(), label: kind.to_owned(), notes })
+        .flat_map(|(kind, notes, folder)| folder_runs(kind, &folder, notes))
         .collect();
     parts.extend(decision_runs(decisions));
     let count = status.len() + parts.iter().map(|part| part.notes.len()).sum::<usize>();
     System { name, sun: Some(Sun { notes: status, updated, last_decision, stale }), parts, galaxy: count > GALAXY_FROM }
+}
+
+/// The notes of one kind, a part per folder under `folder` (its own notes first), each cut in runs
+/// of `PART_SIZE`: no star holds hundreds of planets (decision 704). Named by the kind, then the
+/// folder's own name, then `2/3` for the runs of a folder cut in several.
+fn folder_runs(kind: &str, folder: &str, notes: Vec<Note>) -> Vec<Part> {
+    let mut by_folder: BTreeMap<String, Vec<Note>> = BTreeMap::new();
+    for note in notes {
+        let inside = note.path.strip_prefix(folder).unwrap_or(&note.path);
+        let sub = inside.rsplit_once('/').map_or(String::new(), |(sub, _)| sub.to_owned());
+        by_folder.entry(sub).or_default().push(note);
+    }
+    let mut parts = Vec::new();
+    for (sub, mut notes) in by_folder {
+        let last = sub.rsplit('/').next().unwrap_or_default();
+        let name = if last.is_empty() { kind.to_owned() } else { format!("{kind} · {last}") };
+        let runs = notes.len().div_ceil(PART_SIZE);
+        for run in 1..=runs {
+            let rest = notes.split_off(notes.len().min(PART_SIZE));
+            let notes = std::mem::replace(&mut notes, rest);
+            let label = if runs == 1 { name.clone() } else { format!("{name} · {run}/{runs}") };
+            parts.push(Part { kind: kind.to_owned(), label, notes });
+        }
+    }
+    parts
 }
 
 /// The decisions in runs of `PART_SIZE`, oldest first, each named by its numbers and its days.
@@ -519,6 +545,22 @@ mod tests {
         let part = atlas.systems[0].parts.iter().find(|part| part.kind == "lessons").unwrap();
         assert_eq!(part.notes[0].description, "corrections");
         assert_eq!(part.notes[0].bytes, lessons.len() as u64);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn knowledge_comes_a_part_per_folder_cut_in_runs() {
+        let root = scratch("folders");
+        write(&root, "projets/big/knowledge/top.md", "at the root");
+        write(&root, "projets/big/knowledge/a/one.md", "in a");
+        for number in 1..=50 {
+            write(&root, &format!("projets/big/knowledge/b/c/{number:03}.md"), "deep");
+        }
+        let atlas = read(&root);
+        let parts: Vec<(&str, usize)> = atlas.systems[0].parts.iter().map(|part| (part.label.as_str(), part.notes.len())).collect();
+        assert_eq!(parts, [("knowledge", 1), ("knowledge · a", 1), ("knowledge · c · 1/3", 24), ("knowledge · c · 2/3", 24), ("knowledge · c · 3/3", 2)]);
+        assert!(atlas.systems[0].parts.iter().all(|part| part.kind == "knowledge"));
+        assert_eq!(atlas.systems[0].parts[2].notes[0].path, "projets/big/knowledge/b/c/001.md");
         fs::remove_dir_all(root).unwrap();
     }
 

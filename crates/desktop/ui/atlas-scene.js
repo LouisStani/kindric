@@ -7,6 +7,10 @@ export const TAU = Math.PI * 2;
 export const PLANET_SCALE = 1.6;
 // Room left between two projects, and between a project and the core.
 export const PROJECT_GAP = 50;
+// A galaxy of n systems reaches FORM_SPACING × √n - FORM_SHIFT, FORM_LEAST at least.
+const FORM_SPACING = 173;
+const FORM_SHIFT = 208;
+const FORM_LEAST = 200;
 export const START = { yaw: 0.6, pitch: 0.55 };
 export const TYPES = ["gas", "rock", "ice", "lava", "ocean"];
 export const FORMS = ["spiral3", "barred", "ring", "spiral2", "elliptical", "irregular", "spiral4"];
@@ -76,29 +80,47 @@ export const MODELS = {
   ocean: { noise: ["fractalNoise", "0.011", 5, 21], stops: (h) => [[h, 85, 12], [h, 80, 22], [h, 75, 32], [h - 8, 70, 40], [115, 40, 30], [85, 35, 42], [40, 30, 60]] },
 };
 
+// How far a galaxy of n systems reaches: about as far as the forms drew a galaxy of 7 and of 36
+// systems before, and beyond that its area grows with its systems, so that a big project is a big
+// galaxy about as crowded as the others (decision 704).
+export function formReach(n) {
+  return Math.max(FORM_LEAST, FORM_SPACING * Math.sqrt(n) - FORM_SHIFT);
+}
+
 // Where the k-th of n systems of a galaxy sits, so that its real systems draw its form.
 export function placeInForm(form, k, n, random) {
   if (k === 0) return { radius: 0, angle: 0, height: 0 };
+  const reach = formReach(n);
   const i = k - 1;
   const m = Math.max(1, n - 1);
-  if (form === "ring") return { radius: 230 + (random() - 0.5) * 30, angle: (i / m) * TAU, height: (random() - 0.5) * 30 };
+  const t = (i + 1) / m;
+  const flat = (amount) => (random() - 0.5) * reach * amount;
+  if (form === "ring") {
+    // Wide enough for its systems: one turn per eight of them, from the inside out.
+    const turns = Math.max(1, Math.round(m / 8));
+    return { radius: reach * (0.62 + 0.38 * t) + flat(0.08), angle: t * turns * TAU, height: flat(0.08) };
+  }
   if (form === "elliptical") {
-    const radius = 70 + Math.sqrt(i / m) * 210;
-    return { radius, angle: i * 2.39996, height: (random() - 0.5) * 140 * (1 - radius / 320) };
+    const radius = reach * (0.2 + 0.8 * Math.sqrt(t));
+    return { radius, angle: i * 2.39996, height: flat(0.5) * (1 - radius / (reach * 1.15)) };
   }
   if (form === "irregular") {
-    const [angle, radius] = [[0.4, 170], [2.6, 250], [4.4, 120]][i % 3];
-    return { radius: radius + (random() - 0.5) * 110, angle: angle + (random() - 0.5) * 0.9, height: (random() - 0.5) * 70 };
+    const [angle, radius] = [[0.4, 0.6], [2.6, 0.85], [4.4, 0.45]][i % 3];
+    return { radius: reach * radius + flat(0.4), angle: angle + (random() - 0.5) * 0.9, height: flat(0.25) };
   }
   if (form === "barred") {
-    if (i < 4) return { radius: 85 + Math.floor(i / 2) * 85, angle: i % 2 ? Math.PI : 0, height: (random() - 0.5) * 20 };
-    const j = i - 4;
-    const step = Math.floor(j / 2) + 1;
-    return { radius: 210 + step * 32, angle: (j % 2) * Math.PI + step * 0.55, height: (random() - 0.5) * 25 };
+    // A fifth of its systems along the bar, the others on two arms that leave its ends.
+    const bar = Math.max(2, Math.round(m / 5));
+    if (i < bar) return { radius: reach * (0.15 + (0.4 * Math.floor(i / 2) * 2) / bar), angle: i % 2 ? Math.PI : 0, height: flat(0.06) };
+    const j = i - bar;
+    const along = (Math.floor(j / 2) + 1) / Math.ceil((m - bar) / 2);
+    return { radius: reach * (0.6 + 0.4 * along), angle: (j % 2) * Math.PI + along * 2.6, height: flat(0.07) };
   }
   const arms = form === "spiral2" ? 2 : form === "spiral4" ? 4 : 3;
-  const step = Math.floor(i / arms) + 1;
-  return { radius: 60 + step * (arms === 2 ? 52 : 70), angle: ((i % arms) * TAU) / arms + step * (arms === 2 ? 0.62 : 0.55), height: (random() - 0.5) * 25 };
+  const along = (Math.floor(i / arms) + 1) / Math.ceil(m / arms);
+  // A long arm winds more, up to a turn and a bit.
+  const twist = Math.min(7, Math.ceil(m / arms) * (arms === 2 ? 0.62 : 0.55));
+  return { radius: reach * (0.15 + 0.85 * along), angle: ((i % arms) * TAU) / arms + along * twist, height: flat(0.07) };
 }
 
 // A galaxy lies in its own plane: tipped by `inc`, turned by `node`.
@@ -236,7 +258,8 @@ export function buildScene(atlas) {
         const place = placeInForm(project.form, k, parts.length, random);
         const extra = k === 0 ? { main: true, status, stale: source.sun?.stale ?? false } : { kind: part.kind };
         const system = systemOf(project, part.label, hueOf(hue, part.kind), k === 0 ? 11 : 7, entries(part), random, extra);
-        system.home = { ...place, thick: (random() - 0.5) * 200 * Math.max(0.35, 1 - place.radius / 550) };
+        const reach = formReach(parts.length);
+        system.home = { ...place, thick: (random() - 0.5) * reach * 0.35 * Math.max(0.35, 1 - place.radius / (reach * 1.2)) };
         project.systems.push(system);
         project.radius = Math.max(project.radius, place.radius + system.radius);
       });
@@ -252,14 +275,38 @@ export function buildScene(atlas) {
   return { projects, systems: projects.flatMap((project) => project.systems), core: center };
 }
 
+// What the overview shows (decision 704): the middle of the projects, each weighing its area, and
+// how far from it the farthest one ends. The projects turn together about the core, so the reach
+// stays the same while the middle turns with them.
+export function overviewOf(projects) {
+  const weight = projects.reduce((sum, project) => sum + project.radius ** 2, 0) || 1;
+  const middle = { x: 0, y: 0, z: 0 };
+  for (const project of projects) {
+    const share = project.radius ** 2 / weight;
+    middle.x += project.center.x * share;
+    middle.y += project.center.y * share;
+    middle.z += project.center.z * share;
+  }
+  const reach = Math.max(...projects.map((project) => Math.hypot(project.center.x - middle.x, project.center.y - middle.y, project.center.z - middle.z) + project.radius));
+  return { middle, reach };
+}
+
 // Each project as close to the core as its size allows, then pushed apart in 3D until none touch.
+// The biggest has a side of its own, the others gather on the other side (decision 704).
 function spread(projects) {
   const core = projects.find((project) => project.isCore);
   const around = projects.filter((project) => !project.isCore);
-  around.forEach((project, index) => {
+  const biggest = around.reduce((best, project) => (best && best.radius >= project.radius ? best : project), null);
+  const others = around.filter((project) => project !== biggest);
+  if (biggest) {
+    biggest.dist = core.radius + PROJECT_GAP + biggest.radius;
+    biggest.dir = { x: -0.97, y: 0.08, z: 0.23 };
+  }
+  others.forEach((project, index) => {
     project.dist = core.radius + PROJECT_GAP + project.radius;
-    const y = (1 - (2 * (index + 0.5)) / around.length) * 0.55;
-    const angle = index * 2.39996;
+    const y = (1 - (2 * (index + 0.5)) / others.length) * 0.55;
+    // Within 125 degrees of the side facing away from the biggest.
+    const angle = ((((index * 2.39996) % TAU) / TAU) - 0.5) * 4.4;
     const k = Math.sqrt(1 - y * y);
     project.dir = { x: Math.cos(angle) * k, y, z: Math.sin(angle) * k };
   });
@@ -404,9 +451,11 @@ export function dustPuffSvg(seed) {
 <g mask="url(#k)"><rect width="256" height="256" filter="url(#d)"/></g></svg>`;
 }
 
-// How many puffs make a galaxy's gas, and a small project's.
+// How many puffs make a galaxy's gas at least, and a small project's; a galaxy of many systems gets
+// this many for each, so that its gas covers all of it (decision 704).
 const GALAXY_PUFFS = 64;
 const SMALL_PUFFS = 16;
+const PUFFS_PER_SYSTEM = 2;
 
 // A project's gas as puffs in its own plane (decision 586): most of a galaxy's around its systems,
 // the rest about its middle; a small project's around its sun. One in seven is dark dust. Each
@@ -415,7 +464,7 @@ const SMALL_PUFFS = 16;
 export function gasPuffs(project, random) {
   const homes = project.systems.filter((system) => system.home);
   const reach = Math.max(project.radius, 40);
-  const count = homes.length > 0 ? GALAXY_PUFFS : SMALL_PUFFS;
+  const count = homes.length > 0 ? Math.max(GALAXY_PUFFS, homes.length * PUFFS_PER_SYSTEM) : SMALL_PUFFS;
   return Array.from({ length: count }, (_, index) => {
     let place;
     if (homes.length > 0 && random() < 0.75) {

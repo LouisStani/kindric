@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint } from "./atlas-scene.js";
+import { buildScene, moveCenters, placeInForm, FORMS, seeded, anglesOf, projectPoint, groundUnder, healthByPath, worstOf, sunPaths, problemGroups, nextProblem, againPaths, problemLabel, readerText, actionsFor, linkTarget, fixAllPrompt, triageCards, cardsOfKind, kindCounts, nextCard, cardProblems, cardActions, mainAction, excerptOf, noteLines, gasPuffs, puffPoint, formReach, overviewOf } from "./atlas-scene.js";
 
 function note(path, { bytes = 1200, lost = false } = {}) {
   return { path, description: path, date: "2026-11-01", lost, bytes };
@@ -351,4 +351,40 @@ test("a project's gas has several colours of its own nebula, and two projects si
   for (const puff of galaxy.puffs) assert.ok(galaxy.nebula[puff.tone], `tone ${puff.tone}`);
   const around = scene.projects.filter((project) => !project.isCore);
   for (let index = 1; index < around.length; index += 1) assert.notDeepEqual(around[index].nebula, around[index - 1].nebula);
+});
+
+test("a galaxy of more systems reaches farther, as crowded as a small one, in every form", () => {
+  for (const form of FORMS) {
+    const farthest = (n) => {
+      const random = seeded(3);
+      return Math.max(...Array.from({ length: n }, (_, k) => placeInForm(form, k, n, random).radius));
+    };
+    for (const n of [8, 34, 132]) assert.ok(farthest(n) <= formReach(n) * 1.3, `${form} ${n}: ${farthest(n).toFixed(0)}`);
+    assert.ok(farthest(132) > farthest(34) * 1.4, `${form}: ${farthest(34).toFixed(0)} then ${farthest(132).toFixed(0)}`);
+  }
+  // As crowded within half as much again: the systems over the area they take.
+  const crowd = (n) => n / formReach(n) ** 2;
+  assert.ok(crowd(34) / crowd(132) < 1.5 && crowd(132) / crowd(34) < 1.5, `${crowd(34)} and ${crowd(132)}`);
+});
+
+test("a galaxy's gas grows with its systems", () => {
+  const atlas = memory();
+  atlas.systems.push(project("huge", 24 * 150));
+  const huge = buildScene(atlas).projects.find((each) => each.name === "huge");
+  assert.equal(huge.puffs.length, huge.systems.length * 2);
+});
+
+test("the biggest project has a side of its own, and the overview reaches every project", () => {
+  const atlas = memory();
+  atlas.systems.push(project("huge", 24 * 150));
+  const scene = buildScene(atlas);
+  const huge = scene.projects.find((each) => each.name === "huge");
+  const others = scene.projects.filter((each) => !each.isCore && each !== huge);
+  assert.ok(huge.center.x < 0, `huge at x ${huge.center.x.toFixed(0)}`);
+  const middle = others.reduce((sum, each) => sum + each.center.x, 0) / others.length;
+  assert.ok(middle > 0, `the others around x ${middle.toFixed(0)}`);
+  const { middle: at, reach } = overviewOf(scene.projects);
+  for (const each of scene.projects) {
+    assert.ok(Math.hypot(each.center.x - at.x, each.center.y - at.y, each.center.z - at.z) + each.radius <= reach + 1e-6, each.name);
+  }
 });
