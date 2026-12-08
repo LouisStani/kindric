@@ -37,6 +37,11 @@ pub struct Identity {
 /// `kindric mcp --account`.
 pub enum Caller {
     Session(Identity),
+    /// A Claude Code session whose id is read again at each call in `file`, the session's
+    /// `<config>/sessions/<pid>.json`: `/clear` gives it a new id while its server keeps the
+    /// one it was started with (Claude Code 2.1.335, 2026-12-08). `started` when the file says
+    /// nothing.
+    Followed { started: Identity, file: PathBuf },
     Account(String),
 }
 
@@ -46,7 +51,7 @@ const SESSION_KEYS: [&str; 2] = ["threadId", "ai.opencode/sessionID"];
 impl Caller {
     pub fn account(&self) -> &str {
         match self {
-            Self::Session(identity) => &identity.account,
+            Self::Session(identity) | Self::Followed { started: identity, .. } => &identity.account,
             Self::Account(account) => account,
         }
     }
@@ -54,6 +59,10 @@ impl Caller {
     fn identity(&self, params: &Value) -> Result<Identity, String> {
         match self {
             Self::Session(identity) => Ok(Identity { session_id: identity.session_id.clone(), account: identity.account.clone() }),
+            Self::Followed { started, file } => Ok(Identity {
+                session_id: current_session(file).unwrap_or_else(|| started.session_id.clone()),
+                account: started.account.clone(),
+            }),
             Self::Account(account) => SESSION_KEYS
                 .iter()
                 .find_map(|key| params.get("_meta")?.get(*key)?.as_str().filter(|session| !session.is_empty()))
@@ -75,6 +84,34 @@ pub fn identity_from_env() -> io::Result<Identity> {
         .file_name()
         .map_or_else(|| "default".to_string(), |name| name.to_string_lossy().into_owned());
     Ok(Identity { session_id, account })
+}
+
+/// The session of `identity_from_env`, followed through its file when the system tells this
+/// server's parent, the Claude Code process.
+fn caller_from_env() -> io::Result<Caller> {
+    let started = identity_from_env()?;
+    Ok(match (std::env::var_os("CLAUDE_CONFIG_DIR"), parent_pid()) {
+        (Some(config_dir), Some(pid)) => Caller::Followed { started, file: PathBuf::from(config_dir).join("sessions").join(format!("{pid}.json")) },
+        _ => Caller::Session(started),
+    })
+}
+
+#[cfg(unix)]
+fn parent_pid() -> Option<u32> {
+    Some(std::os::unix::process::parent_id())
+}
+
+/// The standard library does not tell it on Windows: the session keeps its first id there.
+#[cfg(not(unix))]
+fn parent_pid() -> Option<u32> {
+    None
+}
+
+/// The `sessionId` Claude Code writes in a running session's file, if it is a valid id.
+fn current_session(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let session = serde_json::from_str::<Value>(&text).ok()?.get("sessionId")?.as_str()?.to_string();
+    mailbox::is_valid_session_id(&session).then_some(session)
 }
 
 /// The tools that let sessions see each other: never for a member of a closed group.
@@ -475,7 +512,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
 pub fn run(account: Option<&str>) -> io::Result<()> {
     let caller = match account {
         Some(account) => Caller::Account(account.to_string()),
-        None => Caller::Session(identity_from_env()?),
+        None => caller_from_env()?,
     };
     let closed = match accounts::closed_group_of(caller.account())? {
         Some(group) => Some(Closed { group, unreadable: accounts::unreadable_by(caller.account())? }),
@@ -599,6 +636,29 @@ mod tests {
         assert!(text(&read).starts_with("From roblox (louis), just now:\nCombat.deal takes 3 args now"));
         assert!(text(&read).contains("not from the user"));
         assert_eq!(text(&call(&lystriq, "read_messages", json!({}))), "No new messages.");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_session_cleared_reads_the_messages_of_its_new_id() {
+        let root = temp_root("cleared");
+        let file = root.join("sessions").join("17113.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let started = Identity { session_id: "bbbbbbbb-0000".into(), account: "lystriq".into() };
+        let place = Place { data_dir: root.join("data"), cwd: root.join("work") };
+        let caller = Caller::Followed { started, file: file.clone() };
+        let lystriq = Server::new(caller, Mailbox::new(root.clone()), || Ok(fleet()), place, Box::new(|_, _| Ok(())));
+        assert!(!text(&call(&lystriq, "list_sessions", json!({}))).contains("(you)"), "no file yet: the id it was started with");
+        std::fs::write(&file, r#"{"pid":17113,"sessionId":"bbbbbbbb-2222","status":"busy"}"#).unwrap();
+        assert!(text(&call(&lystriq, "list_sessions", json!({}))).contains("api (you) · account lystriq"));
+        call(&server("aaaaaaaa-1111", "louis", &root), "send_message", json!({ "to": "bbbbbbbb", "text": "same feature" }));
+        assert!(text(&call(&lystriq, "read_messages", json!({}))).contains("same feature"));
+        let sent = call(&lystriq, "send_message", json!({ "to": "aaaaaaaa", "text": "mine now" }));
+        assert_eq!(sent["isError"], false, "{}", text(&sent));
+        let read = call(&server("aaaaaaaa-1111", "louis", &root), "read_messages", json!({}));
+        assert!(text(&read).starts_with("From api (lystriq)"), "named by its new id: {}", text(&read));
+        std::fs::write(&file, "{").unwrap();
+        assert!(!text(&call(&lystriq, "list_sessions", json!({}))).contains("(you)"), "a damaged file: the id it was started with");
         std::fs::remove_dir_all(root).unwrap();
     }
 
