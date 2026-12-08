@@ -1,0 +1,17 @@
+// What the update badge and its list say (decisions 691, 721). A change has the shape of core
+// update.rs's Change: `{ pull: number | null, title }`, the newest first.
+
+// "↑ 3", or nothing once this build has all of main.
+export function badgeText(changes) {
+  return changes.length ? `↑ ${changes.length}` : "";
+}
+
+export function badgeTitle(changes) {
+  const count = changes.length;
+  return `${count} change${count === 1 ? "" : "s"} on main since this build`;
+}
+
+// "#102 Atlas: …" for a pull request, the title alone for a commit pushed to main.
+export function lineText(change) {
+  return change.pull === null ? change.title : `#${change.pull} ${change.title}`;
+}
