@@ -355,6 +355,7 @@ kindric shows what your sessions are doing on one page, where you answer their q
 - The hooks come after your own hooks, and after the hook of absence: while you are away from a session, that one answers and the overview stays out of it.
 - An isolated account gets them too: they put its questions before you and give back your answers, nothing of another account.
 - Each is added only when the `kindric` in `PATH` knows it (`permission-hook`, `overview-start`, `question-check`, `task-check`).
+- SessionStart, `kindric manage-start`, for an account outside a closed group, Claude Code and Codex: tells the session that kindric manages its MCP servers, skills and mods, and that it adds one with the `search` and `add` tools of kindric's MCP server, never `claude mcp add` or the config files. The server says the same in its instructions, which OpenCode passes on to the model.
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have them.
 
 ## Guard, in kindric

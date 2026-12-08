@@ -16,6 +16,13 @@ use serde_json::Value;
 
 use crate::mailbox::{data_dir, is_valid_session_id};
 
+/// What a session that can add through kindric is told when it starts, by `kindric manage-start`
+/// and by the instructions of kindric's MCP server (decision 725). The rare cases are told by the
+/// tools when they happen.
+pub const MANAGE: &str = "kindric manages MCP servers, skills and mods for this user, per project or for \
+all sessions. To find or add one, use the kindric MCP tools `search` and `add`, never `claude mcp add` \
+or hand-edited config files. `add` opens a window where the user approves and picks where it goes.";
+
 const REQUEST: &str = "json";
 const OUTCOME: &str = "outcome";
 

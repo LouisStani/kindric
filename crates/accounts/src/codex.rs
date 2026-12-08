@@ -688,7 +688,8 @@ pub fn running_sessions(dir: &Path) -> usize {
 
 /// kindric's hooks a Codex session gets, among `all`: the user away, how to ask the user, the
 /// notice of unread messages, read with the `read_messages` tool of kindric's MCP server (see
-/// `prepare_mcp`), and the guard for an account that is not isolated, as for Claude Code: Codex
+/// `prepare_mcp`), and for an account that is not isolated, how kindric adds MCP servers, skills and
+/// mods, and the guard, as for Claude Code: Codex
 /// gives its shell commands to PreToolUse as `Bash`, in Claude Code's form, and keeps to a refusal
 /// (seen on Codex 0.173.0). Its edits through `apply_patch` are not seen by the guard. Not:
 /// - the questions put on kindric's page: Codex waits for this hook before it shows the question
@@ -697,7 +698,8 @@ pub fn running_sessions(dir: &Path) -> usize {
 /// - those that read Claude Code's transcript or tools.
 pub fn kindric_hooks(all: usage::KindricHooks, isolated: bool) -> usage::KindricHooks {
     let guard = if isolated { None } else { all.guard };
-    usage::KindricHooks { away: all.away, start: all.start, unread: all.unread, guard, ..usage::KindricHooks::default() }
+    let manage = if isolated { None } else { all.manage };
+    usage::KindricHooks { away: all.away, start: all.start, unread: all.unread, guard, manage, ..usage::KindricHooks::default() }
 }
 
 /// Codex's hooks file of the account in `dir`, in Claude Code's form.
@@ -1393,6 +1395,7 @@ mod tests {
             question: Some("k question-check".into()),
             guard: Some("k guard-hook".into()),
             add_tools: true,
+            manage: Some("k manage-start".into()),
         }
     }
 
@@ -1404,11 +1407,12 @@ mod tests {
             start: Some("k overview-start".into()),
             unread: Some("k unread".into()),
             guard: Some("k guard-hook".into()),
+            manage: Some("k manage-start".into()),
             ..usage::KindricHooks::default()
         };
         assert_eq!(hooks, expected, "no page question, no wait for a message, no check of Claude Code's transcript");
         let isolated = kindric_hooks(some_hooks(), true);
-        assert_eq!(isolated, usage::KindricHooks { guard: None, ..expected }, "the user's own rules stay out of a closed group");
+        assert_eq!(isolated, usage::KindricHooks { guard: None, manage: None, ..expected }, "the user's own rules stay out of a closed group, and its server adds nothing");
     }
 
     #[test]

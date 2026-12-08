@@ -559,11 +559,14 @@ pub struct KindricHooks {
     /// The tools of kindric's MCP server that find and add servers and plugins are allowed
     /// without asking (decisions 723, 724). Not a hook: given with them, never to a closed group.
     pub add_tools: bool,
+    /// Tells a session, when it starts, that kindric manages its MCP servers, skills and mods and
+    /// how it adds one (decision 725). Never for a closed group, whose server has no such tools.
+    pub manage: Option<String>,
 }
 
 impl KindricHooks {
     pub(crate) fn is_empty(&self) -> bool {
-        [&self.unread, &self.away, &self.wake, &self.permission, &self.start, &self.artifacts, &self.question, &self.tasks, &self.guard]
+        [&self.unread, &self.away, &self.wake, &self.permission, &self.start, &self.manage, &self.artifacts, &self.question, &self.tasks, &self.guard]
             .iter()
             .all(|hook| hook.is_none())
             && !self.add_tools
@@ -610,6 +613,9 @@ pub fn with_additions(settings: Option<&str>, statusline: Option<&str>, hooks: &
         add_hook(&mut settings, &PERMISSION_EVENTS, &hook);
     }
     if let Some(command) = &hooks.start {
+        add_hook(&mut settings, &START_EVENTS, &serde_json::json!({ "type": "command", "command": command }));
+    }
+    if let Some(command) = &hooks.manage {
         add_hook(&mut settings, &START_EVENTS, &serde_json::json!({ "type": "command", "command": command }));
     }
     if let Some(command) = &hooks.question {
@@ -749,6 +755,7 @@ pub fn kindric_hooks() -> KindricHooks {
         question: answering("question-check"),
         guard: answering("guard-hook"),
         add_tools: true,
+        manage: answering("manage-start"),
     }
 }
 
@@ -1020,6 +1027,16 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&again).unwrap()["permissions"]["allow"].as_array().map(Vec::len), Some(2), "once");
         let (none, _) = with_additions(None, None, &wake);
         assert_eq!(serde_json::from_str::<Value>(&none).unwrap()["permissions"]["allow"][0], "mcp__kindric__read_messages");
+    }
+
+    #[test]
+    fn a_session_is_told_at_its_start_how_kindric_adds() {
+        let hooks = KindricHooks { start: Some("k overview-start".into()), manage: Some("k manage-start".into()), ..KindricHooks::default() };
+        let (text, _) = with_additions(None, None, &hooks);
+        let start = &serde_json::from_str::<Value>(&text).unwrap()["hooks"]["SessionStart"];
+        assert_eq!(start[0]["hooks"][0]["command"], "k overview-start");
+        assert_eq!(start[1]["hooks"][0]["command"], "k manage-start");
+        assert!(!KindricHooks { manage: Some("k manage-start".into()), ..KindricHooks::default() }.is_empty());
     }
 
     #[test]

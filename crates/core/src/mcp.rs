@@ -509,13 +509,19 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         }))
     }
 
+    /// The handshake, with how a session adds through kindric when it can (decision 725): a closed
+    /// group has no `search` nor `add`, so nothing is said there.
     fn initialize(&self, params: &Value) -> Value {
         let protocol = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(FALLBACK_PROTOCOL);
-        json!({
+        let mut answer = json!({
             "protocolVersion": protocol,
             "capabilities": { "tools": {} },
             "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") }
-        })
+        });
+        if self.closed.is_none() {
+            answer["instructions"] = Value::from(session_add::MANAGE);
+        }
+        answer
     }
 
     fn call_tool(&self, params: &Value) -> Value {
@@ -811,6 +817,7 @@ mod tests {
         let reply = server.handle(&init).unwrap();
         assert_eq!(reply["result"]["protocolVersion"], "2025-11-25");
         assert!(reply["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(reply["result"]["instructions"], session_add::MANAGE, "how it adds through kindric");
         let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         assert_eq!(server.handle(&note), None);
         let list = server.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
@@ -977,6 +984,8 @@ mod tests {
         std::fs::create_dir_all(root.join("work")).unwrap();
         std::fs::write(root.join("work").join("plan.pdf"), b"pdf").unwrap();
         let pro = closed_server(&root, Vec::new());
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } });
+        assert!(pro.handle(&init).unwrap()["result"].get("instructions").is_none(), "no tools to add there, nothing said");
         let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
         assert_eq!(names, ["keep_artifact", "list_artifacts"]);
