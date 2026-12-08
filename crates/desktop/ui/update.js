@@ -3,7 +3,8 @@
 // built from and compares (`update_changes`), then brings main forward and installs the three
 // programs again (`update_install`, its steps told by `update-progress`); update-board.js says
 // what to show. Nothing to show, or an error (no network, the copy gone): no badge, the error in
-// the name's tooltip. Once installed, the badge says to restart: this program runs the old code.
+// the name's tooltip. Once installed, the badge says to restart, this program running the old
+// code, and the list's button starts the window again on the new one (`update_restart`).
 
 import { INSTALLED, badgeText, badgeTitle, lineText, stepText } from "./update-board.js";
 
@@ -32,9 +33,9 @@ export class UpdateBadge {
     this.running = false;
     this.installed = false;
     badge.addEventListener("click", () => this.open());
-    this.button.addEventListener("click", () => this.install());
+    this.button.addEventListener("click", () => this.act());
     dialog.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.target === dialog) this.install();
+      if (event.key === "Enter" && event.target === dialog) this.act();
     });
     listen("update-progress", (event) => this.say(stepText(event.payload), ""));
   }
@@ -61,9 +62,31 @@ export class UpdateBadge {
     this.badge.hidden = !text;
     this.badge.textContent = text;
     this.badge.title = this.installed ? INSTALLED : text ? badgeTitle(this.changes) : "";
-    this.button.hidden = this.installed || !this.changes.length;
+    const action = this.installed ? "restart now" : "update";
+    this.button.textContent = action;
+    this.button.hidden = !this.installed && !this.changes.length;
     this.button.disabled = this.running;
-    this.hint.textContent = this.button.hidden || this.running ? "esc close" : "enter update · esc close";
+    this.hint.textContent = this.button.hidden || this.running ? "esc close" : `enter ${action} · esc close`;
+  }
+
+  act() {
+    if (this.installed) this.restart();
+    else this.install();
+  }
+
+  // The window closes and comes back on the new programs; the sessions go on meanwhile.
+  async restart() {
+    if (this.running) return;
+    this.running = true;
+    this.render();
+    this.say("starting again…", "");
+    try {
+      await invoke("update_restart");
+    } catch (error) {
+      this.say(String(error), "error");
+      this.running = false;
+      this.render();
+    }
   }
 
   open() {

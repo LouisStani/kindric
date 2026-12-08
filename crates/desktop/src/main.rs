@@ -28,6 +28,7 @@ mod view;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -108,6 +109,8 @@ struct Shared {
     artifact_page: artifact_page::Opened,
     /// Held while kindric updates itself: a second click is refused, not run beside the first.
     installing: Mutex<()>,
+    /// The new programs are in place: the window may start again on them.
+    installed: AtomicBool,
 }
 
 /// The Claude Code shown in a terminal over a dialog: asking whether a folder is trusted, or
@@ -192,7 +195,40 @@ fn update_install(app: AppHandle, shared: State<'_, Shared>) -> Result<(), Strin
     tell("install", count, "");
     let this = std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))?;
     let bin = this.parent().ok_or_else(|| format!("{} has no folder", this.display()))?;
-    self_install::put_in_place(&root.join("bin"), bin)
+    self_install::put_in_place(&root.join("bin"), bin)?;
+    shared.installed.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// The lock the old window holds while the new one starts (`self_install::hold_restart`).
+fn restart_lock() -> Result<PathBuf, String> {
+    Ok(mailbox::data_dir().map_err(|error| format!("no folder for the restart: {error}"))?.join("restart.lock"))
+}
+
+/// The folder of this program and of the two others, the one `update_install` puts them in.
+fn programs_folder() -> Result<PathBuf, String> {
+    let this = std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))?;
+    this.parent().map(Path::to_path_buf).ok_or_else(|| format!("{} has no folder", this.display()))
+}
+
+/// Starts the window again on the programs `update_install` put in place. The new window waits
+/// for this one to be gone (`KINDRIC_RESTARTED`); leaving detaches the sessions, which go on.
+#[tauri::command]
+fn update_restart(app: AppHandle, shared: State<'_, Shared>) -> Result<(), String> {
+    let _span = shared.trace.span("update_restart");
+    if !shared.installed.load(Ordering::SeqCst) {
+        return Err("nothing was installed: update first".to_string());
+    }
+    let lock = self_install::hold_restart(&restart_lock()?)?;
+    // By its name, not current_exe(): on Linux that one ends in " (deleted)" once replaced.
+    let program = programs_folder()?.join(format!("kindric-desktop{}", std::env::consts::EXE_SUFFIX));
+    let mut command = std::process::Command::new(&program);
+    command.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
+    command.spawn().map_err(|error| format!("cannot start {}: {error}", program.display()))?;
+    // Kept until the process ends: the new window takes it only once this one is gone.
+    std::mem::forget(lock);
+    app.exit(0);
+    Ok(())
 }
 
 /// Ctrl+Shift+F: the sessions of `tab` (all of them with none, from the overview), hidden ones
@@ -2267,10 +2303,35 @@ fn open_trace(errors: &mut Vec<String>) -> Trace {
     }
 }
 
+/// Set for a window started again by `update_restart`.
+const RESTARTED: &str = "KINDRIC_RESTARTED";
+/// How long a window started again waits for the old one before it starts anyway.
+const RESTART_WAIT: Duration = Duration::from_secs(15);
+
+/// Before any file is read: the old window writes the workspace and holds the sessions' locks
+/// until it ends.
+fn wait_for_the_old_window() {
+    match restart_lock() {
+        Ok(lock) => {
+            if !self_install::wait_restart(&lock, RESTART_WAIT) {
+                eprintln!("kindric-desktop: the old window did not end within {} s, starting anyway", RESTART_WAIT.as_secs());
+            }
+        },
+        Err(error) => eprintln!("kindric-desktop: {error}"),
+    }
+    match programs_folder() {
+        Ok(folder) => self_install::remove_old(&folder),
+        Err(error) => eprintln!("kindric-desktop: {error}"),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(action) = signal::parse(&args) {
         return signal::run(action);
+    }
+    if std::env::var_os(RESTARTED).is_some() {
+        wait_for_the_old_window();
     }
     let mut startup_errors = Vec::new();
     let timings = open_trace(&mut startup_errors);
@@ -2310,6 +2371,7 @@ fn main() -> ExitCode {
         searches: history::Searches::default(),
         artifact_page: artifact_page::Opened::default(),
         installing: Mutex::new(()),
+        installed: AtomicBool::new(false),
     };
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -2448,7 +2510,8 @@ fn main() -> ExitCode {
             helper_resize,
             close_helper,
             update_changes,
-            update_install
+            update_install,
+            update_restart
         ])
         .setup(|app| {
             let handle = app.handle().clone();
