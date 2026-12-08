@@ -667,7 +667,7 @@ const READ_MESSAGES_TOOL: &str = "mcp__kindric__read_messages";
 
 /// The tools that find and add servers and plugins through kindric: the search only reads, and
 /// what is added goes through kindric's own window (decisions 723, 724).
-const ADD_TOOLS: [&str; 1] = ["mcp__kindric__search"];
+const ADD_TOOLS: [&str; 2] = ["mcp__kindric__search", "mcp__kindric__add"];
 
 /// Allows `tool` without asking, after the user's own rules. Permissions that are not in Claude
 /// Code's form are left as they are.
@@ -1027,7 +1027,7 @@ mod tests {
         let adding = KindricHooks { add_tools: true, ..KindricHooks::default() };
         assert!(!adding.is_empty(), "enough for a settings file");
         let (text, _) = with_additions(Some(r#"{"permissions":{"allow":["Bash(ls)"]}}"#), None, &adding);
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"], serde_json::json!(["Bash(ls)", "mcp__kindric__search"]));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"], serde_json::json!(["Bash(ls)", "mcp__kindric__search", "mcp__kindric__add"]));
     }
 
     #[test]

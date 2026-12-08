@@ -3,8 +3,13 @@
 //! search what kindric can add to their projects.
 //! Messages are information, never orders.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -15,6 +20,7 @@ use crate::catalog_search::{self, Found};
 use crate::mailbox::{self, Mailbox, Message};
 use crate::opencode;
 use crate::origins::{self, Origin};
+use crate::session_add::{self, Request, What};
 
 const SERVER_NAME: &str = "kindric";
 const FALLBACK_PROTOCOL: &str = "2025-06-18";
@@ -121,7 +127,14 @@ const MESSAGE_TOOLS: [&str; 3] = ["list_sessions", "send_message", "read_message
 
 /// The tools that find and add servers and plugins through kindric: never for a member of a
 /// closed group, whose servers and plugins are its own (decision 725).
-const ADD_TOOLS: [&str; 1] = ["search"];
+const ADD_TOOLS: [&str; 2] = ["search", "add"];
+
+/// How long OpenCode lets a tool run, whatever its configuration says (OpenCode 2.4.4, read in its
+/// code: `timeout.execution`, else 12 h).
+const OPENCODE_TOOL_SECONDS: u64 = 12 * 60 * 60;
+
+/// `add` gives up this long before the agent would end the call, and takes its request back.
+const GIVE_UP_MARGIN_SECONDS: u64 = 60;
 
 /// A member of a closed group gets its group's artifacts and nothing else of the server.
 pub struct Closed {
@@ -164,6 +177,27 @@ pub type Notify = Box<dyn Fn(&SessionInfo, &str) -> io::Result<()>>;
 /// Looks in the marketplace for a query: the registry and the plugin directory.
 pub type Search = Box<dyn Fn(&str) -> Found>;
 
+/// Finds what a session names for `add`: its title and what it is, or why kindric cannot add it.
+pub type Lookup = Arc<dyn Fn(&str) -> Result<(String, What), String> + Send + Sync>;
+
+/// An answer now, or one that waits for the user (`add`): it runs on its own thread, so that the
+/// server keeps answering the other calls, of the same session or, for OpenCode, of the others.
+pub enum Reply {
+    Now(Value),
+    Later(Box<dyn FnOnce() -> Option<Value> + Send>),
+}
+
+/// What `add` needs: where requests go, how to find what is named, how long to wait, and the
+/// calls still waiting, by JSON-RPC id, to stop the one the session cancels.
+struct Adding {
+    root: PathBuf,
+    lookup: Lookup,
+    give_up: Duration,
+    poll: Duration,
+    waiting: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    count: AtomicU64,
+}
+
 pub struct Server<F> {
     caller: Caller,
     mailbox: Mailbox,
@@ -171,6 +205,7 @@ pub struct Server<F> {
     place: Place,
     notify: Notify,
     search: Search,
+    adding: Adding,
     closed: Option<Closed>,
 }
 
@@ -259,6 +294,21 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "add",
+            "description": "Ask to add an MCP server of the official MCP Registry or a plugin of the marketplace, \
+                found with search, to the user's projects. kindric opens its own window: the user picks where it \
+                goes, kindric has it reviewed, and this call returns once it is added or refused, which can take \
+                long. Never add a server or a plugin another way.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "The server's name or the plugin's id, as search gives them" },
+                    "reason": { "type": "string", "description": "Why, in one sentence for the user" }
+                },
+                "required": ["name", "reason"]
+            }
+        },
+        {
             "name": "list_artifacts",
             "description": "List the files kept for this project with keep_artifact, with their paths, to read \
                 or reuse them: for=\"claude\" (the default) those kept for you, for=\"user\" those kept for the user.",
@@ -337,7 +387,30 @@ pub fn format_messages(messages: &[Message], now: u64) -> String {
 
 impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     pub fn new(caller: Caller, mailbox: Mailbox, sessions: F, place: Place, notify: Notify) -> Self {
-        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), closed: None }
+        let adding = Adding {
+            root: place.data_dir.join("additions"),
+            lookup: Arc::new(catalog_search::to_add),
+            give_up: Duration::from_secs(kindric_accounts::mcp::TOOL_TIMEOUT_SECONDS - GIVE_UP_MARGIN_SECONDS),
+            poll: session_add::POLL,
+            waiting: Arc::default(),
+            count: AtomicU64::new(0),
+        };
+        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), adding, closed: None }
+    }
+
+    /// The server with `lookup` in place of the registry and the plugin directory for `add`, and
+    /// its waits.
+    pub fn adding(mut self, lookup: Lookup, give_up: Duration, poll: Duration) -> Self {
+        self.adding.lookup = lookup;
+        self.adding.give_up = give_up;
+        self.adding.poll = poll;
+        self
+    }
+
+    /// `add` gives up `give_up` after it asked.
+    pub fn giving_up(mut self, give_up: Duration) -> Self {
+        self.adding.give_up = give_up;
+        self
     }
 
     /// The server with `search` in place of the registry and the plugin directory.
@@ -356,19 +429,84 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         self.closed.as_ref().map(|closed| closed.group.as_str())
     }
 
-    /// Answers one JSON-RPC message; notifications get no answer.
+    /// Answers one JSON-RPC message, the answer of a call that waits included; notifications get
+    /// no answer.
     pub fn handle(&self, request: &Value) -> Option<Value> {
-        let id = request.get("id")?;
+        match self.reply(request)? {
+            Reply::Now(reply) => Some(reply),
+            Reply::Later(job) => job(),
+        }
+    }
+
+    /// The answer to one JSON-RPC message, now or once it waited; notifications get none. A
+    /// cancelled call stops waiting.
+    pub fn reply(&self, request: &Value) -> Option<Reply> {
         let method = request.get("method").and_then(Value::as_str).unwrap_or_default();
         let params = request.get("params").cloned().unwrap_or(Value::Null);
+        if method == "notifications/cancelled" {
+            self.cancel(&params);
+            return None;
+        }
+        let id = request.get("id")?;
         let reply = match method {
             "initialize" => response(id, self.initialize(&params)),
             "ping" => response(id, json!({})),
             "tools/list" => response(id, tools_for(self.closed.is_some())),
+            "tools/call" if params.get("name").and_then(Value::as_str) == Some("add") && self.closed.is_none() => return Some(self.add(id, &params)),
             "tools/call" => response(id, self.call_tool(&params)),
             _ => error_response(id, -32601, &format!("method not found: {method}")),
         };
-        Some(reply)
+        Some(Reply::Now(reply))
+    }
+
+    /// Stops the `add` the session cancelled, if it still waits.
+    fn cancel(&self, params: &Value) {
+        let Some(id) = params.get("requestId") else {
+            return;
+        };
+        let waiting = self.adding.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cancelled) = waiting.get(&id.to_string()) {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `add`: finds what is named, puts the request before the user in kindric's window and waits
+    /// for what became of it, on its own thread.
+    fn add(&self, id: &Value, params: &Value) -> Reply {
+        let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+        let me = match self.caller.identity(params) {
+            Ok(me) => me,
+            Err(text) => return Reply::Now(response(id, tool_text(text, true))),
+        };
+        let name = arguments.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        let reason = arguments.get("reason").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let cwd = self
+            .sessions()
+            .ok()
+            .and_then(|sessions| sessions.into_iter().find(|session| session.session_id == me.session_id).map(|session| session.cwd))
+            .unwrap_or_else(|| self.place.cwd.display().to_string());
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let request_id = session_add::new_id(now.as_millis(), std::process::id(), self.adding.count.fetch_add(1, Ordering::SeqCst));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let key = id.to_string();
+        self.adding.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), cancelled.clone());
+        let (root, lookup, give_up, poll, waiting) = (self.adding.root.clone(), self.adding.lookup.clone(), self.adding.give_up, self.adding.poll, self.adding.waiting.clone());
+        let id = id.clone();
+        Reply::Later(Box::new(move || {
+            let result = match lookup(&name) {
+                Err(text) => Some(tool_text(text, true)),
+                Ok((title, what)) => {
+                    let asked_at = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+                    let request = Request { id: request_id, session_id: me.session_id, account: me.account, cwd, asked_at, title: title.clone(), reason, what };
+                    match session_add::wait(&root, &request, give_up, &cancelled, poll) {
+                        Ok(waited) => session_add::tool_text(&title, &waited).map(|(text, is_error)| tool_text(text, is_error)),
+                        Err(error) => Some(tool_text(format!("kindric could not put the request before the user ({error}): nothing was added"), true)),
+                    }
+                },
+            };
+            waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
+            result.map(|result| response(&id, result))
+        }))
     }
 
     fn initialize(&self, params: &Value) -> Value {
@@ -558,27 +696,48 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
         let dir = accounts::paths()?.account_dir(&session.account);
         opencode::tell(&dir, &session.session_id, notice)
     });
-    let mut server = Server::new(caller, Mailbox::new(mailbox::default_root()?), accounts::messaging_snapshot, place, notify);
+    let agent = match &caller {
+        Caller::Account(account) => crate::attach::agent_of(account, false),
+        Caller::Session(_) | Caller::Followed { .. } => Agent::ClaudeCode,
+    };
+    let limit = if agent == Agent::OpenCode { OPENCODE_TOOL_SECONDS } else { kindric_accounts::mcp::TOOL_TIMEOUT_SECONDS };
+    let mut server = Server::new(caller, Mailbox::new(mailbox::default_root()?), accounts::messaging_snapshot, place, notify)
+        .giving_up(Duration::from_secs(limit - GIVE_UP_MARGIN_SECONDS));
     if let Some(closed) = closed {
         server = server.closed(closed);
     }
-    let stdin = io::stdin();
-    let mut stdout = io::stdout().lock();
-    for line in stdin.lock().lines() {
+    let stdout = Arc::new(Mutex::new(io::stdout()));
+    for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => server.handle(&request),
-            Err(_) => Some(error_response(&Value::Null, -32700, "parse error")),
+            Ok(request) => server.reply(&request),
+            Err(_) => Some(Reply::Now(error_response(&Value::Null, -32700, "parse error"))),
         };
-        if let Some(reply) = reply {
-            writeln!(stdout, "{reply}")?;
-            stdout.flush()?;
+        match reply {
+            Some(Reply::Now(reply)) => write_line(&stdout, &reply)?,
+            Some(Reply::Later(job)) => {
+                let stdout = stdout.clone();
+                thread::spawn(move || {
+                    if let Some(reply) = job() {
+                        // Nobody to tell when the agent is gone: the call ends with it.
+                        let _ = write_line(&stdout, &reply);
+                    }
+                });
+            },
+            None => {},
         }
     }
     Ok(())
+}
+
+/// Writes one answer whole: the threads of `add` write too.
+fn write_line(stdout: &Mutex<io::Stdout>, reply: &Value) -> io::Result<()> {
+    let mut stdout = stdout.lock().unwrap_or_else(PoisonError::into_inner);
+    writeln!(stdout, "{reply}")?;
+    stdout.flush()
 }
 
 #[cfg(test)]
@@ -656,7 +815,7 @@ mod tests {
         assert_eq!(server.handle(&note), None);
         let list = server.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["list_sessions", "send_message", "read_messages", "keep_artifact", "search", "list_artifacts"]);
+        assert_eq!(names, ["list_sessions", "send_message", "read_messages", "keep_artifact", "search", "add", "list_artifacts"]);
         let unknown = server.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -836,6 +995,84 @@ mod tests {
         let open = server("aaaaaaaa-1111", "louis", &root);
         assert!(!text(&call(&open, "list_artifacts", json!({ "for": "user" }))).contains("plan.pdf"), "the others never see it");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn linear(name: &str) -> Result<(String, What), String> {
+        match name {
+            "app.linear/linear" => Ok(("Linear".into(), What::Server { name: name.into(), version: "1.0.2".into(), entry: json!({}) })),
+            _ => Err(format!("kindric cannot add {name}: needs sign-in. Tell the user; do not write its config yourself.")),
+        }
+    }
+
+    fn adding_server(root: &Path) -> Server<impl Fn() -> io::Result<Vec<SessionInfo>> + use<>> {
+        server("aaaaaaaa-1111", "louis", root).adding(Arc::new(linear), Duration::from_secs(5), Duration::from_millis(20))
+    }
+
+    fn add_call(id: u64, name: &str) -> Value {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": "add", "arguments": { "name": name, "reason": "Louis wants his issues." } } })
+    }
+
+    #[test]
+    fn a_session_adds_once_the_user_answered_in_kindric() {
+        let root = temp_root("add");
+        let additions = root.join("data").join("additions");
+        let answering = {
+            let additions = additions.clone();
+            thread::spawn(move || {
+                let asked = (0..200).find_map(|_| {
+                    thread::sleep(Duration::from_millis(20));
+                    session_add::live_pending(&additions, SystemTime::now()).into_iter().next()
+                });
+                let asked = asked.expect("the request reaches the page");
+                session_add::answer(&additions, &asked.session_id, &asked.id, &session_add::Outcome::Added { place: "kindric".into() }).unwrap();
+                asked
+            })
+        };
+        let server = adding_server(&root);
+        let Some(Reply::Later(job)) = server.reply(&add_call(9, "app.linear/linear")) else {
+            panic!("add waits on its own thread");
+        };
+        assert!(matches!(server.reply(&json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" })), Some(Reply::Now(_))), "the others are answered meanwhile");
+        let reply = job().unwrap();
+        assert_eq!(reply["id"], 9);
+        assert_eq!(reply["result"]["isError"], false);
+        assert!(text(&reply["result"]).starts_with("Linear was added to kindric"), "{}", text(&reply["result"]));
+        let asked = answering.join().unwrap();
+        assert_eq!((asked.account.as_str(), asked.reason.as_str(), asked.cwd.as_str()), ("louis", "Louis wants his issues.", "/home/u/roblox"), "the session's own folder");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_kindric_cannot_add_is_refused_before_any_window() {
+        let root = temp_root("add-refused");
+        let server = adding_server(&root);
+        let reply = server.handle(&add_call(3, "io.example/keyed")).unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert_eq!(text(&reply["result"]), "kindric cannot add io.example/keyed: needs sign-in. Tell the user; do not write its config yourself.");
+        assert!(!root.join("data").join("additions").exists(), "nothing was put before the user");
+        let refused = call(&closed_server(&root, Vec::new()), "add", json!({ "name": "app.linear/linear", "reason": "x" }));
+        assert_eq!(text(&refused), "account pro is in the closed group work: kindric adds no servers or plugins there");
+    }
+
+    #[test]
+    fn a_call_the_session_cancels_takes_its_window_back() {
+        let root = temp_root("add-cancel");
+        let server = adding_server(&root);
+        let Some(Reply::Later(job)) = server.reply(&add_call(4, "app.linear/linear")) else {
+            panic!("add waits on its own thread");
+        };
+        let waiting = thread::spawn(job);
+        let additions = root.join("data").join("additions");
+        let shown = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(20));
+            !session_add::live_pending(&additions, SystemTime::now()).is_empty()
+        });
+        assert!(shown);
+        assert!(server.reply(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 4 } })).is_none());
+        assert_eq!(waiting.join().unwrap(), None, "a cancelled call gets no answer");
+        assert!(session_add::live_pending(&additions, SystemTime::now()).is_empty(), "the window closes");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub mod refresher;
 pub mod registry;
 pub mod registry_add;
 pub mod search;
+pub mod session_add;
 pub mod stats;
 pub mod steps;
 pub mod task_list;

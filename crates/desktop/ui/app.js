@@ -25,6 +25,7 @@ import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
 import { statusOf } from "./status.js";
+import { AdditionWindow } from "./addition-window.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -357,6 +358,16 @@ async function readRequests() {
   }
   panes.renderBar();
   renderOverview();
+}
+
+// What sessions ask to add with the `add` tool (729), read every second: kindric's window shows
+// the oldest while its session waits.
+async function readAdditions() {
+  try {
+    await additionWindow.setRequests(await invoke("additions_pending"));
+  } catch (error) {
+    setStatus(`requests to add not read: ${error}`);
+  }
 }
 
 // The files sessions kept for the user and not yet seen (346), read every second too: a session
@@ -1436,6 +1447,7 @@ const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf 
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
 const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
+const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   outbox,
   shortcuts: shortcutSettings,
@@ -1526,6 +1538,7 @@ await listen("tauri://drag-drop", ({ payload }) => {
 await panes.load();
 render(await invoke("current_list"));
 setInterval(readRequests, 1000);
+setInterval(readAdditions, 1000);
 setInterval(readNewArtifacts, 1000);
 setInterval(readControlFigures, 5000);
 readNewArtifacts();
