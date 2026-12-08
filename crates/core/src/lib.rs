@@ -7,6 +7,7 @@ pub mod atlas;
 pub mod attach;
 pub mod away;
 mod background;
+pub mod catalog_search;
 pub mod changes;
 pub mod checks;
 pub mod claude_theme;

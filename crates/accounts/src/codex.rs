@@ -1390,6 +1390,7 @@ mod tests {
             tasks: Some("k task-check".into()),
             question: Some("k question-check".into()),
             guard: Some("k guard-hook".into()),
+            add_tools: true,
         }
     }
 
