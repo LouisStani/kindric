@@ -77,12 +77,33 @@ pub fn identity_from_env() -> io::Result<Identity> {
     Ok(Identity { session_id, account })
 }
 
-/// An isolated account must never run the messaging server, even if it was added there directly.
-pub fn ensure_not_isolated(account: &str, isolated: &[String]) -> io::Result<()> {
-    if isolated.iter().any(|name| name == account) {
-        return Err(io::Error::other(format!(
-            "account {account} is in a closed group (kindric-accounts groups): messages between sessions are disabled"
-        )));
+/// The tools that let sessions see each other: never for a member of a closed group.
+const MESSAGE_TOOLS: [&str; 3] = ["list_sessions", "send_message", "read_messages"];
+
+/// A member of a closed group gets its group's artifacts and nothing else of the server.
+pub struct Closed {
+    pub group: String,
+    /// What the account may not read (`kindric_accounts::isolation::unreadable`): no copy is made
+    /// from there, it would hand the file over to the session.
+    pub unreadable: Vec<PathBuf>,
+}
+
+/// Refuses `source` when it lies in what `closed` may not read, links and `..` resolved first. A
+/// file that cannot be resolved is left to the copy, which fails on it.
+fn check_reachable(source: &Path, closed: &Closed) -> Result<(), String> {
+    let Ok(real) = std::fs::canonicalize(source) else {
+        return Ok(());
+    };
+    let barred = closed.unreadable.iter().any(|path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        real.starts_with(&path)
+    });
+    if barred {
+        return Err(format!(
+            "{} is out of reach of the sessions of the closed group {}: kindric keeps no copy of it",
+            source.display(),
+            closed.group
+        ));
     }
     Ok(())
 }
@@ -103,6 +124,7 @@ pub struct Server<F> {
     sessions: F,
     place: Place,
     notify: Notify,
+    closed: Option<Closed>,
 }
 
 fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
@@ -115,6 +137,15 @@ fn response(id: &Value, result: Value) -> Value {
 
 fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// The tools a caller is offered: the artifacts alone for a member of a closed group.
+fn tools_for(closed: bool) -> Value {
+    let mut tools = tool_definitions();
+    if closed && let Some(list) = tools["tools"].as_array_mut() {
+        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name)));
+    }
+    tools
 }
 
 fn tool_definitions() -> Value {
@@ -234,7 +265,17 @@ pub fn format_messages(messages: &[Message], now: u64) -> String {
 
 impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     pub fn new(caller: Caller, mailbox: Mailbox, sessions: F, place: Place, notify: Notify) -> Self {
-        Self { caller, mailbox, sessions, place, notify }
+        Self { caller, mailbox, sessions, place, notify, closed: None }
+    }
+
+    /// The server of a member of a closed group: its artifacts only.
+    pub fn closed(mut self, closed: Closed) -> Self {
+        self.closed = Some(closed);
+        self
+    }
+
+    fn closed_group(&self) -> Option<&str> {
+        self.closed.as_ref().map(|closed| closed.group.as_str())
     }
 
     /// Answers one JSON-RPC message; notifications get no answer.
@@ -245,7 +286,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         let reply = match method {
             "initialize" => response(id, self.initialize(&params)),
             "ping" => response(id, json!({})),
-            "tools/list" => response(id, tool_definitions()),
+            "tools/list" => response(id, tools_for(self.closed.is_some())),
             "tools/call" => response(id, self.call_tool(&params)),
             _ => error_response(id, -32601, &format!("method not found: {method}")),
         };
@@ -264,6 +305,10 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     fn call_tool(&self, params: &Value) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+        if let Some(group) = self.closed_group().filter(|_| MESSAGE_TOOLS.contains(&name)) {
+            let account = self.caller.account();
+            return tool_text(format!("account {account} is in the closed group {group}: messages between sessions are disabled"), true);
+        }
         let result = self.caller.identity(params).and_then(|me| match name {
             "list_sessions" => self.list_sessions(&me),
             "send_message" => self.send_message(&me, &arguments),
@@ -372,8 +417,12 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         let path = arguments.get("path").and_then(Value::as_str).ok_or("missing argument: path")?;
         let kind = Kind::parse(arguments.get("for").and_then(Value::as_str).ok_or("missing argument: for")?)?;
         let group = arguments.get("group").and_then(Value::as_str).map(str::trim).filter(|group| !group.is_empty());
-        let root = artifacts::root_for(&self.place.data_dir, &self.place.cwd)?;
-        let kept = artifacts::keep(&root, kind, group, &self.source_path(path))?;
+        let source = self.source_path(path);
+        if let Some(closed) = &self.closed {
+            check_reachable(&source, closed)?;
+        }
+        let root = artifacts::root_for(&self.place.data_dir, &self.place.cwd, self.closed_group())?;
+        let kept = artifacts::keep(&root, kind, group, &source)?;
         let whose = match kind {
             Kind::User => "the user, who finds it in kindric (Ctrl+Shift+A)",
             Kind::Claude => "you: list_artifacts gives it back",
@@ -400,7 +449,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
 
     fn list_artifacts(&self, arguments: &Value) -> Result<String, String> {
         let kind = arguments.get("for").and_then(Value::as_str).map_or(Ok(Kind::Claude), Kind::parse)?;
-        let root = artifacts::root_for(&self.place.data_dir, &self.place.cwd)?;
+        let root = artifacts::root_for(&self.place.data_dir, &self.place.cwd, self.closed_group())?;
         let listed = artifacts::list(&root, kind)?;
         if listed.is_empty() {
             return Ok(format!("No artifacts kept for {} in this project.", kind.folder()));
@@ -417,13 +466,19 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
         Some(account) => Caller::Account(account.to_string()),
         None => Caller::Session(identity_from_env()?),
     };
-    ensure_not_isolated(caller.account(), &accounts::isolated_accounts()?)?;
+    let closed = match accounts::closed_group_of(caller.account())? {
+        Some(group) => Some(Closed { group, unreadable: accounts::unreadable_by(caller.account())? }),
+        None => None,
+    };
     let place = Place { data_dir: mailbox::data_dir()?, cwd: std::env::current_dir()? };
     let notify: Notify = Box::new(|session, notice| {
         let dir = accounts::paths()?.account_dir(&session.account);
         opencode::tell(&dir, &session.session_id, notice)
     });
-    let server = Server::new(caller, Mailbox::new(mailbox::default_root()?), accounts::messaging_snapshot, place, notify);
+    let mut server = Server::new(caller, Mailbox::new(mailbox::default_root()?), accounts::messaging_snapshot, place, notify);
+    if let Some(closed) = closed {
+        server = server.closed(closed);
+    }
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -637,11 +692,57 @@ mod tests {
         ));
     }
 
+    fn closed_server(root: &Path, unreadable: Vec<PathBuf>) -> Server<impl Fn() -> io::Result<Vec<SessionInfo>> + use<>> {
+        server("cccccccc-3333", "pro", root).closed(Closed { group: "work".into(), unreadable })
+    }
+
     #[test]
-    fn isolated_account_cannot_run_the_server() {
-        let isolated = ["pro".to_string()];
-        assert!(ensure_not_isolated("pro", &isolated).is_err());
-        assert!(ensure_not_isolated("louis", &isolated).is_ok());
+    fn a_closed_group_gets_its_artifacts_and_no_messages() {
+        let root = temp_root("closed");
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(root.join("work").join("plan.pdf"), b"pdf").unwrap();
+        let pro = closed_server(&root, Vec::new());
+        let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
+        assert_eq!(names, ["keep_artifact", "list_artifacts"]);
+        for tool in MESSAGE_TOOLS {
+            let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi" }));
+            assert_eq!(refused["isError"], true, "{tool}");
+            assert!(text(&refused).contains("closed group work"), "{}", text(&refused));
+        }
+        assert_eq!(Mailbox::new(root.clone()).unread_count("aaaaaaaa-1111").unwrap(), 0, "nothing was sent");
+        let kept = call(&pro, "keep_artifact", json!({ "path": "plan.pdf", "for": "user" }));
+        assert_eq!(kept["isError"], false, "{}", text(&kept));
+        let store = artifacts::root_of(&root.join("data"), None, Some("work"));
+        assert!(store.join("user").join("plan.pdf").is_file());
+        assert!(!root.join("data").join("artifacts").exists(), "nothing in the open accounts' folder");
+        assert!(text(&call(&pro, "list_artifacts", json!({ "for": "user" }))).contains("plan.pdf"));
+        let open = server("aaaaaaaa-1111", "louis", &root);
+        assert!(!text(&call(&open, "list_artifacts", json!({ "for": "user" }))).contains("plan.pdf"), "the others never see it");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_closed_group_gets_no_copy_of_what_it_may_not_read() {
+        let root = temp_root("closed-barred");
+        let other = root.join("accounts").join("louis");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(other.join("secret.md"), b"s").unwrap();
+        let server = closed_server(&root, vec![other.clone()]);
+        for path in [other.join("secret.md"), root.join("work").join("..").join("accounts").join("louis").join("secret.md")] {
+            let refused = call(&server, "keep_artifact", json!({ "path": path, "for": "claude" }));
+            assert_eq!(refused["isError"], true, "{}", path.display());
+            assert!(text(&refused).contains("out of reach"), "{}", text(&refused));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(other.join("secret.md"), root.join("work").join("link.md")).unwrap();
+            let linked = call(&server, "keep_artifact", json!({ "path": "link.md", "for": "claude" }));
+            assert_eq!(linked["isError"], true, "a link to it is refused too: {}", text(&linked));
+        }
+        assert!(!artifacts::root_of(&root.join("data"), None, Some("work")).exists(), "nothing was copied");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

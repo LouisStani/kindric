@@ -43,6 +43,7 @@ export class ArtifactsWindow {
     this.body = dialog.querySelector(".artifacts-body");
     this.hint = dialog.querySelector(".artifacts-hint");
     this.project = null;
+    this.closed = null;
     this.blocks = [];
     // The chips of the bar, and the one chosen: its files are the rows.
     this.chips = [];
@@ -87,13 +88,15 @@ export class ArtifactsWindow {
     });
   }
 
-  // `project` is the folder of the visible tab's project, null for "other".
-  async open(project, label) {
+  // `project` is the folder of the visible tab's project, null for "other"; `closed`, the closed
+  // group whose artifacts to show, null for those of the open accounts.
+  async open(project, label, closed = null) {
     this.project = project;
+    this.closed = closed;
     this.selected = 0;
     this.chip = null;
     this.mode = "list";
-    this.title.textContent = `artifacts · ${label}`;
+    this.title.textContent = closed ? `artifacts · ${label} · ${closed}` : `artifacts · ${label}`;
     this.body.replaceChildren();
     this.fresh = null;
     this.dialog.showModal();
@@ -112,7 +115,7 @@ export class ArtifactsWindow {
   }
 
   args(extra) {
-    return { project: this.project, ...extra };
+    return { project: this.project, closed: this.closed, ...extra };
   }
 
   current() {

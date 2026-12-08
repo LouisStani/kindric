@@ -299,7 +299,7 @@ The sessions of an account still get kindric's messages server, without adding i
 
 - Only when the `kindric` in `PATH` can run the server. Without kindric, nothing is passed.
 - An account that declares a server named `kindric` itself, at any scope, keeps its own.
-- A member of a closed group gets an empty file: it takes no part in messages.
+- A member of a closed group gets the server too, which then offers it its artifacts alone: `keep_artifact` and `list_artifacts`, kept apart for its group, and no messages. Without kindric, it gets an empty file.
 
 Before 4.0.0, the user-scope servers of every account went to the accounts that shared a group with it, and kindric's server reached them that way. A `kindric` you added in an account before 4.0.0 still works, in that account only.
 
@@ -364,7 +364,7 @@ kindric keeps the files a session made for you (a page, an image, a PDF) when th
 - A file counts when the session wrote it with Write, or when a shell command names it as its output (`-o`, `--output=`, `--screenshot=`, `>`), with one of the extensions `.html`, `.svg`, `.png`, `.jpg`, `.gif`, `.webp`, `.pdf`, `.mp4` and a few more. A path the shell still has to expand (`$OUT/a.png`) and a file a script writes on its own are not seen.
 - It asks once per turn: at the second stop, Claude Code says the hook refused already (`stop_hook_active`), and the hook lets it stop.
 - The hook comes after your own Stop hooks and kindric's others.
-- Never for an isolated account, which has no artifacts.
+- Not yet for an isolated account, though it can keep artifacts.
 - It is added only when the `kindric` in `PATH` knows `artifact-check`.
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have it.
 
@@ -451,11 +451,11 @@ From 3.0.0 to 4.0.0, each group had a folder, `~/.config/kindric-accounts/groups
 
 The members of a closed group are isolated: kept apart from every other account, the members of their own group included (since 4.0.0). They do not send each other messages yet.
 
-An isolated account gets an empty MCP file: no kindric messages server. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
+An isolated account gets kindric's server for its artifacts only: it lists no session and sends or reads no message. What its sessions keep goes to `~/.local/share/kindric/closed-artifacts/<group>/`, which no other account sees, and the server copies no file from a folder the account may not read. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
 
 Joining or leaving a closed group applies from the next launch: restart the sessions already running.
 
-Its sessions also get `permissions.deny` rules against reading and editing the folders of the other accounts, the transcripts in `~/.claude/projects`, the data of kindric, its memory except the zones reserved to that account, and the folders of the projects whose zone does not name it. Claude Code lets no rule open a folder inside a denied one, so the memory is denied entry by entry: a zone created while a session runs is kept out of it from the next one. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
+Its sessions also get `permissions.deny` rules against reading and editing the folders of the other accounts, the transcripts in `~/.claude/projects`, the data of kindric except the artifacts of its own closed group (`closed-artifacts/<group>/`; those of the other closed groups are denied even before they exist), its memory except the zones reserved to that account, and the folders of the projects whose zone does not name it. Claude Code lets no rule open a folder inside a denied one, so the memory is denied entry by entry: a zone created while a session runs is kept out of it from the next one. To add your own paths, list them in `~/.config/kindric-accounts/isolated-deny`, one absolute path or `~/...` per line, `#` for comments. If these rules cannot be written, the session does not start.
 
 Its sessions also receive the files of `~/.kindric/memory/global`, if there are any. In the folders of a zone reserved to that account (`accounts:`), they receive that zone too, as above but without `setup/`, and may read and write in it. Nothing else comes from that folder. They do not load `~/CLAUDE.md`, which Claude Code would otherwise read for any folder under your home.
 

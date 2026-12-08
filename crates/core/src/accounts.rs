@@ -262,6 +262,17 @@ pub fn isolated_accounts() -> io::Result<Vec<String>> {
     registry::list_isolated(&paths()?).map_err(library_error)
 }
 
+/// What `account` may not read, as the rules of its sessions say.
+pub fn unreadable_by(account: &str) -> io::Result<Vec<PathBuf>> {
+    kindric_accounts::isolation::unreadable(&paths()?, account).map_err(library_error)
+}
+
+/// The closed group `account` is a member of, if any: the one place of its artifacts.
+pub fn closed_group_of(account: &str) -> io::Result<Option<String>> {
+    let groups = kindric_accounts::groups::load(&paths()?).map_err(library_error)?;
+    Ok(groups.closed_group_of(account).map(str::to_string))
+}
+
 pub fn mark_isolated(sessions: &mut [SessionInfo], isolated: &[String]) {
     for session in sessions {
         session.isolated = isolated.contains(&session.account);

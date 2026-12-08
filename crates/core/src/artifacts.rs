@@ -1,6 +1,8 @@
 //! Artifacts: the files a session made that are worth keeping once it is gone, copied into
 //! kindric's data folder by project, `artifacts/<project>/user/` for those the user asked for and
-//! `artifacts/<project>/claude/` for those Claude will need again. A group is a subfolder.
+//! `artifacts/<project>/claude/` for those Claude will need again. A group is a subfolder. The
+//! members of a closed group keep theirs apart, in `closed-artifacts/<closed group>/<project>/`:
+//! the other accounts never see them, and they see nothing else.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -8,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kindric_accounts::files::write_atomic;
+use kindric_accounts::paths::CLOSED_ARTIFACTS_DIR;
 use serde::{Deserialize, Serialize};
 
 use crate::origins;
@@ -75,15 +78,44 @@ pub fn project_of<'a>(cwd: &Path, projects: &'a [PathBuf]) -> Option<&'a Path> {
     projects.iter().filter(|project| cwd.starts_with(project)).max_by_key(|project| project.components().count()).map(PathBuf::as_path)
 }
 
-/// Where the artifacts of a session working in `cwd` go.
-pub fn root_for(data_dir: &Path, cwd: &Path) -> Result<PathBuf, String> {
+/// Where the artifacts of a session working in `cwd` go; `closed`: the closed group of its account.
+pub fn root_for(data_dir: &Path, cwd: &Path, closed: Option<&str>) -> Result<PathBuf, String> {
     let projects = read_projects(data_dir)?;
-    Ok(root_of_project(data_dir, project_of(cwd, &projects)))
+    Ok(root_of(data_dir, project_of(cwd, &projects), closed))
 }
 
-/// The artifacts of `project`, or of the sessions of no project.
+/// The artifacts of `project` (None: the sessions of no project) for the open accounts.
 pub fn root_of_project(data_dir: &Path, project: Option<&Path>) -> PathBuf {
-    data_dir.join("artifacts").join(project.map_or_else(|| OTHER.to_string(), folder_name))
+    root_of(data_dir, project, None)
+}
+
+/// The artifacts of `project` for the members of the closed group `closed`, or for the open
+/// accounts when there is none.
+pub fn root_of(data_dir: &Path, project: Option<&Path>, closed: Option<&str>) -> PathBuf {
+    let folder = project.map_or_else(|| OTHER.to_string(), folder_name);
+    match closed {
+        Some(group) => data_dir.join(CLOSED_ARTIFACTS_DIR).join(group).join(folder),
+        None => data_dir.join("artifacts").join(folder),
+    }
+}
+
+/// The closed groups that kept artifacts for `project`, each with its folder, by name. A folder
+/// that cannot be read holds none.
+pub fn closed_roots(data_dir: &Path, project: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(data_dir.join(CLOSED_ARTIFACTS_DIR)) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .map(|group| {
+            let root = root_of(data_dir, project, Some(&group));
+            (group, root)
+        })
+        .filter(|(_, root)| root.is_dir())
+        .collect();
+    roots.sort();
+    roots
 }
 
 /// A group is one folder name, valid on every system.
@@ -450,12 +482,29 @@ mod tests {
     fn the_project_comes_from_projects_json_and_no_project_goes_to_other() {
         let data = scratch("root");
         let project = data.join("Dev").join("api");
-        assert_eq!(root_for(&data, &project).unwrap(), data.join("artifacts").join(OTHER), "no projects.json yet");
+        assert_eq!(root_for(&data, &project, None).unwrap(), data.join("artifacts").join(OTHER), "no projects.json yet");
         let json = serde_json::json!([{ "name": "api", "directory": project, "account": "louis" }]).to_string();
         fs::write(data.join("projects.json"), json).unwrap();
-        assert_eq!(root_for(&data, &project.join("src")).unwrap(), data.join("artifacts").join(folder_name(&project)));
+        assert_eq!(root_for(&data, &project.join("src"), None).unwrap(), data.join("artifacts").join(folder_name(&project)));
         fs::write(data.join("projects.json"), "{broken").unwrap();
-        assert!(root_for(&data, &project).unwrap_err().contains("projects.json"));
+        assert!(root_for(&data, &project, None).unwrap_err().contains("projects.json"));
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_closed_group_keeps_its_artifacts_apart_by_project() {
+        let data = scratch("closed");
+        let project = data.join("Pro");
+        let json = serde_json::json!([{ "name": "Pro", "directory": project, "account": "pro" }]).to_string();
+        fs::write(data.join("projects.json"), json).unwrap();
+        let closed = root_for(&data, &project, Some("work")).unwrap();
+        assert_eq!(closed, data.join(CLOSED_ARTIFACTS_DIR).join("work").join(folder_name(&project)));
+        assert_ne!(closed, root_for(&data, &project, None).unwrap(), "never the open accounts' folder");
+        assert_eq!(root_of(&data, None, Some("work")), data.join(CLOSED_ARTIFACTS_DIR).join("work").join(OTHER));
+        assert!(closed_roots(&data, Some(&project)).is_empty(), "none before a file is kept");
+        keep(&closed, Kind::User, None, &data.join("projects.json")).unwrap();
+        fs::create_dir_all(root_of(&data, None, Some("other-group"))).unwrap();
+        assert_eq!(closed_roots(&data, Some(&project)), [("work".to_string(), closed)], "only the groups that kept files here");
         fs::remove_dir_all(data).unwrap();
     }
 

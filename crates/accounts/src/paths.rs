@@ -8,6 +8,10 @@ use crate::error::{Result, fail};
 /// Names the folder of kindric's memory when it is not the default one.
 pub const MEMORY_ROOT_VARIABLE: &str = "KINDRIC_MEMORY_DIR";
 
+/// In kindric's data folder, the artifacts of each closed group: `closed-artifacts/<group>/`, the
+/// one place of that folder its members may read.
+pub const CLOSED_ARTIFACTS_DIR: &str = "closed-artifacts";
+
 /// `~` or `~/…` read against `home`; any other path as it is.
 pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     match path.strip_prefix('~') {

@@ -43,11 +43,11 @@ At the end of a turn that made pages or images and kept none, kindric-accounts' 
 
 ## Isolated accounts
 
-An isolated account, that is a member of a closed group of kindric-accounts (a work account for example, see [Groups](../crates/accounts/README.md#groups)), stays out of messages and artifacts:
+An isolated account, that is a member of a closed group of kindric-accounts (a work account for example, see [Groups](../crates/accounts/README.md#groups)), stays out of messages:
 
 - its sessions never appear in `list_sessions`
 - they cannot receive messages
-- the MCP server refuses to start in them, so they have none of the five tools
+- the MCP server gives them only `keep_artifact` and `list_artifacts`, for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
 
 They can still be shown in a pane. Putting `default` in a closed group does the same for plain `~/.claude`.
 

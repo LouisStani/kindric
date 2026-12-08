@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::error::{Result, fail};
 use crate::files;
 use crate::memory::Memory;
-use crate::paths::{MEMORY_ROOT_VARIABLE, Paths};
+use crate::paths::{CLOSED_ARTIFACTS_DIR, MEMORY_ROOT_VARIABLE, Paths};
 use crate::registry;
 
 const RULE_TOOLS: [&str; 2] = ["Read", "Edit"];
@@ -43,7 +43,8 @@ impl IsolatedSettings {
 }
 
 /// What `name` may not read: the other accounts, its group's included, whatever carries their settings or MCP servers,
-/// kindric's memory but the zones that name it, kindric's data, and the user's own list.
+/// kindric's memory but the zones that name it, kindric's data but its closed group's artifacts,
+/// and the user's own list.
 fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> Result<(Vec<PathBuf>, Vec<String>)> {
     let mut protected: Vec<PathBuf> = registry::list_accounts(paths)?
         .iter()
@@ -70,7 +71,17 @@ fn protected_paths(paths: &Paths, name: &str, memory_root: Option<PathBuf>) -> R
         },
         None => protected.push(projects),
     }
-    protected.extend(paths.kindric_data_dir());
+    if let Some(data) = paths.kindric_data_dir() {
+        let groups = crate::groups::load(paths)?;
+        let others: Vec<&str> = groups.groups.iter().filter(|group| group.closed).map(|group| group.name.as_str()).collect();
+        match groups.closed_group_of(name) {
+            Some(own) => protected.extend(kindric_data_paths(&data, own, &others).unwrap_or_else(|error| {
+                warnings.push(format!("{}: all of it kept out of this session: {error}", data.display()));
+                vec![data.clone()]
+            })),
+            None => protected.push(data),
+        }
+    }
     let (listed, unlisted) = listed_paths(paths)?;
     protected.extend(listed);
     warnings.extend(unlisted);
@@ -97,6 +108,35 @@ fn memory_paths(root: &Path, name: &str) -> io::Result<Vec<PathBuf>> {
         denied.extend(zones.into_iter().filter(|zone| !(zone.is_dir() && open.iter().any(|name| zone.file_name() == Some(name.as_ref())))));
     }
     Ok(denied)
+}
+
+/// What a member of the closed group `own` may not read of kindric's data folder `data`: all of it
+/// but `closed-artifacts/<own>/`, entry by entry. The folders of the other closed groups (`closed`)
+/// are kept out even before they exist, since one may be made while the session runs.
+fn kindric_data_paths(data: &Path, own: &str, closed: &[&str]) -> io::Result<Vec<PathBuf>> {
+    let entries = match sorted_entries(data) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![data.to_path_buf()]),
+        Err(error) => return Err(error),
+    };
+    let artifacts = data.join(CLOSED_ARTIFACTS_DIR);
+    let mut denied: Vec<PathBuf> = entries.into_iter().filter(|entry| *entry != artifacts).collect();
+    let present = match sorted_entries(&artifacts) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let named = closed.iter().map(|group| artifacts.join(group));
+    denied.extend(present.into_iter().chain(named).filter(|entry| entry.file_name() != Some(own.as_ref())));
+    denied.sort();
+    denied.dedup();
+    Ok(denied)
+}
+
+/// What `name` may not read, as the rules of its sessions say, for a check made outside Claude
+/// Code: kindric's server copies no file from there for a member of a closed group.
+pub fn unreadable(paths: &Paths, name: &str) -> Result<Vec<PathBuf>> {
+    protected_paths(paths, name, memory_root(paths)).map(|(protected, _)| protected)
 }
 
 /// What `name` may not read of what the projects give (`projects`): all of it but the projects
@@ -394,6 +434,37 @@ mod tests {
         for rule in rules_for(&paths.account_dir("work")) {
             assert!(!deny.contains(&rule), "its own folder is denied: {rule}");
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_isolated_account_may_read_its_closed_group_artifacts_and_nothing_else_of_kindric_data() {
+        let (root, paths) = setup("kindric-data", &["work", "personal", "lab"]);
+        fs::write(
+            paths.groups_file(),
+            r#"{"groups":[{"name":"all","members":["personal"]},{"name":"work","closed":true,"members":["work"]},{"name":"lab","closed":true,"members":["lab"]}]}"#,
+        )
+        .unwrap();
+        let data = paths.kindric_data_dir().unwrap();
+        let artifacts = data.join(CLOSED_ARTIFACTS_DIR);
+        for dir in ["artifacts", "mailbox", "closed-artifacts/work/-home-u-Pro", "closed-artifacts/stray"] {
+            fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        fs::write(data.join("projects.json"), "[]").unwrap();
+        let settings = settings_for(&paths, "work", None).unwrap().unwrap();
+        assert!(settings.warnings.is_empty(), "{:?}", settings.warnings);
+        let deny = deny_of(&settings.file);
+        for path in [data.join("artifacts"), data.join("mailbox"), artifacts.join("lab"), artifacts.join("stray")] {
+            for rule in rules_for(&path) {
+                assert!(deny.contains(&rule), "{rule} missing from {deny:?}");
+            }
+        }
+        assert!(deny.contains(&format!("Read({})", rule_path(&data.join("projects.json").to_string_lossy()))));
+        let whole = rule_path(&data.to_string_lossy());
+        let own = rule_path(&artifacts.join("work").to_string_lossy());
+        let shared = rule_path(&artifacts.to_string_lossy());
+        assert!(!deny.iter().any(|rule| rule.contains(&format!("{whole}/**")) || rule.contains(&own) || rule.contains(&format!("{shared}/**"))), "{deny:?}");
+        assert!(unreadable(&paths, "work").unwrap().contains(&data.join("artifacts")), "the same list for kindric's server");
         fs::remove_dir_all(root).unwrap();
     }
 

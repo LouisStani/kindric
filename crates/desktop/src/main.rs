@@ -317,13 +317,7 @@ fn session_detail(shared: State<'_, Shared>, account: String, session_id: String
     let account_dir = accounts::dir_of(&paths, &account, implicit);
     let (steps, written_at) = steps::of_agent(attach::agent_of(&account, implicit), &account_dir, &session_id, DETAIL_STEPS);
     let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    let projects = artifacts::read_projects(&data)?;
-    let roots: Vec<(Option<String>, PathBuf)> = projects
-        .iter()
-        .map(|project| Some(project.as_path()))
-        .chain(std::iter::once(None))
-        .map(|project| (project.map(|project| project.to_string_lossy().into_owned()), artifacts::root_of_project(&data, project)))
-        .collect();
+    let roots = every_artifacts_root(&data)?;
     let kept = origins::kept_by(&roots, &session_id)
         .into_iter()
         .map(|file| KeptByDetail { image: images::is_image_name(&file.name), file })
@@ -337,13 +331,7 @@ fn control_figures(shared: State<'_, Shared>, accounts: Vec<String>, sessions: V
     let _span = shared.trace.span("control_figures");
     let paths = accounts::paths().map_err(|error| error.to_string())?;
     let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    let projects = artifacts::read_projects(&data)?;
-    let roots: Vec<PathBuf> = projects
-        .iter()
-        .map(|project| Some(project.as_path()))
-        .chain(std::iter::once(None))
-        .map(|project| artifacts::root_of_project(&data, project))
-        .collect();
+    let roots: Vec<PathBuf> = every_artifacts_root(&data)?.into_iter().map(|(_, root)| root).collect();
     let now = unix_now()?;
     let limits = shared
         .account_limits
@@ -1460,10 +1448,30 @@ fn image_bytes(shared: State<'_, Shared>, path: String) -> Result<Response, Stri
     std::fs::read(&path).map(Response::new).map_err(|error| format!("cannot read {path}: {error}"))
 }
 
-/// The user's artifacts of `project` (a tab's folder; None for "other").
-fn artifacts_root(project: Option<&str>) -> Result<PathBuf, String> {
+/// The user's artifacts of `project` (a tab's folder; None for "other"), those of the closed group
+/// `closed` when it is given.
+fn artifacts_root(project: Option<&str>, closed: Option<&str>) -> Result<PathBuf, String> {
     let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    Ok(artifacts::root_of_project(&data, project.map(Path::new)))
+    Ok(artifacts::root_of(&data, project.map(Path::new), closed))
+}
+
+/// Every folder of artifacts, the closed groups' included, with its project (None for "other").
+fn every_artifacts_root(data: &Path) -> Result<Vec<(Option<String>, PathBuf)>, String> {
+    let projects = artifacts::read_projects(data)?;
+    let places = projects.iter().map(|project| Some(project.as_path())).chain(std::iter::once(None));
+    Ok(places
+        .flat_map(|project| {
+            let name = project.map(|project| project.to_string_lossy().into_owned());
+            let closed = artifacts::closed_roots(data, project).into_iter().map(|(_, root)| root);
+            std::iter::once(artifacts::root_of_project(data, project)).chain(closed).map(move |root| (name.clone(), root))
+        })
+        .collect())
+}
+
+/// The closed group of `account`, if any: the artifacts window of its sessions shows that group's.
+#[tauri::command(async)]
+fn closed_group(account: String) -> Result<Option<String>, String> {
+    accounts::closed_group_of(&account).map_err(|error| format!("cannot read the groups: {error}"))
 }
 
 #[derive(Serialize)]
@@ -1495,14 +1503,13 @@ struct NewArtifact {
 fn new_artifacts(shared: State<'_, Shared>) -> Result<Vec<NewArtifact>, String> {
     let _span = shared.trace.span("new_artifacts");
     let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    let projects = artifacts::read_projects(&data)?;
-    let places = projects.iter().map(|project| Some(project.as_path())).chain(std::iter::once(None));
-    Ok(places
-        .flat_map(|project| {
-            artifacts::unseen(&artifacts::root_of_project(&data, project)).into_iter().map(move |kept| NewArtifact {
+    Ok(every_artifacts_root(&data)?
+        .into_iter()
+        .flat_map(|(project, root)| {
+            artifacts::unseen(&root).into_iter().map(move |kept| NewArtifact {
                 image: images::is_image_name(&kept.name),
                 session_id: kept.session_id,
-                project: project.map(|project| project.to_string_lossy().into_owned()),
+                project: project.clone(),
                 group: kept.group,
                 name: kept.name,
             })
@@ -1512,8 +1519,8 @@ fn new_artifacts(shared: State<'_, Shared>) -> Result<Vec<NewArtifact>, String> 
 
 /// The artifacts window of `project` was opened: what it showed as new no longer is.
 #[tauri::command(async)]
-fn artifacts_seen(project: Option<String>) -> Result<(), String> {
-    artifacts::mark_seen(&artifacts_root(project.as_deref())?)
+fn artifacts_seen(project: Option<String>, closed: Option<String>) -> Result<(), String> {
+    artifacts::mark_seen(&artifacts_root(project.as_deref(), closed.as_deref())?)
 }
 
 /// A block of the artifacts window: the unsorted files (no name), then each group.
@@ -1526,9 +1533,9 @@ struct ArtifactGroup {
 /// The unsorted files first, then every group by name, empty ones included; the newest file first
 /// in each.
 #[tauri::command(async)]
-fn artifacts_view(shared: State<'_, Shared>, project: Option<String>) -> Result<Vec<ArtifactGroup>, String> {
+fn artifacts_view(shared: State<'_, Shared>, project: Option<String>, closed: Option<String>) -> Result<Vec<ArtifactGroup>, String> {
     let _span = shared.trace.span("artifacts_view");
-    let root = artifacts_root(project.as_deref())?;
+    let root = artifacts_root(project.as_deref(), closed.as_deref())?;
     let listed = artifacts::entries(&root, Kind::User)?;
     let unseen = artifacts::unseen(&root);
     let names = std::iter::once(None).chain(artifacts::groups(&root, Kind::User)?.into_iter().map(Some));
@@ -1551,29 +1558,29 @@ fn artifacts_view(shared: State<'_, Shared>, project: Option<String>) -> Result<
 }
 
 #[tauri::command(async)]
-fn move_artifact(project: Option<String>, group: Option<String>, name: String, to: Option<String>) -> Result<(), String> {
-    artifacts::move_to(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name, to.as_deref()).map(drop)
+fn move_artifact(project: Option<String>, closed: Option<String>, group: Option<String>, name: String, to: Option<String>) -> Result<(), String> {
+    artifacts::move_to(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name, to.as_deref()).map(drop)
 }
 
 #[tauri::command(async)]
-fn create_artifact_group(project: Option<String>, group: String) -> Result<(), String> {
-    artifacts::create_group(&artifacts_root(project.as_deref())?, Kind::User, group.trim())
+fn create_artifact_group(project: Option<String>, closed: Option<String>, group: String) -> Result<(), String> {
+    artifacts::create_group(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.trim())
 }
 
 #[tauri::command(async)]
-fn rename_artifact_group(project: Option<String>, from: String, to: String) -> Result<(), String> {
-    artifacts::rename_group(&artifacts_root(project.as_deref())?, Kind::User, &from, to.trim())
+fn rename_artifact_group(project: Option<String>, closed: Option<String>, from: String, to: String) -> Result<(), String> {
+    artifacts::rename_group(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, &from, to.trim())
 }
 
 /// Its files go back to the unsorted ones.
 #[tauri::command(async)]
-fn remove_artifact_group(project: Option<String>, group: String) -> Result<(), String> {
-    artifacts::remove_group(&artifacts_root(project.as_deref())?, Kind::User, &group)
+fn remove_artifact_group(project: Option<String>, closed: Option<String>, group: String) -> Result<(), String> {
+    artifacts::remove_group(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, &group)
 }
 
 #[tauri::command(async)]
-fn delete_artifact(project: Option<String>, group: Option<String>, name: String) -> Result<(), String> {
-    artifacts::delete(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name)
+fn delete_artifact(project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<(), String> {
+    artifacts::delete(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)
 }
 
 /// What the user added: the names the copies got, then one message per file left out.
@@ -1586,8 +1593,8 @@ struct AddedArtifacts {
 /// Asks the system's file picker for files, then keeps a copy of each in `group` (None:
 /// unsorted). Nothing is written over. Closing the picker adds nothing.
 #[tauri::command(async)]
-fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, group: Option<String>) -> Result<AddedArtifacts, String> {
-    let root = artifacts_root(project.as_deref())?;
+fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, closed: Option<String>, group: Option<String>) -> Result<AddedArtifacts, String> {
+    let root = artifacts_root(project.as_deref(), closed.as_deref())?;
     let Some(picked) = window.dialog().file().set_title("add artifacts").set_parent(&window).blocking_pick_files() else {
         return Ok(AddedArtifacts::default());
     };
@@ -1606,8 +1613,8 @@ fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, group: O
 
 /// The bytes of a kept image, for its thumbnail and its full view.
 #[tauri::command(async)]
-fn artifact_bytes(project: Option<String>, group: Option<String>, name: String) -> Result<Response, String> {
-    let path = artifacts::file_path(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name)?;
+fn artifact_bytes(project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<Response, String> {
+    let path = artifacts::file_path(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)?;
     let size = std::fs::metadata(&path).map_err(|error| format!("cannot read {name}: {error}"))?.len();
     if size > LARGEST_IMAGE {
         return Err(format!("{name}: {} MiB, too large to show (32 MiB at most)", size / (1024 * 1024)));
@@ -1639,8 +1646,8 @@ fn system_opener(path: &Path) -> std::process::Command {
 
 /// Opens a kept file with the app the system gives it, without waiting for it.
 #[tauri::command(async)]
-fn open_artifact(project: Option<String>, group: Option<String>, name: String) -> Result<(), String> {
-    let path = artifacts::file_path(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name)?;
+fn open_artifact(project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<(), String> {
+    let path = artifacts::file_path(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)?;
     let mut command = system_opener(&path);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = command.spawn().map_err(|error| format!("cannot open {name}: {error}"))?;
@@ -1652,8 +1659,8 @@ fn open_artifact(project: Option<String>, group: Option<String>, name: String) -
 /// The number of the folder of a kept HTML file: the `kdpage` protocol serves the page at
 /// `<number>/<name>`, to open it or to preview it, and nothing outside that folder.
 #[tauri::command(async)]
-fn artifact_page_folder(shared: State<'_, Shared>, project: Option<String>, group: Option<String>, name: String) -> Result<usize, String> {
-    let path = artifacts::file_path(&artifacts_root(project.as_deref())?, Kind::User, group.as_deref(), &name)?;
+fn artifact_page_folder(shared: State<'_, Shared>, project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<usize, String> {
+    let path = artifacts::file_path(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)?;
     shared.artifact_page.folder_of(&path)
 }
 
@@ -2047,7 +2054,7 @@ struct ProjectFigures {
 async fn project_figures(shared: State<'_, Shared>, project: Option<String>) -> Result<ProjectFigures, String> {
     let _span = shared.trace.span("project_figures");
     let sessions = session_folders(&shared);
-    let root = artifacts_root(project.as_deref())?;
+    let root = artifacts_root(project.as_deref(), None)?;
     let counted = move || -> Result<ProjectFigures, String> {
         let worktrees = project.and_then(|project| worktrees::list(Path::new(&project), &sessions).ok()).map(|all| all.len().saturating_sub(1));
         Ok(ProjectFigures { worktrees, artifacts: artifacts::list(&root, Kind::User)?.len() })
@@ -2346,6 +2353,7 @@ fn main() -> ExitCode {
             artifacts_view,
             new_artifacts,
             artifacts_seen,
+            closed_group,
             add_artifacts,
             move_artifact,
             create_artifact_group,

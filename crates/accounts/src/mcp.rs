@@ -61,16 +61,18 @@ pub struct SharedMcp {
 }
 
 /// Prepares the MCP file of `name`: kindric's messages server, run by `kindric`. A member of a
-/// closed group takes no part in messages and always gets a file, empty. Nothing is declared for an
-/// account that declares `kindric` itself, nor without `kindric`. A write failure means Claude Code
-/// starts without the server.
+/// closed group gets it too, and the server gives it its artifacts only, no messages; it always
+/// gets a file, empty when there is no server to give. Nothing is declared for an account that
+/// declares `kindric` itself, nor without `kindric`. A write failure means Claude Code starts
+/// without the server.
 pub fn prepare(paths: &Paths, name: &str, kindric: Option<&Path>) -> Result<SharedMcp> {
     let file = paths.shared_mcp_file(name);
-    if registry::is_isolated(paths, name)? {
-        let file = write(&file, EMPTY).ok().map(|()| file);
-        return Ok(SharedMcp { file, warnings: Vec::new() });
-    }
+    let closed = registry::is_isolated(paths, name)?;
     let Some(kindric) = kindric.filter(|_| !declares_messages_server(paths, name)) else {
+        if closed {
+            let file = write(&file, EMPTY).ok().map(|()| file);
+            return Ok(SharedMcp { file, warnings: Vec::new() });
+        }
         if file.exists() {
             let _ = write(&file, EMPTY);
         }
@@ -129,11 +131,18 @@ mod tests {
     }
 
     #[test]
-    fn a_member_of_a_closed_group_always_gets_an_empty_file() {
+    fn a_member_of_a_closed_group_gets_kindric_alone_and_always_a_file() {
         let (root, paths) = setup("mcp-closed", &[("work1", Some("{}")), ("work2", Some(r#"{"mcpServers":{"slack":{}}}"#))]);
         fs::write(paths.groups_file(), r#"{"groups":[{"name":"work","closed":true,"members":["work1","work2"]}]}"#).unwrap();
         let result = prepare(&paths, "work1", Some(&kindric())).unwrap();
         assert_eq!(result.file, Some(paths.shared_mcp_file("work1")));
+        assert_eq!(
+            shared(&paths, "work1")["mcpServers"],
+            serde_json::json!({ "kindric": { "type": "stdio", "command": "/bin/kindric", "args": ["mcp"] } }),
+            "kindric's server only, nothing of its mate"
+        );
+        let without = prepare(&paths, "work1", None).unwrap();
+        assert_eq!(without.file, Some(paths.shared_mcp_file("work1")), "still a file for a session that resumes");
         assert_eq!(fs::read_to_string(paths.shared_mcp_file("work1")).unwrap(), EMPTY);
         fs::remove_dir_all(root).unwrap();
     }

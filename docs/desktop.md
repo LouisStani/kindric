@@ -153,9 +153,9 @@ kindric reads the folders in the session's transcript, a file Claude Code does n
 
 ## Artifacts
 
-Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project.
+Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else. Their server offers them these two tools only, no messages.
 
-`Ctrl+Shift+A` opens the artifacts of the visible tab's project: every file in one list, the newest first, each with its group (or « unsorted »). Above the list, a bar of the groups: **all**, **unsorted**, then each group with its count, empty ones included; the one chosen keeps its files in the list, still the newest first. The files new since the last opening are marked **new**; the control center counts them too.
+`Ctrl+Shift+A` opens the artifacts of the visible tab's project, those of its closed group when the active pane's account is in one (the title names the group): every file in one list, the newest first, each with its group (or « unsorted »). Above the list, a bar of the groups: **all**, **unsorted**, then each group with its count, empty ones included; the one chosen keeps its files in the list, still the newest first. The files new since the last opening are marked **new**; the control center counts them too.
 
 | Key | Effect |
 | --- | --- |
@@ -375,6 +375,7 @@ All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on 
 | `ui.js` | Your additions to the page, if you write one (see [Adding to the page](#adding-to-the-page)) |
 | `ui-approved.js` | The version of `ui.js` you approved: the one that runs |
 | `artifacts/<project>/` | The files sessions kept (`user/`, `claude/`), and `origins.json`: the session that kept each one, followed when the artifacts window moves it |
+| `closed-artifacts/<group>/<project>/` | The same for the sessions of a closed group, the one place of kindric's data they may read |
 | `starts/` | The state of each session's repository when it started, for [Changed files](#changed-files) |
 | `overview/` | The questions sessions ask you in the control center, and your answers |
 | `away/` | Until when you are away from each session |
