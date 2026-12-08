@@ -197,11 +197,23 @@ pub fn prepare(
 ) -> io::Result<Injection> {
     let startup = write_startup_file(memory, data_dir, project)?;
     let mut injection = prepare_with(memory, data_dir, project, directory, startup, agents)?;
+    injection.warnings.extend(mode_warning(memory, project));
     let size = memory.startup_size(project, threshold.bytes)?;
     if size.over_warning {
         injection.warnings.push(size_warning(size.bytes, threshold));
     }
     Ok(injection)
+}
+
+/// Why the rules of the mode `project` names did not reach its session, if they did not. A header
+/// that cannot be read is already a warning of the instructions.
+fn mode_warning(memory: &Memory, project: &str) -> Option<String> {
+    match memory.mode_file(project) {
+        Ok(Some(file)) if !file.is_file() => Some(format!("mode of {project} not loaded: {} is missing", file.display())),
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Some(format!("mode of {project} not loaded: {error}")),
+        Err(_) => None,
+    }
 }
 
 /// A session of a closed group in a zone that names it: like `prepare`, with a startup file of
@@ -707,6 +719,44 @@ mod tests {
         s.prepare();
         assert!(s.plugin().join("skills/rust/SKILL.md").is_file());
         assert!(fs::symlink_metadata(s.plugin().join("skills/rust/life.md")).is_err());
+        s.finish();
+    }
+
+    #[test]
+    fn the_mode_of_the_zone_reaches_its_sessions_and_a_missing_one_is_a_warning() {
+        let s = setup("mode");
+        s.memory_file("global/rules.md", "RULE");
+        s.memory_file("modes/apprendre.md", "LEARN");
+        s.memory_file("modes/deleguer.md", "DELEGATE");
+        s.memory_file("projets/p/claude.md", "---\nmode: apprendre\n---\nPROJECT RULES");
+        let injection = s.prepare();
+        assert!(injection.warnings.is_empty(), "{:?}", injection.warnings);
+        let text = fs::read_to_string(s.data.join("startup").join("p.md")).unwrap();
+        assert_eq!(text, format!("RULE\n\nLEARN\n\n{ARTIFACTS_LINE}"));
+        assert!(!fs::read_to_string(s.project.join("CLAUDE.md")).unwrap().contains("mode"), "the header stays in the memory");
+
+        s.memory_file("projets/p/claude.md", "---\nmode: apprendr\n---\nPROJECT RULES");
+        let injection = s.prepare();
+        let missing = s.root.join("memory").join("modes").join("apprendr.md");
+        assert_eq!(injection.warnings, [format!("mode of p not loaded: {} is missing", missing.display())]);
+        assert_eq!(injection.args.len(), 2, "the session still starts with its startup file");
+
+        s.memory_file("projets/p/claude.md", "---\nmode: ../global/rules\n---\n");
+        let injection = s.prepare();
+        assert!(injection.warnings[0].starts_with("mode of p not loaded: mode \"../global/rules\""), "{:?}", injection.warnings);
+        s.finish();
+    }
+
+    #[test]
+    fn a_closed_group_receives_no_mode() {
+        let s = setup("mode-closed");
+        s.memory_file("global/rules.md", "RULE");
+        s.memory_file("modes/deleguer.md", "DELEGATE");
+        s.memory_file("projets/p/claude.md", "---\naccounts: work\nmode: deleguer\n---\n");
+        prepare_closed(&s.memory, &s.data, "p", &s.project, &threshold(memory::WARNING_BYTES), AgentSet::ALL).unwrap();
+        let text = fs::read_to_string(s.data.join("startup").join("closed").join("p.md")).unwrap();
+        assert!(!text.contains("DELEGATE"), "{text}");
+        assert!(text.starts_with("RULE"));
         s.finish();
     }
 
