@@ -236,6 +236,38 @@ body {
   color: var(--faint-text);
 }
 
+/* Where an update is, or how it ended: cargo's errors keep their lines. */
+.update-state {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.update-state[hidden], .update-go[hidden] {
+  display: none;
+}
+
+.update-state.done {
+  color: var(--done);
+}
+
+.update-state.error {
+  color: var(--error);
+}
+
+.update-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-foot .update-hint {
+  margin: 0;
+}
+
 /* Cut short: the whole text is in its tooltip. Last in the bar, whatever order ui.json gives the
    other pieces (from -99 to 99). */
 #status {
@@ -957,7 +989,7 @@ input:focus, select:focus {
   border-color: var(--active);
 }
 
-#new-form button, #project-form button, #rename-form button, #away-form button, #hide-form button[type="submit"] {
+#new-form button, #project-form button, #rename-form button, #away-form button, #hide-form button[type="submit"], .update-go {
   justify-self: end;
   font-weight: 700;
   color: var(--on-active);
@@ -966,7 +998,7 @@ input:focus, select:focus {
   cursor: pointer;
 }
 
-#new-form button:disabled, #project-form button:disabled, #rename-form button:disabled, #away-form button:disabled {
+#new-form button:disabled, #project-form button:disabled, #rename-form button:disabled, #away-form button:disabled, .update-go:disabled {
   cursor: default;
   color: var(--faint);
   background: transparent;

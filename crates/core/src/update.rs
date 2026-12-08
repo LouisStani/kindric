@@ -18,11 +18,30 @@ pub struct Change {
 
 const MAIN: &str = "origin/main";
 
-/// Brings `origin/main` of `copy` up to date. Never asks for a password: an application has no
-/// terminal to type it in, git fails instead.
+/// Brings `origin/main` of `copy` up to date.
 pub fn fetch(copy: &Path) -> Result<(), String> {
     there(copy)?;
-    let args = ["fetch", "--quiet", "origin", "main"];
+    remote_git(copy, &["fetch", "--quiet", "origin", "main"])
+}
+
+/// Brings main of `copy` up to `origin/main`, only forward (decision 721). Refused when the copy
+/// is on another branch; git's own refusal (a file not committed in the way, main gone another
+/// way) is given as git says it.
+pub fn pull(copy: &Path) -> Result<(), String> {
+    there(copy)?;
+    let branch = git(copy, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|out| text(&out).trim().to_string()).unwrap_or_default();
+    if branch != "main" {
+        let on = if branch.is_empty() { "no branch" } else { branch.as_str() };
+        return Err(format!("{} is on {on}, not main: switch it to main to update", copy.display()));
+    }
+    // Not `git pull`: with the user's `pull.rebase` it would rebase instead of moving forward.
+    remote_git(copy, &["fetch", "--quiet", "origin", "main"])?;
+    git(copy, &["merge", "--ff-only", "--quiet", MAIN]).map(|_| ()).map_err(String::from)
+}
+
+/// Git that talks to `origin`: it never asks for a password, an application has no terminal to
+/// type it in.
+fn remote_git(copy: &Path, args: &[&str]) -> Result<(), String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(copy).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
     hide_console(&mut command);
@@ -31,7 +50,7 @@ pub fn fetch(copy: &Path) -> Result<(), String> {
         _ => format!("git could not be run: {error}"),
     })?;
     if !output.status.success() {
-        return Err(failure(copy, &args, &output).into());
+        return Err(failure(copy, args, &output).into());
     }
     Ok(())
 }
@@ -199,6 +218,37 @@ mod tests {
         assert_eq!(pull_number("Merge branch 'main' into x"), None);
         assert_eq!(pull_number("Merge pull request #x from y"), None);
         assert_eq!(pull_number("Merge pull request #4 into y"), None);
+    }
+
+    #[test]
+    fn pull_brings_main_forward() {
+        let root = origin_and_clone("pull");
+        let copy = root.join("copy");
+        merge_pull(&root.join("work"), 9, "New");
+        pull(&copy).unwrap();
+        assert_eq!(head(&copy), head(&root.join("work")));
+    }
+
+    #[test]
+    fn pull_refuses_another_branch() {
+        let root = origin_and_clone("branch");
+        let copy = root.join("copy");
+        setup_git(&copy, &["checkout", "-q", "-b", "atlas"]);
+        let error = pull(&copy).unwrap_err();
+        assert!(error.contains("is on atlas, not main"), "{error}");
+    }
+
+    #[test]
+    fn pull_gives_git_s_refusal_of_a_file_in_the_way() {
+        let root = origin_and_clone("dirty");
+        let copy = root.join("copy");
+        let before = head(&copy);
+        commit(&root.join("work"), "a.txt", "changed on main");
+        setup_git(&root.join("work"), &["push", "-q", "origin", "main"]);
+        fs::write(copy.join("a.txt"), "changed here, not committed").unwrap();
+        let error = pull(&copy).unwrap_err();
+        assert!(error.contains("a.txt"), "{error}");
+        assert_eq!(head(&copy), before);
     }
 
     /// The real copy: run by hand, `KINDRIC_COPY=<copy> KINDRIC_BUILT=<commit> cargo test -p

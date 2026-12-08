@@ -40,6 +40,7 @@ pub mod refresher;
 pub mod registry;
 pub mod registry_add;
 pub mod search;
+pub mod self_install;
 pub mod stats;
 pub mod steps;
 pub mod task_list;
