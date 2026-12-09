@@ -130,7 +130,7 @@ impl Runner {
     }
 
     fn start(&mut self, start: Start, sessions: &dyn Sessions) -> Result<(), String> {
-        let Kind::Agent { account, directory, prompt, output } = &start.kind else {
+        let Kind::Agent { account, agent, directory, prompt, output } = &start.kind else {
             let send = self.send_tools.clone();
             let home = self.home.clone();
             thread::spawn(move || {
@@ -146,7 +146,8 @@ impl Runner {
         if let Err(error) = workflow_output::assign(&self.root, &ticket, &assignment) {
             return self.run.finished(&start.block, Err(format!("kindric could not write the ticket of this turn: {error}")));
         }
-        let task = format!("{prompt}\n\n{}", workflow_output::instructions(&ticket, output));
+        let hand_over = agent.as_ref().map(|agent| format!("Hand this task to the agent `{agent}`, then give its result.\n\n")).unwrap_or_default();
+        let task = format!("{hand_over}{prompt}\n\n{}", workflow_output::instructions(&ticket, output));
         let told = match self.sessions.get(&start.block) {
             Some(session) => sessions.tell(session, &task).map(|()| session.clone()),
             None => {
@@ -236,14 +237,16 @@ mod tests {
             title: String::new(),
             kind: Kind::Agent {
                 account: None,
+                agent: None,
                 directory: "~".into(),
                 prompt: "Fix. Last tests: {{tests.output}}".into(),
                 output: vec![Field { name: "done".into(), kind: FieldKind::YesNo, description: String::new() }],
             },
             max_runs: 5,
+            position: None,
         };
         let home = std::env::temp_dir().display().to_string();
-        let tests = Block { id: "tests".into(), title: String::new(), kind: Kind::Script { command: command.into(), directory: home }, max_runs: 5 };
+        let tests = Block { id: "tests".into(), title: String::new(), kind: Kind::Script { command: command.into(), directory: home }, max_runs: 5, position: None };
         let again = Condition { field: "ok".into(), op: Op::Is, value: "false".into() };
         let links = vec![Link { from: "fix".into(), to: "tests".into(), condition: None }, Link { from: "tests".into(), to: "fix".into(), condition: Some(again) }];
         Workflow { name: "repair".into(), blocks: vec![fix, tests], links, max_parallel: DEFAULT_MAX_PARALLEL }

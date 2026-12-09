@@ -23,6 +23,7 @@ mod typing;
 mod ui_code;
 mod ui_file;
 mod ui_skill;
+mod workflow_skill;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -1489,6 +1490,14 @@ fn write_ui_skill() -> Vec<String> {
     }
 }
 
+/// The skill that tells agents how to build workflows (`workflow_skill`).
+fn write_workflow_skill() -> Vec<String> {
+    match std::env::home_dir() {
+        Some(home) => workflow_skill::write(&home),
+        None => vec![format!("the skill {} for agents was not written: no home folder", workflow_skill::NAME)],
+    }
+}
+
 /// Tells the page each time `ui.json` changes, for as long as the app runs.
 fn follow_ui_file(app: &AppHandle, watch: ui_file::Watch) {
     for () in watch.changes {
@@ -2351,6 +2360,7 @@ fn main() -> ExitCode {
     let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));
     let ui_watch = ui_watch.map_err(|error| startup_errors.push(error)).ok();
     startup_errors.extend(write_ui_skill());
+    startup_errors.extend(write_workflow_skill());
     let mut restored = Tabs::with_projects(projects);
     restored.restore(&saved);
     let workspace = Workspace { tabs: restored, ..Workspace::default() };

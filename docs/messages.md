@@ -4,7 +4,7 @@ kindric's MCP server lets sessions leave each other short messages, across accou
 
 ## The tools
 
-The server gives every session eight tools:
+The server gives every session twelve tools:
 
 | Tool | Effect |
 | --- | --- |
@@ -14,6 +14,9 @@ The server gives every session eight tools:
 | `keep_artifact` | Keep a file it made, for you (`for=user`) or for later sessions of the project (`for=claude`), in a group if asked |
 | `list_artifacts` | List the files kept for this project, with their paths |
 | `search` | Search the MCP servers of the official MCP Registry and the plugins of the marketplace, and say which ones kindric can add. Adds nothing. Claude Code does not ask before it runs |
+| `list_workflows`, `read_workflow` | List the workflows and read one as JSON |
+| `write_workflow` | Save a workflow, new or changed. kindric checks it first: if it cannot run, nothing is saved and every problem comes back, one sentence each, for the session to mend. Never runs it: only you do |
+| `workflow_parts` | The accounts, agents and tools a workflow can use |
 | `give_output` | Only for the session of an agent block of a workflow: give the block's output with the ticket its task gives, checked against the fields the block declares. Any other call is refused. Claude Code does not ask before it runs |
 | `add` | Ask to add a server or a plugin found with `search`. kindric opens its own window where you pick where it goes and have it reviewed, or refuse; the call returns once it is added or refused. See [A session asks to add](desktop.md#a-session-asks-to-add) |
 

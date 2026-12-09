@@ -46,6 +46,9 @@ pub struct Block {
     pub kind: Kind,
     #[serde(default = "default_max_runs")]
     pub max_runs: u32,
+    /// Where the page draws it, `[x, y]` on the canvas; none: the page places it (decision 751).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -55,6 +58,9 @@ pub enum Kind {
     Agent {
         #[serde(default)]
         account: Option<String>,
+        /// The agent of kindric's agents (A1) the session hands the task to; none: the session itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         directory: String,
         prompt: String,
         output: Vec<Field>,
@@ -165,6 +171,12 @@ fn references(text: &str) -> Result<Vec<&str>, String> {
         rest = &after[close + 2..];
     }
     Ok(names)
+}
+
+/// The problems of a workflow, each one a sentence the user (or the agent that wrote it) can act
+/// on; none: it can run.
+pub fn problems(workflow: &Workflow) -> Vec<String> {
+    check(workflow).err().unwrap_or_default()
 }
 
 /// The problems of a workflow, each one a sentence the user can act on, and which links go back.
@@ -785,9 +797,13 @@ impl Run {
     fn filled(&self, kind: &Kind) -> Kind {
         let fill = |text: &str| self.fill(text, false);
         match kind {
-            Kind::Agent { account, directory, prompt, output } => {
-                Kind::Agent { account: account.clone(), directory: directory.clone(), prompt: fill(prompt), output: output.clone() }
-            }
+            Kind::Agent { account, agent, directory, prompt, output } => Kind::Agent {
+                account: account.clone(),
+                agent: agent.clone(),
+                directory: directory.clone(),
+                prompt: fill(prompt),
+                output: output.clone(),
+            },
             // check refuses `{{…}}` in a command: the script reads its environment.
             Kind::Script { command, directory } => Kind::Script { command: command.clone(), directory: directory.clone() },
             Kind::Http { method, url, body } => Kind::Http { method: method.clone(), url: self.fill(url, true), body: fill(body) },
@@ -860,11 +876,11 @@ mod tests {
 
     fn agent(id: &str, prompt: &str, output: &[(&str, FieldKind)]) -> Block {
         let output = output.iter().map(|(name, kind)| field(name, *kind, "")).collect();
-        Block { id: id.into(), title: String::new(), kind: Kind::Agent { account: None, directory: "~/p".into(), prompt: prompt.into(), output }, max_runs: DEFAULT_MAX_RUNS }
+        Block { id: id.into(), title: String::new(), kind: Kind::Agent { account: None, agent: None, directory: "~/p".into(), prompt: prompt.into(), output }, max_runs: DEFAULT_MAX_RUNS, position: None }
     }
 
     fn script(id: &str, command: &str) -> Block {
-        Block { id: id.into(), title: String::new(), kind: Kind::Script { command: command.into(), directory: "~/p".into() }, max_runs: DEFAULT_MAX_RUNS }
+        Block { id: id.into(), title: String::new(), kind: Kind::Script { command: command.into(), directory: "~/p".into() }, max_runs: DEFAULT_MAX_RUNS, position: None }
     }
 
     fn link(from: &str, to: &str) -> Link {
@@ -1083,7 +1099,7 @@ mod tests {
 
     #[test]
     fn values_put_in_a_url_stay_one_value() {
-        let page = Block { id: "page".into(), title: String::new(), kind: Kind::Page { url: "https://x.org/?q={{input}}".into() }, max_runs: 1 };
+        let page = Block { id: "page".into(), title: String::new(), kind: Kind::Page { url: "https://x.org/?q={{input}}".into() }, max_runs: 1, position: None };
         let mut run = Run::new(flow(vec![page], vec![]), "a&b=c d/é").unwrap();
         assert_eq!(run.next_starts()[0].kind, Kind::Page { url: "https://x.org/?q=a%26b%3Dc%20d%2F%C3%A9".into() });
     }
