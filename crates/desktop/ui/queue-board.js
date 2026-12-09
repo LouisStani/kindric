@@ -6,6 +6,11 @@ import { permissionText } from "./overview-board.js";
 // How long an answer waits in the page before it leaves, so that z takes it back.
 export const UNDO_SECONDS = 5;
 
+// How long the keys that answer wait (decision 748): after the request in the middle changed by
+// itself (answered in its session, its hook gone), and after an answer sent, so that a key typed
+// twice does not answer the next request.
+export const KEYS_QUIET_MS = { changed: 1000, sent: 300 };
+
 // `requests` (overview.rs's Request) oldest first, those put off with « later » (`later`, request
 // ids in the order they were put off) at the end.
 export function queueOf(requests, later = []) {
@@ -72,12 +77,15 @@ export function canSetAside(request) {
   return request.kind === "ask";
 }
 
-// The option a digit key picks in `request`, an AskUserQuestion of one question: `key` "1" is the
-// first option; none for another key, another kind, or several questions.
-export function optionOfKey(request, key) {
+// What a digit key picks in `request`, an AskUserQuestion of one question: `key` "1" is the first
+// option, the digit after the last one « Other… » (`{ question, other: true }`); none for another
+// key, another kind, or several questions (picked with the mouse).
+export function choiceOfKey(request, key) {
   if (request.kind !== "question" || !Array.isArray(request.questions) || request.questions.length !== 1) return null;
   const number = Number.parseInt(key, 10);
-  const options = request.questions[0].options ?? [];
-  if (!Number.isInteger(number) || `${number}` !== key || number < 1 || number > options.length) return null;
-  return { question: request.questions[0].question, label: options[number - 1].label };
+  const question = request.questions[0];
+  const options = question.options ?? [];
+  if (!Number.isInteger(number) || `${number}` !== key || number < 1 || number > options.length + 1) return null;
+  if (number === options.length + 1) return { question: question.question, other: true };
+  return { question: question.question, label: options[number - 1].label, multiSelect: Boolean(question.multiSelect) };
 }

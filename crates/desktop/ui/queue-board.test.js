@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askedLine, canSetAside, handledOf, nextRound, optionOfKey, queueOf, saidOf } from "./queue-board.js";
+import { askedLine, canSetAside, choiceOfKey, handledOf, nextRound, queueOf, saidOf } from "./queue-board.js";
 
 const ask = (id, at, question = "Je fusionne ?") => ({ id, session_id: `s-${id}`, asked_at: at, kind: "ask", question, context: "c", from_reply: true });
 const permission = (id, at) => ({ id, session_id: `s-${id}`, asked_at: at, kind: "permission", tool: "Bash", input: { command: "cargo build", description: "Build" } });
@@ -47,13 +47,16 @@ test("only a request no hook waits for can be set aside", () => {
   assert.equal(canSetAside(choices("c", 1, [])), false);
 });
 
-test("a digit picks an option of a question asked alone", () => {
+test("a digit picks an option of a question asked alone, the one after the last opens other", () => {
   const one = choices("a", 1, [{ question: "Quel taux ?", options: [{ label: "0,5 %" }, { label: "0,8 %" }] }]);
-  assert.deepEqual(optionOfKey(one, "2"), { question: "Quel taux ?", label: "0,8 %" });
-  assert.equal(optionOfKey(one, "3"), null, "no third option");
-  assert.equal(optionOfKey(one, "0"), null);
-  assert.equal(optionOfKey(one, "x"), null);
+  assert.deepEqual(choiceOfKey(one, "2"), { question: "Quel taux ?", label: "0,8 %", multiSelect: false });
+  assert.deepEqual(choiceOfKey(one, "3"), { question: "Quel taux ?", other: true });
+  assert.equal(choiceOfKey(one, "4"), null, "nothing after other");
+  assert.equal(choiceOfKey(one, "0"), null);
+  assert.equal(choiceOfKey(one, "x"), null);
+  const many = choices("m", 1, [{ question: "Où ?", multiSelect: true, options: [{ label: "a" }] }]);
+  assert.deepEqual(choiceOfKey(many, "1"), { question: "Où ?", label: "a", multiSelect: true });
   const two = choices("b", 1, [{ question: "A ?", options: [{ label: "1" }] }, { question: "B ?", options: [{ label: "2" }] }]);
-  assert.equal(optionOfKey(two, "1"), null, "several questions: picked with the mouse");
-  assert.equal(optionOfKey(permission("c", 1), "1"), null);
+  assert.equal(choiceOfKey(two, "1"), null, "several questions: picked with the mouse");
+  assert.equal(choiceOfKey(permission("c", 1), "1"), null);
 });

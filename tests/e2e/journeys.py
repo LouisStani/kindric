@@ -1012,7 +1012,8 @@ class AnswerFromTheControlCenter(Journey):
                     "options": [{"label": "Red", "description": "Answer red"}, {"label": "Blue", "description": "Answer blue"}]}
         hook = asked_by_hook(session, "AskUserQuestion", {"questions": [question]})
         wait_until("the question in the middle", lambda: "Red or blue?" in texts(driver, ".control-stage .request-question"))
-        click_text(driver, ".control-stage .request button", "2 Blue")
+        click_text(driver, ".control-stage .request button.option .option-label", "Blue")
+        click_text(driver, ".control-stage .request-actions button", "send⏎")
         decided = decision_of(hook)
         self.assertEqual((decided["behavior"], decided["updatedInput"]["answers"]), ("allow", {"Red or blue?": "Blue"}))
         self.answered()

@@ -8,7 +8,6 @@ import {
   accountCards,
   ageText,
   allView,
-  answersInOneClick,
   canPrompt,
   changedOf,
   choicesAnswer,
@@ -35,7 +34,7 @@ import {
   tasksBadge,
   underLine,
 } from "./overview-board.js";
-import { UNDO_SECONDS, askedLine, canSetAside, handledOf, nextRound, optionOfKey, queueOf, saidOf } from "./queue-board.js";
+import { KEYS_QUIET_MS, UNDO_SECONDS, askedLine, canSetAside, choiceOfKey, handledOf, nextRound, queueOf, saidOf } from "./queue-board.js";
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -109,6 +108,11 @@ export class Overview {
     this.stageDetail = null;
     this.stageTimer = null;
     this.whole = new Set();
+    // The request shown stays while it waits (decision 748); when it leaves by itself, the keys
+    // that answer wait KEYS_QUIET_MS, so that a key meant for it does not answer the next one.
+    this.shownId = null;
+    this.movedByUser = false;
+    this.quietUntil = 0;
     // How many lines of the welcome list are left to do, and the key that shows them (452).
     this.setup = { count: 0, key: "" };
     this.onSetup = onSetup;
@@ -243,10 +247,20 @@ export class Overview {
     if (again) {
       again.focus();
       if (caret !== null && again instanceof HTMLInputElement) again.setSelectionRange(caret, caret);
+    } else if (focused?.closest(".control-stage")) {
+      // The request typed in or answered is gone: the next one's field takes the keyboard.
+      this.focusStage();
     } else if (focused) {
       // A button pressed is gone with the redraw: the keys still go to the control center.
       this.section.focus();
     }
+  }
+
+  // The field of the request in the middle if it has one, else the page.
+  focusStage() {
+    const field = this.main.querySelector(".control-stage .request-field");
+    if (field) field.focus();
+    else this.section.focus();
   }
 
   redraw() {
@@ -338,7 +352,13 @@ export class Overview {
     if (tab) actions.append(this.headFigures(tab, mine));
     const queue = this.queueIn(mine);
     this.round = nextRound(this.round, this.queueIn(view.loaded ? rows : []));
-    const current = queue[0] ?? null;
+    // The request of the row picked, else the one already shown while it waits, else the oldest.
+    const picked = this.selected ? queue.find((request) => request.session_id === this.selected) : null;
+    const kept = this.shownId ? queue.find((request) => request.id === this.shownId) : null;
+    const current = picked ?? kept ?? queue[0] ?? null;
+    if (this.shownId && current?.id !== this.shownId && !this.movedByUser) this.quietUntil = Date.now() + KEYS_QUIET_MS.changed;
+    this.movedByUser = false;
+    this.shownId = current?.id ?? null;
     const currentRow = current ? rows.find((row) => row.session_id === current.session_id) ?? null : null;
     this.current = currentRow ? current : null;
     this.followStage(currentRow?.session_id ?? null);
@@ -427,7 +447,7 @@ export class Overview {
     const aside = element("div", "stage-aside");
     if (canSetAside(request)) aside.append(this.keyButton("not a question", "x", () => this.setAside(request)));
     if (queue.length > 1) aside.append(this.keyButton("later", "l", () => this.putOff(request)));
-    if (row.short_id) aside.append(this.keyButton("open the session", "o", () => this.onOpen(row)));
+    if (row.short_id) aside.append(this.keyButton("open the session", "o", () => this.open(row)));
     ask.append(aside, this.thenLine(queue, rows));
     return ask;
   }
@@ -452,11 +472,14 @@ export class Overview {
         }),
       );
     }
+    // The words stay in the field until they reach the session: z or a failure gives them back.
     const send = () => {
       const text = (this.drafts.get(request.id) ?? "").trim();
       if (!text) return;
-      this.drafts.delete(request.id);
-      this.hold(request, text, () => this.onType(row, request, text));
+      this.hold(request, text, async () => {
+        await this.onType(row, request, text);
+        this.drafts.delete(request.id);
+      });
     };
     const field = this.field(request.id, "your answer…", () => {}, send);
     const actions = element("div", "request-actions answer");
@@ -514,15 +537,30 @@ export class Overview {
   // A request settled meanwhile (answered in its session) is not answered again.
   hold(request, said, deliver) {
     const row = this.last?.rows.find((each) => each.session_id === request.session_id);
-    const timer = setTimeout(() => {
-      this.held.delete(request.id);
-      const still = (this.requests.get(request.session_id) ?? []).some((each) => each.id === request.id);
-      if (still) this.send(request, deliver);
-      else this.redraw();
-    }, UNDO_SECONDS * 1000);
-    this.held.set(request.id, { request, label: row?.label ?? "the session", said, timer });
+    const timer = setTimeout(() => this.release(request.id), UNDO_SECONDS * 1000);
+    this.held.set(request.id, { request, label: row?.label ?? "the session", said, timer, deliver });
+    this.movedByUser = true;
+    this.quietUntil = Date.now() + KEYS_QUIET_MS.sent;
     this.redraw();
-    this.section.focus();
+    this.focusStage();
+  }
+
+  // The answer held for `id` leaves now, unless its request was settled meanwhile.
+  release(id) {
+    const entry = this.held.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.held.delete(id);
+    const still = (this.requests.get(entry.request.session_id) ?? []).some((each) => each.id === id);
+    if (still) this.send(entry.request, entry.deliver);
+    else this.redraw();
+  }
+
+  // Opening a session sends what is held for it first: words typed into its pane must not mix
+  // with an answer typed for the user a few seconds later.
+  open(row) {
+    for (const [id, entry] of [...this.held]) if (entry.request.session_id === row.session_id) this.release(id);
+    this.onOpen(row);
   }
 
   takeBack() {
@@ -530,19 +568,24 @@ export class Overview {
     if (!last) return;
     clearTimeout(last.timer);
     this.held.delete(last.request.id);
+    this.shownId = last.request.id;
+    this.movedByUser = true;
     this.redraw();
+    this.focusStage();
   }
 
   putOff(request) {
     this.later = [...this.later.filter((id) => id !== request.id), request.id];
+    this.shownId = null;
+    this.movedByUser = true;
     this.redraw();
-    this.section.focus();
+    this.focusStage();
   }
 
+  // Held as an answer is: z takes it back, since settling removes the question for good.
   setAside(request) {
     if (!canSetAside(request)) return;
-    this.send(request, () => this.onSetAside(request));
-    this.section.focus();
+    this.hold(request, "set aside, not a question", () => this.onSetAside(request));
   }
 
   // The detail of the session whose request shows is read when it shows, then every 3 s.
@@ -960,7 +1003,7 @@ export class Overview {
       }
       case "o":
         if (!row()?.short_id) return;
-        this.onOpen(row());
+        this.open(row());
         break;
       case "n": {
         const asking = this.askingInOrder();
@@ -993,9 +1036,12 @@ export class Overview {
     const request = this.current;
     if (!request) return false;
     const row = this.last?.rows.find((each) => each.session_id === request.session_id) ?? null;
-    const option = optionOfKey(request, event.key);
-    if (option && answersInOneClick(request.questions)) {
-      this.answer(request, { kind: "choices", answers: { [option.question]: option.label } });
+    const answering = ["a", "d", "x", "l"].includes(event.key) || /^[1-9]$/.test(event.key) || (event.key === "Enter" && request.kind === "question");
+    // The request just changed under the user's fingers: the key was meant for the one before.
+    if (answering && Date.now() < this.quietUntil) return true;
+    const choice = choiceOfKey(request, event.key);
+    if (choice) {
+      this.pickChoice(request, choice);
       return true;
     }
     switch (event.key) {
@@ -1012,6 +1058,11 @@ export class Overview {
         this.putOff(request);
         return true;
       case "Enter": {
+        if (request.kind === "question") {
+          const questions = Array.isArray(request.questions) ? request.questions : [];
+          this.sendChoices(request, questions, this.chosen.get(request.id) ?? new Map());
+          return true;
+        }
         if (this.selected) return false;
         const field = this.main.querySelector(".control-stage .request-field");
         if (!field) return false;
@@ -1020,11 +1071,33 @@ export class Overview {
       }
       case "o":
         if (this.selected || !row?.short_id) return false;
-        this.onOpen(row);
+        this.open(row);
         return true;
       default:
         return false;
     }
+  }
+
+  // A digit typed for a question asked alone: picks its option (a second one too when several may
+  // be picked), or opens « Other… »; ⏎ sends.
+  pickChoice(request, choice) {
+    if (!this.chosen.has(request.id)) this.chosen.set(request.id, new Map());
+    const chosen = this.chosen.get(request.id);
+    const otherKey = `${request.id}/0`;
+    if (choice.other) {
+      this.others.add(otherKey);
+      chosen.set(choice.question, this.drafts.get(otherKey) ?? "");
+      this.redraw();
+      this.section.querySelector(`[data-key="${CSS.escape(otherKey)}"]`)?.focus();
+      return;
+    }
+    const before = Array.isArray(chosen.get(choice.question)) ? chosen.get(choice.question) : [];
+    const after = choice.multiSelect
+      ? before.includes(choice.label) ? before.filter((label) => label !== choice.label) : [...before, choice.label]
+      : [choice.label];
+    chosen.set(choice.question, after);
+    this.others.delete(otherKey);
+    this.redraw();
   }
 
   // The sessions with a request, as "all" orders them.
@@ -1039,6 +1112,8 @@ export class Overview {
   // `scroll`: the arrows bring the row into view; a click leaves the page where it is.
   pick(sessionId, scroll = true) {
     this.selected = sessionId;
+    // A row that asks brings its request to the middle (decision 748): the user moved it.
+    this.movedByUser = true;
     this.followDetail();
     this.redraw();
     const picked = this.main.querySelector(`[data-session="${CSS.escape(sessionId)}"]`);
@@ -1050,7 +1125,6 @@ export class Overview {
     const questions = Array.isArray(request.questions) ? request.questions : [];
     if (!this.chosen.has(request.id)) this.chosen.set(request.id, new Map());
     const chosen = this.chosen.get(request.id);
-    const oneClick = answersInOneClick(questions);
     questions.forEach((question, index) => {
       block.append(element("p", "request-question", question.question));
       const options = element("div", "request-options");
@@ -1058,10 +1132,6 @@ export class Overview {
         const picked = chosen.get(question.question);
         const on = Array.isArray(picked) && picked.includes(option.label);
         const choice = button(on ? "option on" : "option", "", () => {
-          if (oneClick) {
-            this.answer(request, { kind: "choices", answers: { [question.question]: option.label } });
-            return;
-          }
           const before = Array.isArray(chosen.get(question.question)) ? chosen.get(question.question) : [];
           const after = question.multiSelect
             ? before.includes(option.label) ? before.filter((label) => label !== option.label) : [...before, option.label]
@@ -1070,32 +1140,31 @@ export class Overview {
           this.others.delete(`${request.id}/${index}`);
           this.redraw();
         });
-        choice.append(element("span", "option-number", `${number + 1}`), document.createTextNode(` ${option.label}`));
-        if (option.description) choice.title = option.description;
+        choice.append(element("span", "option-number", `${number + 1}`), element("span", "option-label", option.label));
+        if (option.description) choice.append(element("span", "option-why", option.description));
         options.append(choice);
       });
       const otherKey = `${request.id}/${index}`;
-      options.append(
-        button(this.others.has(otherKey) ? "option other on" : "option other", "Other…", () => {
+      const other = button(this.others.has(otherKey) ? "option other on" : "option other", "", () => {
           this.others.add(otherKey);
           chosen.set(question.question, this.drafts.get(otherKey) ?? "");
           this.redraw();
           this.section.querySelector(`[data-key="${CSS.escape(otherKey)}"]`)?.focus();
-        }),
-      );
+        });
+      const otherNumber = questions.length === 1 ? `${(question.options ?? []).length + 1}` : "";
+      other.append(element("span", "option-number", otherNumber), element("span", "option-label", "other…"));
+      options.append(other);
       block.append(options);
       if (this.others.has(otherKey)) {
         const field = this.field(otherKey, "your answer…", (text) => chosen.set(question.question, text), () => this.sendChoices(request, questions, chosen));
         block.append(field);
       }
     });
-    if (!oneClick) {
-      const actions = element("div", "request-actions");
-      const send = button("primary", "Send", () => this.sendChoices(request, questions, chosen));
-      send.disabled = choicesAnswer(questions, chosen) === null;
-      actions.append(send);
-      block.append(actions);
-    }
+    const actions = element("div", "request-actions");
+    const send = this.keyButton("send", "⏎", () => this.sendChoices(request, questions, chosen), "primary");
+    send.disabled = choicesAnswer(questions, chosen) === null;
+    actions.append(send);
+    block.append(actions);
   }
 
   sendChoices(request, questions, chosen) {

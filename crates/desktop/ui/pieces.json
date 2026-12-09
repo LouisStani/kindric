@@ -25,6 +25,7 @@
   "overview-head": {
     "title": { "selector": ".control-title", "order": 1, "what": "the name of the project, and its folder" },
     "summary": { "selector": ".control-summary", "order": 2, "what": "how many sessions work, wait or rest" },
+    "queue": { "selector": ".control-queue", "order": 2, "what": "while something needs the user, in place of the summary: a segment per request and which one shows" },
     "actions": { "selector": ".control-actions", "order": 3, "what": "the buttons and the project's figures" },
     "directory": { "selector": ".control-directory", "what": "the folder of the project, beside its name" },
     "new-session": { "selector": ".control-actions .new-session", "what": "the \"+ new session\" button" },

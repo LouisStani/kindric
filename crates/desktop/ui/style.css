@@ -4892,3 +4892,33 @@ span.groups-blocked {
     gap: 18px;
   }
 }
+
+/* Choices in the middle: one per line, its reason under it (decision 748). */
+.stage-ask .request-options {
+  display: grid;
+  gap: 6px;
+}
+
+.stage-ask .request button.option, .stage-ask button.option {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  justify-items: start;
+  padding: 8px 14px;
+  border-color: transparent;
+  background: var(--surface);
+  text-align: left;
+  white-space: normal;
+}
+
+.stage-ask button.option.on {
+  border-color: var(--waiting);
+}
+
+.option-label {
+  color: var(--text-strong);
+}
+
+.option-why {
+  grid-column: 2;
+  color: var(--faint-text);
+}
