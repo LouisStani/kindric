@@ -250,10 +250,11 @@ struct Created {
     directory: PathBuf,
 }
 
-fn start_session(account: String, directory: &str, name: &str, projects: &[Project]) -> Result<Created, String> {
+/// Starts a session; `automatic`: one of a workflow, which asks no permission (decision 754).
+fn start_session(account: String, directory: &str, name: &str, projects: &[Project], automatic: bool) -> Result<Created, String> {
     let home = std::env::home_dir().ok_or("HOME is not set")?;
     let directory = resolve_directory(directory, &home)?;
-    let request = Request { account, directory, name: name.trim().to_string() };
+    let request = Request { account, directory, name: name.trim().to_string(), automatic };
     // The state of the folder before the session, to tell later what the session changed.
     let recorded = changes::record(&request.directory);
     // Claude Code draws with the theme kindric keeps in step with the colours of the session's
@@ -295,7 +296,7 @@ impl From<String> for StartError {
 async fn new_session(app: AppHandle, shared: State<'_, Shared>, account: String, directory: String, name: String) -> Result<Created, StartError> {
     let _span = shared.trace.span("new_session");
     let projects = shared.workspace().tabs.projects();
-    let mut created = tauri::async_runtime::spawn_blocking(move || start_session(account, &directory, &name, &projects))
+    let mut created = tauri::async_runtime::spawn_blocking(move || start_session(account, &directory, &name, &projects, false))
         .await
         .map_err(|error| error.to_string())??;
     if let Err(error) = remember_account(&app, &shared, &created) {
@@ -1546,15 +1547,38 @@ fn workflow_last(shared: State<'_, Shared>, name: String) -> Option<String> {
     shared.passes.last(&name)
 }
 
+/// How often kindric looks for workflows due to start on their own.
+const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
+
+/// Starts the workflows that are due (decision 754), while the app runs; a start refused is tried
+/// again at the next look.
+fn start_scheduled_workflows(app: &AppHandle) {
+    loop {
+        if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
+            let shared = app.state::<Shared>();
+            for (name, input) in workflows::due_now(&root, &shared.passes, workflows::now_millis()) {
+                let _ = shared.passes.start(&root, &home, &name, &input, live_sessions(app));
+            }
+        }
+        std::thread::sleep(SCHEDULE_EVERY);
+    }
+}
+
+/// The last pass of each workflow started since the window opened, for the bar.
+#[tauri::command]
+fn workflow_passes(shared: State<'_, Shared>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(workflows::passes_for_bar(&workflows_root()?, &shared.passes.ids()))
+}
+
 #[tauri::command(async)]
 fn workflow_pass(id: String) -> Result<serde_json::Value, String> {
     workflows::pass_state(&workflows_root()?, &id)
 }
 
-/// The user's answer to a pause of the pass `id`: retry, skip or allow more of a block, or stop.
+/// Stops the pass `id`.
 #[tauri::command]
-fn workflow_answer(shared: State<'_, Shared>, id: String, answer: kindric_core::workflow_runner::Answer) -> Result<(), String> {
-    shared.passes.answer(&id, answer)
+fn workflow_stop(shared: State<'_, Shared>, id: String) -> Result<(), String> {
+    shared.passes.stop(&id)
 }
 
 /// Opens a session on `account` (None: the project's) that helps with the workflow `name`: it is
@@ -1597,7 +1621,7 @@ fn live_sessions(app: &AppHandle) -> workflows::Live {
                 Some(account) => account.to_string(),
                 None => account_for(&shared, &projects, directory)?,
             };
-            let created = start_session(account, directory, name, &projects)?;
+            let created = start_session(account, directory, name, &projects, true)?;
             Ok((created.account, created.short_id))
         }),
         type_into: Box::new(move |account, short_id, text| {
@@ -2554,7 +2578,8 @@ fn main() -> ExitCode {
             workflow_run,
             workflow_last,
             workflow_pass,
-            workflow_answer,
+            workflow_passes,
+            workflow_stop,
             workflow_ask,
             current_list,
             take_outbox,
@@ -2684,6 +2709,8 @@ fn main() -> ExitCode {
             refresher::spawn(true, move |update| publish(&handle, update));
             let handle = app.handle().clone();
             std::thread::spawn(move || keep_statistics(&handle));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || start_scheduled_workflows(&handle));
             if let Some(watch) = ui_watch {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || follow_ui_file(&handle, watch));

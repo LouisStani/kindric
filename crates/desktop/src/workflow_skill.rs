@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kindric_core::workflow::{DEFAULT_MAX_PARALLEL, DEFAULT_MAX_RUNS};
+use kindric_core::workflow::{DEFAULT_MAX_PARALLEL, DEFAULT_MAX_RUNS, MIN_EVERY_MINUTES};
 
 use crate::ui_skill;
 
@@ -29,10 +29,10 @@ A workflow is a graph. Each block is an **agent** (it runs in its own session an
 
 ## How to work
 
-1. Ask what the workflow is for, what starts it (the text typed when it is run: `{{{{input}}}}`) and what should come out, if the user did not say.
+1. Ask what the workflow is for, what starts it (by hand, with the text typed at run as `{{{{input}}}}`, or on its own every so often: `schedule`) and what should come out, if the user did not say.
 2. Call `workflow_parts`: the accounts an agent block can run on, the agents a block can hand its task to, what tools give back. Ask the user which account when it matters.
 3. Write the whole workflow with `write_workflow`. If kindric refuses it, every problem comes back in one sentence: mend them all and write it again. Change an existing one with `read_workflow` first: the user may have moved or changed blocks in the page.
-4. Tell the user it is in kindric's workflows page. **Never run it, and never ask to**: running opens sessions and spends the user's usage, the user starts it.
+4. Tell the user it is in kindric's workflows page. **Never run it, and never ask to**: running opens sessions and spends the user's usage, the user starts it or gives it a schedule.
 
 ## Rules for a good workflow
 
@@ -69,6 +69,7 @@ A workflow is a graph. Each block is an **agent** (it runs in its own session an
 - `{{{{input}}}}` and `{{{{block.field}}}}` go in a prompt, a URL (encoded there) or a body. A block reads only blocks some links lead from to it, loops included, and its own last output.
 - `position`: `[x, y]` on the page's canvas; leave it out, kindric places new blocks and keeps the user's places.
 - `max_runs` per block, `max_parallel` per workflow: optional.
+- `schedule`, optional: `{{ "every_minutes": 60, "input": "main" }}` and kindric starts the workflow on its own every 60 minutes (at least {MIN_EVERY_MINUTES}) while the app runs, never twice at once, with that text as `{{{{input}}}}`. A workflow is an automation: no one watches it, its sessions ask no permission.
 
 ## Links, conditions, loops
 
@@ -76,7 +77,7 @@ A workflow is a graph. Each block is an **agent** (it runs in its own session an
 - The first block always starts, and so does every block no link leads to.
 - A block with several links coming in waits for each of them; a link whose condition is false, or whose block was skipped, counts as skipped. A block all of whose links are skipped is skipped.
 - A link that goes back to an earlier block is a **loop**: that block runs again, in the same session for an agent, then what follows it. In the example, `fix` → `tests` runs the tests again until they pass, at most 3 times for `fix`.
-- When a block fails (a tool that cannot run, a session that stops without its output) or reaches `max_runs`, the workflow waits for the user.
+- A workflow never waits for the user. A block that fails (a tool that cannot run, a session that stops without its output) runs again while its `max_runs` allows, then fails, and the blocks only it leads to are skipped; the rest goes on. A loop ends when its block has run `max_runs` times.
 "#
     )
 }
