@@ -404,11 +404,9 @@ class OverviewArrangedByUiFile(Journey):
 
     def shape(self) -> dict[str, Any]:
         return dict(self.driver.script("""const box = (css) => document.querySelector(css)?.getBoundingClientRect();
-          const account = document.querySelector('article.control-row .row-account');
-          return { account: account ? getComputedStyle(account).display : 'missing', side: box('.control-side').width,
-            actionsFirst: box('.control-actions').top < box('.control-title').top,
-            accountsFirst: box('.control-side-title').top < box('.control-projects').top,
-            name: box('article.control-row .row-name').left }"""))
+          const display = (css) => { const found = document.querySelector(css); return found ? getComputedStyle(found).display : 'missing'; };
+          return { account: display('article.control-row .row-account'), limits: display('.control-limits'),
+            projectsFirst: box('.control-projects').top < box('.control-title').top }"""))
 
     def test_hidden_wider_reordered_refused_and_back(self) -> None:
         driver = self.driver
@@ -416,20 +414,19 @@ class OverviewArrangedByUiFile(Journey):
         wait_until("the control center", lambda: not overview_hidden(driver))
         wait_until("the row of the session", lambda: texts(driver, "article.control-row .row-name") == ["alpha"])
         before = self.shape()
-        self.assertEqual((before["side"], before["actionsFirst"], before["accountsFirst"]), (250, False, False))
+        self.assertEqual((before["projectsFirst"], before["limits"] == "none"), (False, False))
         self.assertNotEqual(before["account"], "none")
 
-        self.write({"overview": {"side": {"width": 180}}, "overview-row": {"account": {"shown": False}},
-                    "overview-head": {"actions": {"order": 0}}, "overview-side": {"accounts": {"order": 0}}})
-        wait_until("the page arranged", lambda: self.shape()["side"] == 180 or None)
+        self.write({"overview-row": {"account": {"shown": False}},
+                    "overview-head": {"limits": {"shown": False}, "projects": {"order": 0}}})
+        wait_until("the page arranged", lambda: self.shape()["projectsFirst"] or None)
         arranged = self.shape()
-        self.assertEqual((arranged["account"], arranged["actionsFirst"], arranged["accountsFirst"]), ("none", True, True))
-        self.assertEqual(arranged["name"] - before["name"], -70, "the rows follow the narrower column, the name keeps its column")
+        self.assertEqual((arranged["account"], arranged["limits"]), ("none", "none"))
         driver.screenshot(os.path.join(OUT, "OverviewArrangedByUiFile-arranged.png"))
 
         self.write({"overview-row": {"account": {"order": 1}}})
         wait_until("the refusal said", lambda: "keeps its place" in driver.text(driver.find("#status")) or None)
-        self.assertEqual(self.shape()["side"], 180, "a refused file leaves the page as it was")
+        self.assertTrue(self.shape()["projectsFirst"], "a refused file leaves the page as it was")
 
         os.remove(UI_FILE)
         wait_until("the page as it was", lambda: self.shape() == before or None)
@@ -861,7 +858,7 @@ class ControlCenter(Journey):
         wait_until("the control center", lambda: not overview_hidden(driver))
         wait_until("a row per session", lambda: sorted(texts(driver, "article.control-row .row-name")) == ["alpha", "beta"])
         self.assertIn("project", texts(driver, ".control-project-name"))
-        self.assertIn("work", texts(driver, ".account-head strong"))
+        self.assertIn("work", texts(driver, ".control-limit .limit-name"))
 
         click_text(driver, ".control-project .control-project-name", "project")
         wait_until("the project's head", lambda: texts(driver, ".control-head h1") == ["project"])
@@ -975,17 +972,18 @@ def decision_of(hook: subprocess.Popen[str]) -> dict[str, Any]:
 
 
 class AnswerFromTheControlCenter(Journey):
-    """What a session asks is answered from its row, without opening it: a permission (Allow,
-    then Deny), a question of AskUserQuestion (one click on an option), and a `kindric ask`, whose
-    answer is typed into the session with the question recalled (336)."""
+    """What a session asks is answered from the middle of the control center, one request at a
+    time, without opening it (336, 741): a permission (allow, then deny), a question of
+    AskUserQuestion (one click on an option), and a `kindric ask`, whose answer is typed into the
+    session with the question recalled. An answer leaves after the 5 s in which z takes it back."""
 
     started = [("asks", "a task that asks work:0")]
 
     def requests(self) -> list[str]:
-        return texts(self.driver, "article.control-row .request")
+        return texts(self.driver, ".control-stage .request")
 
     def answered(self) -> None:
-        wait_until("the request gone from the row", lambda: self.requests() == [] or None)
+        wait_until("the request gone from the middle", lambda: self.requests() == [] or None)
 
     def test_permission_question_and_ask(self) -> None:
         driver = self.driver
@@ -996,22 +994,23 @@ class AnswerFromTheControlCenter(Journey):
         session = session_id_of("asks")
 
         hook = asked_by_hook(session, "Bash", {"command": "touch e2e-made.txt", "description": "Create a file"})
-        wait_until("the command alone in the row", lambda: any("touch e2e-made.txt" in text for text in texts(driver, "article.control-row .request-command")))
-        click_text(driver, "article.control-row .request button", "Allow")
+        wait_until("the command in the middle", lambda: any("touch e2e-made.txt" in text for text in texts(driver, ".control-stage .request-command")))
+        click_text(driver, ".control-stage .request-actions button", "allowa")
         self.assertEqual(decision_of(hook)["behavior"], "allow")
         self.answered()
 
         hook = asked_by_hook(session, "Bash", {"command": "rm -r build", "description": "Remove the build"})
-        wait_until("the second command in the row", lambda: any("rm -r build" in text for text in texts(driver, "article.control-row .request-command")))
-        click_text(driver, "article.control-row .request button", "Deny")
+        wait_until("the second command in the middle", lambda: any("rm -r build" in text for text in texts(driver, ".control-stage .request-command")))
+        click_text(driver, ".control-stage .request-actions button", "denyd")
         self.assertEqual(decision_of(hook)["behavior"], "deny")
         self.answered()
 
         question = {"question": "Red or blue?", "header": "Color", "multiSelect": False,
                     "options": [{"label": "Red", "description": "Answer red"}, {"label": "Blue", "description": "Answer blue"}]}
         hook = asked_by_hook(session, "AskUserQuestion", {"questions": [question]})
-        wait_until("the question in the row", lambda: "Red or blue?" in texts(driver, "article.control-row .request-question"))
-        click_text(driver, "article.control-row .request button", "2 Blue")
+        wait_until("the question in the middle", lambda: "Red or blue?" in texts(driver, ".control-stage .request-question"))
+        click_text(driver, ".control-stage .request button.option .option-label", "Blue")
+        click_text(driver, ".control-stage .request-actions button", "send⏎")
         decided = decision_of(hook)
         self.assertEqual((decided["behavior"], decided["updatedInput"]["answers"]), ("allow", {"Red or blue?": "Blue"}))
         self.answered()
@@ -1019,7 +1018,7 @@ class AnswerFromTheControlCenter(Journey):
         asked = subprocess.run(["kindric", "ask", "Keep the old routes?", "They have no callers left. I keep writing the tests meanwhile."],
                                cwd=PROJECT, capture_output=True, text=True, timeout=10, env={**os.environ, "CLAUDE_CODE_SESSION_ID": session})
         self.assertEqual(asked.returncode, 0, asked.stderr)
-        field = wait_until("the ask's field in the row", lambda: driver.find_all("article.control-row .request.is-ask .request-field") or None)
+        field = wait_until("the ask's field in the middle", lambda: driver.find_all(".control-stage .request.is-ask .request-field") or None)
         driver.type_into(field[0], "keep them" + ENTER)
         typed = 'Answer to your question "Keep the old routes?": keep them'
         try:
@@ -1037,7 +1036,7 @@ class HookGoneLeavesTheOverview(Journey):
     started = [("asks", "a task that asks work:0")]
 
     def requests(self) -> list[str]:
-        return texts(self.driver, "article.control-row .request")
+        return texts(self.driver, ".control-stage .request")
 
     def test_waiting_hook_stays_killed_hook_goes(self) -> None:
         driver = self.driver
@@ -1046,7 +1045,7 @@ class HookGoneLeavesTheOverview(Journey):
         wait_until("the control center", lambda: not overview_hidden(driver))
         wait_until("the session's row", lambda: texts(driver, "article.control-row .row-name") == ["asks"])
         hook = asked_by_hook(session_id_of("asks"), "Bash", {"command": "touch e2e-made.txt", "description": "Create a file"})
-        wait_until("the command in the row", lambda: any("touch e2e-made.txt" in text for text in texts(driver, "article.control-row .request-command")))
+        wait_until("the command in the middle", lambda: any("touch e2e-made.txt" in text for text in texts(driver, ".control-stage .request-command")))
         # Longer than the 10 s after which a request nobody touches is taken for gone.
         time.sleep(13)
         self.assertEqual(len(self.requests()), 1, "the hook still waits: the request stays")
@@ -1054,7 +1053,7 @@ class HookGoneLeavesTheOverview(Journey):
 
         hook.kill()
         hook.wait()
-        wait_until("the request gone from the row", lambda: self.requests() == [] or None, timeout=20)
+        wait_until("the request gone from the middle", lambda: self.requests() == [] or None, timeout=20)
         self.assertEqual(overview_requests(), [], "its file goes too")
         wait_until("nothing needs you", lambda: texts(driver, "h2.control-group.is-need") == [] or None, timeout=10)
 
@@ -1073,7 +1072,7 @@ class AskLeavesWhenHidden(Journey):
         self.assertEqual(asked.returncode, 0, asked.stderr)
         driver.press(CONTROL, SHIFT, "0")
         wait_until("the control center", lambda: not overview_hidden(driver))
-        wait_until("the question in the row", lambda: driver.find_all("article.control-row .request.is-ask") or None)
+        wait_until("the question in the middle", lambda: driver.find_all(".control-stage .request.is-ask") or None)
         self.assertEqual(len(overview_requests()), 1)
 
         driver.press(CONTROL, SHIFT, "1")
@@ -1087,7 +1086,7 @@ class AskLeavesWhenHidden(Journey):
 
         driver.press(CONTROL, SHIFT, "0")
         wait_until("the control center again", lambda: not overview_hidden(driver))
-        wait_until("no question left in the page", lambda: driver.find_all("article.control-row .request") == [] or None, timeout=10)
+        wait_until("no question left in the page", lambda: driver.find_all(".control-stage .request") == [] or None, timeout=10)
 
 
 class SetupLeftWithSessions(Journey):
@@ -1247,18 +1246,18 @@ class QuestionOfTheReply(Journey):
 
         turn_end(session, "blocked", "Which colour for the buttons?", "The menu is ready.\n\nWhich colour for the buttons?")
         question_check(session)
-        wait_until("the question in the row", lambda: texts(driver, "article.control-row .request.is-ask .request-question") == ["Which colour for the buttons?"])
-        self.assertEqual(texts(driver, "article.control-row .request.is-ask .request-context"), ["The menu is ready."])
+        wait_until("the question in the middle", lambda: texts(driver, ".control-stage .request.is-ask .request-question") == ["Which colour for the buttons?"])
+        self.assertEqual(texts(driver, ".control-stage .request.is-ask .request-context"), ["The menu is ready."])
         self.assertEqual(texts(driver, "article.control-row .row-badge.keeps"), [], "its turn is over: it does not work meanwhile")
         question_check(session)
         self.assertEqual(len(overview_requests()), 1, "asked once")
         driver.screenshot(os.path.join(OUT, "QuestionOfTheReply-asked.png"))
 
-        field = wait_until("the answer field", lambda: driver.find_all("article.control-row .request.is-ask .request-field") or None)
+        field = wait_until("the answer field", lambda: driver.find_all(".control-stage .request.is-ask .request-field") or None)
         driver.type_into(field[0], "orange" + ENTER)
         typed = 'Answer to your question "Which colour for the buttons?": orange'
         wait_until("the answer typed into the session", lambda: prompts_of(session["sessionId"])[-1:] == [typed], timeout=30)
-        wait_until("the request gone from the row", lambda: texts(driver, "article.control-row .request") == [] or None)
+        wait_until("the request gone from the middle", lambda: texts(driver, ".control-stage .request") == [] or None)
 
 
 ISOLATED = "solo"
@@ -2935,7 +2934,7 @@ class CodexSessionsInKindric(Journey):
         with open(os.path.join(CODEX_ACCOUNT_DIR, "hooks.json"), encoding="utf-8") as file:
             hooks = json.load(file)["hooks"]
         commands = sorted({hook["command"].split()[-1] for groups in hooks.values() for group in groups for hook in group["hooks"]})
-        self.assertEqual(commands, ["away-hook", "overview-start", "unread"])
+        self.assertEqual(commands, ["away-hook", "guard-hook", "manage-start", "overview-start", "unread"])
         self.assertTrue(os.path.exists(os.path.join(CODEX_ACCOUNT_DIR, ".kindric-hooks-trusted")), "Codex was not asked to trust them")
 
         open_from_bar(driver, "codex-busy")
@@ -2947,10 +2946,12 @@ class CodexSessionsInKindric(Journey):
         self.assertEqual([turn["status"] for turn in busy.get("turns", [])], ["completed", "interrupted"])
 
         driver.press(CONTROL, SHIFT, "0")
-        card = """const card = [...document.querySelectorAll('.account-card')].find((card) => card.querySelector('strong').textContent === 'cx');
-          return card ? [...card.querySelectorAll('.account-line > span:first-child, .account-percent, .account-note')].map((part) => part.textContent) : [];"""
-        wait_until("the limit of cx on its card", lambda: driver.script(card)[:2] == ["30d", "12%"] or None)
-        self.assertTrue(driver.script(card)[2].startswith("30d resets on "), driver.script(card))
+        limit = """const limit = [...document.querySelectorAll('.control-limit')].find((each) => each.querySelector('.limit-name').textContent === 'cx');
+          return limit ? [limit.querySelector('.limit-percent')?.textContent ?? '', limit.title] : [];"""
+        wait_until("the limit of cx in the head", lambda: driver.script(limit)[:1] == ["12%"] or None)
+        title = driver.script(limit)[1]
+        self.assertIn("30d 12%", title)
+        self.assertIn("30d resets on ", title)
         idle = self.THREADS[0]["id"]
         wait_until("codex-idle in the control center", lambda: driver.find(f"[data-key='row/{idle}']"))
         picked = "return document.querySelector('.control-row.selected')?.dataset.session ?? null"
@@ -2966,13 +2967,13 @@ class CodexSessionsInKindric(Journey):
 
         driver.press(ESCAPE)
         asking = self.THREADS[1]["id"]
-        command = wait_until("the command codex-asks asks to run", lambda: driver.text(driver.find(f"[data-key='row/{asking}'] .request-command")))
-        self.assertEqual(command, "$ rm -rf build")
+        command = wait_until("the command codex-asks asks to run", lambda: driver.text(driver.find(".control-stage .request-command")))
+        self.assertTrue(command.startswith("$ rm -rf build"), command)
         driver.press("n")
         wait_until("codex-asks picked, the session that asks", lambda: driver.script(picked) == asking or None)
         driver.press("a")
         wait_until("the approval given to Codex", lambda: (codex_thread("codex-asks") or {}).get("decision") == "accept" or None)
-        wait_until("the question gone from the row of codex-asks", lambda: not driver.find_all(f"[data-key='row/{asking}'] .request-command") or None)
+        wait_until("the question of codex-asks gone from the middle", lambda: not driver.find_all(".control-stage .request-command") or None)
 
         driver.press(CONTROL, ",")
         wait_until("the settings", lambda: dialog_open(driver, "settings"))
@@ -3040,7 +3041,7 @@ class ControlCenterKeysAndPromptAll(Journey):
         driver.press(ESCAPE)
         wait_until("all projects", lambda: self.heading() == ["all projects"] or None)
         hook = asked_by_hook(session_id_of("beta"), "Bash", {"command": "make", "description": "Build"})
-        wait_until("beta's permission in its row", lambda: any("make" in text for text in texts(driver, "article.control-row .request-command")) or None)
+        wait_until("beta's permission in the middle", lambda: any("make" in text for text in texts(driver, ".control-stage .request-command")) or None)
         driver.press("n")
         wait_until("beta picked", lambda: self.picked() == ["beta"] or None)
         driver.press("a")
@@ -3286,10 +3287,12 @@ class ControlCenterFigures(Journey):
         driver.press(CONTROL, SHIFT, "0")
         wait_until("the control center", lambda: not overview_hidden(driver))
         click_text(driver, ".control-project .control-project-name", "project")
-        wait_until("the account's limits", lambda: texts(driver, ".account-card .account-percent") == ["85%", "30%"] or None)
-        self.assertTrue(driver.script("return document.querySelector('.account-card').classList.contains('hot')"), "past 80 % and not framed")
-        self.assertTrue(any(note.startswith("5h resets at ") for note in texts(driver, ".account-card .account-note")))
-        self.assertEqual(texts(driver, ".account-card .account-provider"), ["claude"], "the card names where the model comes from (417)")
+        wait_until("the account's first limit in the head", lambda: texts(driver, ".control-limit .limit-percent") == ["85%"] or None)
+        self.assertTrue(driver.script("return document.querySelector('.control-limit').classList.contains('hot')"), "past 80 % and not marked")
+        title = driver.script("return document.querySelector('.control-limit').title")
+        self.assertIn("30%", title, "the other limit in the tooltip")
+        self.assertIn("5h resets at ", title)
+        self.assertIn(" · claude · ", title, "where the model comes from (417)")
         wait_until("alpha's context", lambda: self.cell("alpha", ".row-ctx") == "ctx42%" or None)
         self.assertEqual(self.cell("beta", ".row-ctx"), "ctx—")
 
@@ -3928,7 +3931,7 @@ class ProjectLeftOutOfAll(Journey):
 
         hook = asked_by_hook(session_id_of("asks"), "Bash", {"command": "touch e2e-made.txt", "description": "Create a file"})
         # The page reads the requests every second, after the list says the session asks.
-        wait_until("the command in the row", lambda: any("touch e2e-made.txt" in text for text in texts(driver, "article.control-row .request-command")))
+        wait_until("the command in the middle", lambda: any("touch e2e-made.txt" in text for text in texts(driver, ".control-stage .request-command")))
         self.click_dot("project")
         wait_until("the project left out", lambda: in_all_toggle(driver, "project") == "false")
         wait_until("only what needs you left in all", lambda: self.all_rows() == ["asks"])
@@ -3937,7 +3940,7 @@ class ProjectLeftOutOfAll(Journey):
         self.assertEqual(kept_out_of_all(), ["project"])
         driver.screenshot(os.path.join(OUT, "ProjectLeftOutOfAll-out.png"))
 
-        click_text(driver, "article.control-row .request button", "Allow")
+        click_text(driver, ".control-stage .request-actions button", "allowa")
         self.assertEqual(decision_of(hook)["behavior"], "allow")
         wait_until("all empty, saying why", lambda: self.all_rows() == [] and any("left out of all" in text for text in texts(driver, ".control-body .overview-note")))
 

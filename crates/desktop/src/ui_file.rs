@@ -18,7 +18,7 @@ pub const FILE: &str = "ui.json";
 const PIECES: &str = include_str!("../ui/pieces.json");
 
 /// What a piece may take.
-const OPTIONS: [&str; 3] = ["shown", "order", "width"];
+const OPTIONS: [&str; 2] = ["shown", "order"];
 
 /// `order` goes from -ORDER_LIMIT to ORDER_LIMIT.
 const ORDER_LIMIT: i64 = 99;
@@ -33,9 +33,6 @@ pub struct Spec {
     /// fixed place (a column of a row), which can only hide.
     #[serde(default)]
     pub order: Option<i64>,
-    /// The smallest and largest width it may take, in pixels; none for a piece of its own size.
-    #[serde(default)]
-    pub width: Option<[i64; 2]>,
     /// What it is, for the skill.
     pub what: String,
     /// It tells the user that something waits or went wrong: it moves, it never hides (645).
@@ -66,8 +63,6 @@ pub struct Piece {
     pub selector: String,
     pub shown: bool,
     pub order: Option<i64>,
-    /// Pixels; none keeps the page's own width.
-    pub width: Option<i64>,
 }
 
 /// Every piece with what applies to it: the page sets them all, so a line removed from the file
@@ -82,7 +77,7 @@ impl Ui {
         let zones = zones
             .iter()
             .map(|(zone, pieces)| {
-                let pieces = pieces.iter().map(|(name, spec)| (name.clone(), Piece { selector: spec.selector.clone(), shown: true, order: spec.order, width: None })).collect();
+                let pieces = pieces.iter().map(|(name, spec)| (name.clone(), Piece { selector: spec.selector.clone(), shown: true, order: spec.order })).collect();
                 (zone.clone(), pieces)
             })
             .collect();
@@ -137,14 +132,6 @@ pub fn parse(json: &str) -> Result<Ui, String> {
                             format!("{FILE}: {zone}.{name}.order must be a whole number from -{ORDER_LIMIT} to {ORDER_LIMIT}, not {value}")
                         })?;
                         piece.order = Some(order);
-                    },
-                    "width" => {
-                        let [least, most] = spec.width.ok_or_else(|| format!("{FILE}: {zone}.{name} has no width to set: remove its \"width\""))?;
-                        let width = value
-                            .as_i64()
-                            .filter(|width| (least..=most).contains(width))
-                            .ok_or_else(|| format!("{FILE}: {zone}.{name}.width must be a whole number of pixels from {least} to {most}, not {value}"))?;
-                        piece.width = Some(width);
                     },
                     _ => return Err(unknown(&format!("option of {zone}.{name}"), option, &OPTIONS)),
                 }
@@ -247,16 +234,14 @@ mod tests {
     }
 
     #[test]
-    fn a_width_only_for_a_piece_that_takes_one_and_within_its_limits() {
-        let ui = parse(r#"{"overview": {"side": {"width": 200}}}"#).unwrap();
-        assert_eq!(ui.piece("overview", "side").unwrap().width, Some(200));
-        assert_eq!(parse("{}").unwrap().piece("overview", "side").unwrap().width, None);
-        for json in [r#"{"overview": {"side": {"width": 159}}}"#, r#"{"overview": {"side": {"width": 601}}}"#, r#"{"overview": {"side": {"width": "200px"}}}"#] {
-            let refused = parse(json).unwrap_err();
-            assert!(refused.contains("from 160 to 600"), "{refused}");
-        }
-        let none = parse(r#"{"overview": {"hint": {"width": 300}}}"#).unwrap_err();
-        assert!(none.contains("overview.hint has no width"), "{none}");
+    fn the_left_column_and_its_width_are_gone() {
+        let side = parse(r#"{"overview": {"side": {"shown": false}}}"#).unwrap_err();
+        assert!(side.contains("\"side\"") && side.contains("known: "), "{side}");
+        let zone = parse(r#"{"overview-side": {}}"#).unwrap_err();
+        assert!(zone.contains("\"overview-side\""), "{zone}");
+        let width = parse(r#"{"overview": {"hint": {"width": 300}}}"#).unwrap_err();
+        assert!(width.contains("\"width\"") && width.contains("shown, order"), "{width}");
+        assert!(parse(r#"{"overview-head": {"projects": {"order": 0}, "limits": {"shown": false}, "add-project": {"shown": false}}}"#).is_ok());
     }
 
     #[test]
@@ -273,7 +258,7 @@ mod tests {
         let name = parse(r#"{"bar": {"overveiw": {"shown": false}}}"#).unwrap_err();
         assert!(name.contains("\"overveiw\"") && name.contains("overview, tabs, chips, brand, update, status"), "{name}");
         let option = parse(r#"{"bar": {"tabs": {"hidden": true}}}"#).unwrap_err();
-        assert!(option.contains("\"hidden\"") && option.contains("shown, order, width"), "{option}");
+        assert!(option.contains("\"hidden\"") && option.contains("shown, order"), "{option}");
     }
 
     #[test]
@@ -355,9 +340,6 @@ mod tests {
                     assert!(found, "{zone}.{name}: {token} of {selector} is not on the page");
                 }
                 assert!(!spec.what.is_empty() && spec.order.is_none_or(|order| order.abs() <= 100), "{zone}.{name}");
-                if let Some([least, most]) = spec.width {
-                    assert!(0 < least && least < most, "{zone}.{name}");
-                }
             }
         }
     }
