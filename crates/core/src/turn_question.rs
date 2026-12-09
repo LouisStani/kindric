@@ -33,8 +33,10 @@ fn non_empty(text: Option<&str>) -> Option<&str> {
 }
 
 /// The question of the turn that just ended and its context: only when the last line of the
-/// timeline is the end of that turn (it has the reply's text; the user's messages have none) and
-/// Claude Code classed it `blocked`.
+/// timeline is the end of that turn (it has the reply's text; the user's messages have none),
+/// Claude Code classed it `blocked`, and the reply ends with a question (decision 734): a report
+/// that ends with what is left to do is no question, though Claude Code classes it `blocked` too.
+/// The question is Claude Code's `detail` when it is one, else the reply's last line.
 pub fn blocked_question(timeline_tail: &str) -> Option<(String, String)> {
     let last = timeline_tail.lines().rev().find(|line| !line.trim().is_empty())?;
     let entry: Entry = serde_json::from_str(last).ok()?;
@@ -42,12 +44,14 @@ pub fn blocked_question(timeline_tail: &str) -> Option<(String, String)> {
     if entry.state.as_deref() != Some("blocked") {
         return None;
     }
-    let question = non_empty(entry.detail.as_deref()).map_or_else(|| last_line(text), str::to_string);
+    let last_line = readable_lines(text).pop().filter(|line| ends_with_question(line))?;
+    let question = non_empty(entry.detail.as_deref()).filter(|detail| ends_with_question(detail)).map_or(last_line, str::to_string);
     Some((one_line(&question), context_of(text, &question)))
 }
 
-fn last_line(text: &str) -> String {
-    text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or(text).trim().to_string()
+/// Whether `line` ends with a question mark, before the marks that may close it (`**`, `)`, `»`…).
+fn ends_with_question(line: &str) -> bool {
+    line.trim_end_matches(|character: char| character.is_whitespace() || "*_`)]»\"'".contains(character)).ends_with(['?', '？'])
 }
 
 /// The end of `text` without the question it ends with, line by line as the page shows it: no code
@@ -181,17 +185,42 @@ fn after_target(target: &str) -> Option<&str> {
     None
 }
 
-/// The request for the overview, for `input` (the JSON Claude Code gives a Stop hook) and the end
-/// of the session's timeline. None when the turn asks nothing, when the session already has a
-/// request in `pending` (a `kindric ask` it made itself, or the question of a stop before), or
-/// while the user is away from it (marks in `away_root`): it decides alone then.
-pub fn request_for(input: &str, timeline_tail: &str, pending: &[Request], away_root: &Path, now_millis: u128) -> Option<Request> {
-    let input: Value = serde_json::from_str(input).ok()?;
+/// Whether `request` is a question kindric took from a reply (`question-check`), not one the
+/// session asked itself.
+pub fn is_from_reply(request: &Request) -> bool {
+    matches!(request.body, Body::Ask { from_reply: true, .. })
+}
+
+/// The session of `input` when it is the JSON Claude Code gives a Stop hook.
+fn stopped_session(input: &Value) -> Option<&str> {
     if input.get("hook_event_name").and_then(Value::as_str) != Some("Stop") {
         return None;
     }
-    let session = input.get("session_id").and_then(Value::as_str).filter(|id| is_valid_session_id(id))?;
-    if pending.iter().any(|request| request.session_id == session) {
+    input.get("session_id").and_then(Value::as_str).filter(|id| is_valid_session_id(id))
+}
+
+/// The questions of `pending` taken from an earlier reply of the session that stops (`input`):
+/// another turn of it has ended since, so they are out of date, whether or not this one asks
+/// (decision 734).
+pub fn outdated<'a>(input: &str, pending: &'a [Request]) -> Vec<&'a Request> {
+    let Ok(input) = serde_json::from_str::<Value>(input) else {
+        return Vec::new();
+    };
+    let Some(session) = stopped_session(&input) else {
+        return Vec::new();
+    };
+    pending.iter().filter(|request| request.session_id == session && is_from_reply(request)).collect()
+}
+
+/// The request for the overview, for `input` (the JSON Claude Code gives a Stop hook) and the end
+/// of the session's timeline. None when the turn asks nothing, when the session already has a
+/// request in `pending` that is not a question of an earlier reply (a `kindric ask` it made
+/// itself, a permission), or while the user is away from it (marks in `away_root`): it decides
+/// alone then. The question of an earlier reply does not count: this one replaces it (`outdated`).
+pub fn request_for(input: &str, timeline_tail: &str, pending: &[Request], away_root: &Path, now_millis: u128) -> Option<Request> {
+    let input: Value = serde_json::from_str(input).ok()?;
+    let session = stopped_session(&input)?;
+    if pending.iter().any(|request| request.session_id == session && !is_from_reply(request)) {
         return None;
     }
     let now = i64::try_from(now_millis / 1000).unwrap_or(i64::MAX);
@@ -226,7 +255,14 @@ pub fn run_hook() {
         return;
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let Some(request) = request_for(&input, &tail, &overview::pending(&root), &away_root, now.as_millis()) else {
+    let pending = overview::pending(&root);
+    let request = request_for(&input, &tail, &pending, &away_root, now.as_millis());
+    for old in outdated(&input, &pending) {
+        if let Err(error) = overview::settle(&root, &old.session_id, &old.id) {
+            eprintln!("kindric question-check: the question of an earlier reply stays in the overview ({}): {error}", root.display());
+        }
+    }
+    let Some(request) = request else {
         return;
     };
     if let Err(error) = overview::ask(&root, &request) {
@@ -286,10 +322,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_does_not_end_with_a_question_asks_nothing() {
+        let report = "La PR est poussée.\n\nReste à faire de ton côté :\n1. Fusionner.\n2. Réinstaller.";
+        assert_eq!(blocked_question(&end("blocked", "PR pushed; merge and reinstall left", report)), None);
+        let question_before = "Tu valides ?\n\nLa CI tourne encore.";
+        assert_eq!(blocked_question(&end("blocked", "Tu valides ?", question_before)), None, "the question is not the end");
+        let in_bold = "Le menu est prêt.\n\n**Je l'envoie ?**";
+        assert_eq!(blocked_question(&end("blocked", "menu ready", in_bold)), Some(("Je l'envoie ?".into(), "Le menu est prêt.".into())));
+        let after_code = "Lance ça :\n```\ngit push\n```";
+        assert_eq!(blocked_question(&end("blocked", "Tu lances ?", after_code)), None, "a code block is no question");
+        let then_code = "Je pousse la branche ?\n```\ngit push\n```";
+        assert!(blocked_question(&end("blocked", "", then_code)).is_some(), "a code block after the question is not read");
+    }
+
+    #[test]
+    fn a_detail_that_is_no_question_gives_way_to_the_last_line() {
+        let (question, context) = blocked_question(&end("blocked", "PR #114 open; CI green", "La CI est verte.\nJe fusionne ?")).unwrap();
+        assert_eq!((question.as_str(), context.as_str()), ("Je fusionne ?", "La CI est verte."));
+    }
+
+    #[test]
     fn a_long_reply_keeps_its_end_cut_at_a_word() {
-        let long = format!("{} fin.", "mot ".repeat(400));
+        let long = format!("{} fin ?", "mot ".repeat(400));
         let (_, context) = blocked_question(&end("blocked", "Une question ?", &long)).unwrap();
-        assert!(context.starts_with('…') && context.ends_with("mot fin."), "{context}");
+        assert!(context.starts_with('…') && context.ends_with("mot fin ?"), "{context}");
         assert!(context.chars().count() <= CONTEXT + 1, "{}", context.chars().count());
         assert!(context[3..].starts_with("mot"), "cut at a word: {context}");
     }
@@ -367,12 +423,32 @@ mod tests {
     fn nothing_is_asked_twice_nor_for_another_event_or_a_bad_session() {
         let tail = end("blocked", "Quelle couleur ?", "Quelle couleur ?");
         assert_eq!(request_for(&stop(), &tail, &[asked(SESSION)], &no_marks(), 1), None, "the session already asks");
+        let mut permission = asked(SESSION);
+        permission.body = Body::Permission { tool: "Bash".into(), input: json!({}) };
+        assert_eq!(request_for(&stop(), &tail, &[permission], &no_marks(), 1), None, "nor while it waits for a permission");
         assert!(request_for(&stop(), &tail, &[asked("bbbb-2222")], &no_marks(), 1).is_some(), "another session's request does not count");
         let start = json!({"session_id": SESSION, "hook_event_name": "SessionStart"}).to_string();
         assert_eq!(request_for(&start, &tail, &[], &no_marks(), 1), None);
         let bad = json!({"session_id": "../x", "hook_event_name": "Stop"}).to_string();
         assert_eq!(request_for(&bad, &tail, &[], &no_marks(), 1), None);
         assert_eq!(request_for("", &tail, &[], &no_marks(), 1), None, "the probe of kindric-accounts gives no input");
+    }
+
+    #[test]
+    fn the_question_of_an_earlier_reply_is_replaced_and_goes_at_the_next_stop() {
+        let mut earlier = asked(SESSION);
+        earlier.body = Body::Ask { question: "Fix prêt : lancer les commandes git".into(), context: "c".into(), from_reply: true };
+        let mut other = earlier.clone();
+        other.session_id = "bbbb-2222".into();
+        let pending = [earlier.clone(), other, asked("cccc-3333")];
+        let tail = end("blocked", "Quelle couleur ?", "Le menu est prêt. Quelle couleur ?");
+        assert!(request_for(&stop(), &tail, &pending, &no_marks(), 1).is_some(), "the new question takes its place");
+        assert_eq!(outdated(&stop(), &pending), [&earlier], "only the reply questions of the session that stops");
+        assert_eq!(request_for(&stop(), &end("working", "x", "Je continue."), &pending, &no_marks(), 1), None);
+        assert_eq!(outdated(&stop(), &pending).len(), 1, "out of date even when this turn asks nothing");
+        let start = json!({"session_id": SESSION, "hook_event_name": "SessionStart"}).to_string();
+        assert!(outdated(&start, &pending).is_empty() && outdated("", &pending).is_empty());
+        assert!(outdated(&stop(), &[asked(SESSION)]).is_empty(), "a kindric ask stays");
     }
 
     #[test]
