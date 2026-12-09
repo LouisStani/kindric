@@ -24,6 +24,7 @@ mod ui_code;
 mod ui_file;
 mod ui_skill;
 mod workflow_skill;
+mod workflows;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -112,6 +113,8 @@ struct Shared {
     installing: Mutex<()>,
     /// The new programs are in place: the window may start again on them.
     installed: AtomicBool,
+    /// The passes of the workflows started since the window opened.
+    passes: workflows::Passes,
 }
 
 /// The Claude Code shown in a terminal over a dialog: asking whether a folder is trusted, or
@@ -1490,6 +1493,111 @@ fn write_ui_skill() -> Vec<String> {
     }
 }
 
+/// `workflows` in kindric's data: the workflows, their passes, the tickets of their agents.
+fn workflows_root() -> Result<PathBuf, String> {
+    Ok(kindric_core::workflow_output::root_in(&mailbox::data_dir().map_err(|error| format!("cannot find kindric's data: {error}"))?))
+}
+
+/// The workflows, for the page's list: name, agent and tool blocks, why each cannot run.
+#[tauri::command(async)]
+fn workflows_list() -> Result<Vec<serde_json::Value>, String> {
+    let list = kindric_core::workflow_store::list(&workflows_root()?).map_err(|error| format!("cannot list the workflows: {error}"))?;
+    Ok(list
+        .into_iter()
+        .map(|summary| serde_json::json!({ "name": summary.name, "agents": summary.agents, "tools": summary.tools, "problems": summary.problems }))
+        .collect())
+}
+
+#[tauri::command(async)]
+fn workflow_read(name: String) -> Result<serde_json::Value, String> {
+    let workflow = kindric_core::workflow_store::read(&workflows_root()?, &name)?;
+    let problems = kindric_core::workflow::problems(&workflow);
+    Ok(serde_json::json!({ "workflow": workflow, "problems": problems }))
+}
+
+/// Keeps the workflow drawn in the page, even one that cannot run yet: its problems.
+#[tauri::command(async)]
+fn workflow_save(workflow: serde_json::Value, previous: Option<String>) -> Result<Vec<String>, String> {
+    let workflow: kindric_core::workflow::Workflow = serde_json::from_value(workflow).map_err(|error| format!("the page sent no workflow: {error}"))?;
+    kindric_core::workflow_store::save_draft(&workflows_root()?, &workflow, previous.as_deref())
+}
+
+/// The accounts and agents the page offers in a block.
+#[tauri::command(async)]
+fn workflow_parts() -> Result<serde_json::Value, String> {
+    let paths = accounts::paths().map_err(|error| format!("cannot find kindric-accounts' settings: {error}"))?;
+    let (names, _) = accounts::registered(&paths).map_err(|error| format!("cannot list the accounts: {error}"))?;
+    let agents = accounts::agents().map_err(|error| format!("cannot list the agents: {error}"))?;
+    let agents: Vec<serde_json::Value> =
+        agents.into_iter().map(|agent| serde_json::json!({ "name": agent.name, "zone": agent.zone, "description": agent.description })).collect();
+    Ok(serde_json::json!({ "accounts": names, "agents": agents }))
+}
+
+/// Starts a pass of the workflow `name` from `input`: its id.
+#[tauri::command]
+fn workflow_run(app: AppHandle, shared: State<'_, Shared>, name: String, input: String) -> Result<String, String> {
+    let home = std::env::home_dir().ok_or("HOME is not set")?;
+    shared.passes.start(&workflows_root()?, &home, &name, &input, live_sessions(&app)).map_err(|problems| problems.join("\n"))
+}
+
+/// The last pass of the workflow `name` started since the window opened.
+#[tauri::command]
+fn workflow_last(shared: State<'_, Shared>, name: String) -> Option<String> {
+    shared.passes.last(&name)
+}
+
+#[tauri::command(async)]
+fn workflow_pass(id: String) -> Result<serde_json::Value, String> {
+    workflows::pass_state(&workflows_root()?, &id)
+}
+
+/// The user's answer to a pause of the pass `id`: retry, skip or allow more of a block, or stop.
+#[tauri::command]
+fn workflow_answer(shared: State<'_, Shared>, id: String, answer: kindric_core::workflow_runner::Answer) -> Result<(), String> {
+    shared.passes.answer(&id, answer)
+}
+
+/// The account an agent block without one runs on: its folder's project's, else the first.
+fn account_for(shared: &Shared, projects: &[Project], directory: &str) -> Result<String, String> {
+    let home = std::env::home_dir().ok_or("HOME is not set")?;
+    let directory = resolve_directory(directory, &home)?;
+    let remembered = projects::owner(&directory, projects.iter().map(|project| (project, project))).and_then(|project| project.account.clone());
+    let first = || shared.view.lock().unwrap_or_else(PoisonError::into_inner).accounts.first().cloned();
+    remembered.or_else(first).ok_or_else(|| "no account to run this agent block on: choose one in the block".to_string())
+}
+
+/// The sessions of a pass: started and typed into as the user would, watched in the list.
+fn live_sessions(app: &AppHandle) -> workflows::Live {
+    let (starter, typer, watcher) = (app.clone(), app.clone(), app.clone());
+    workflows::Live {
+        start: Box::new(move |account, directory, name| {
+            let shared = starter.state::<Shared>();
+            let projects = shared.workspace().tabs.projects();
+            let account = match account {
+                Some(account) => account.to_string(),
+                None => account_for(&shared, &projects, directory)?,
+            };
+            let created = start_session(account, directory, name, &projects)?;
+            Ok((created.account, created.short_id))
+        }),
+        type_into: Box::new(move |account, short_id, text| {
+            let shared = typer.state::<Shared>();
+            let implicit = implicit_default(account)?;
+            let claims = shared.claims_dir.clone()?;
+            type_as_user(&claims, account, short_id, implicit, text)
+        }),
+        working: Box::new(move |account, short_id| {
+            let shared = watcher.state::<Shared>();
+            let view = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
+            view.sessions.iter().any(|row| {
+                row.account == account
+                    && row.short_id.as_deref() == Some(short_id)
+                    && (row.info.state == accounts::SessionState::Working || row.asks)
+            })
+        }),
+    }
+}
+
 /// The skill that tells agents how to build workflows (`workflow_skill`).
 fn write_workflow_skill() -> Vec<String> {
     match std::env::home_dir() {
@@ -2365,6 +2473,7 @@ fn main() -> ExitCode {
     restored.restore(&saved);
     let workspace = Workspace { tabs: restored, ..Workspace::default() };
     let shared = Shared {
+        passes: workflows::Passes::default(),
         view: Mutex::new(ListView::default()),
         startup_errors,
         workspace: Mutex::new(workspace),
@@ -2411,6 +2520,14 @@ fn main() -> ExitCode {
             });
         })
         .invoke_handler(tauri::generate_handler![
+            workflows_list,
+            workflow_read,
+            workflow_save,
+            workflow_parts,
+            workflow_run,
+            workflow_last,
+            workflow_pass,
+            workflow_answer,
             current_list,
             take_outbox,
             filter_sessions,

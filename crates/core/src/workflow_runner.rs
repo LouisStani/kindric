@@ -52,6 +52,19 @@ pub struct Runner {
     send_tools: mpsc::Sender<ToolResult>,
 }
 
+/// What the user says to a pass.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "action", content = "block", rename_all = "snake_case")]
+pub enum Answer {
+    /// Run again the block that could not run.
+    Retry(String),
+    /// Go on without the block that could not run.
+    Skip(String),
+    /// Let the block that ran its max run as many times again.
+    AllowMore(String),
+    Stop,
+}
+
 /// A tool block and what it gave.
 type ToolResult = (String, Result<Map<String, Value>, String>);
 
@@ -170,6 +183,19 @@ impl Runner {
         Ok(())
     }
 
+    /// What the user answered to a pause, or a stop.
+    pub fn answer(&mut self, answer: &Answer) -> Result<(), String> {
+        match answer {
+            Answer::Retry(block) => self.run.retry(block),
+            Answer::Skip(block) => self.run.skip(block),
+            Answer::AllowMore(block) => self.run.allow_more(block),
+            Answer::Stop => {
+                self.stop();
+                Ok(())
+            }
+        }
+    }
+
     /// Stops the pass: the tickets of the agents at work are taken back. The sessions of those
     /// blocks, for the caller to stop.
     pub fn stop(&mut self) -> Vec<String> {
@@ -187,7 +213,19 @@ impl Runner {
     pub fn save(&self) -> io::Result<()> {
         let folder = self.root.join("runs");
         create_private_dir(&folder)?;
-        let state = serde_json::json!({ "run": self.run, "sessions": self.sessions });
+        let (state, pause) = match self.run.state() {
+            State::Working => ("working", None),
+            State::Paused(pause) => ("paused", Some(pause)),
+            State::Over => ("over", None),
+        };
+        let state = serde_json::json!({
+            "id": self.id,
+            "state": state,
+            "pause": pause,
+            "loops": self.run.loop_links(),
+            "run": self.run,
+            "sessions": self.sessions,
+        });
         write_atomic(&folder.join(format!("{}.json", self.id)), &state.to_string())
     }
 }

@@ -106,6 +106,19 @@ pub fn write(root: &Path, given: &Value) -> Result<Workflow, Vec<String>> {
     Ok(workflow)
 }
 
+/// Keeps a workflow the user is drawing in the page, even one that cannot run yet: its problems
+/// come back to be shown. `previous`: the name it had, whose file goes when the name changed.
+pub fn save_draft(root: &Path, workflow: &Workflow, previous: Option<&str>) -> Result<Vec<String>, String> {
+    let path = file_of(root, &workflow.name)?;
+    let text = serde_json::to_string_pretty(workflow).map_err(|error| error.to_string())?;
+    create_private_dir(&defs(root)).and_then(|()| write_atomic(&path, &text)).map_err(|error| format!("kindric could not keep the workflow in {}: {error}", path.display()))?;
+    if let Some(old) = previous.map(|name| file_of(root, name)).transpose()?.filter(|old| *old != path) {
+        // The file a rename leaves behind; already gone is fine.
+        let _ = fs::remove_file(old);
+    }
+    Ok(workflow::problems(workflow))
+}
+
 /// What an agent can build a workflow from: the accounts its agent blocks can run on, kindric's
 /// agents (name, project, description), and the fields each tool gives back.
 pub fn parts(accounts: &[String], agents: &[(String, Option<String>, String)]) -> String {
@@ -206,6 +219,20 @@ mod tests {
 - http gives `ok` (the status is 2xx), `status` (the HTTP status), `body` (the body of the answer)\n\
 - page gives `ok` (the page was read), `text` (the text of the page)"
         );
+    }
+
+    #[test]
+    fn a_draft_is_kept_with_its_problems_and_a_rename_moves_its_file() {
+        let root = temp_root("draft");
+        let mut draft: Workflow = serde_json::from_value(review(None)).unwrap();
+        draft.links.clear();
+        let problems = save_draft(&root, &draft, None).unwrap();
+        assert_eq!(problems, vec!["Block « judge »: `{{tests.output}}` reads « tests », which no link leads from to « judge »."]);
+        draft.name = "Review".into();
+        save_draft(&root, &draft, Some("Review a PR")).unwrap();
+        let names: Vec<String> = list(&root).unwrap().into_iter().map(|summary| summary.name).collect();
+        assert_eq!(names, vec!["Review"]);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
