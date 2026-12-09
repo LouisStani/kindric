@@ -4661,3 +4661,234 @@ span.groups-blocked {
 .add-bad { border-color: var(--error); }
 .add-bad strong { color: var(--error); }
 .add-finding { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* The queue in the middle (decisions 741, 743): one request at a time, its session on the left. */
+.control-queue {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+}
+
+.queue-steps {
+  display: flex;
+  gap: 5px;
+}
+
+.queue-steps i {
+  width: 22px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.queue-steps i.done {
+  background: var(--done);
+}
+
+.queue-steps i.now {
+  background: var(--waiting);
+}
+
+.queue-where {
+  color: var(--waiting);
+}
+
+.control-stage {
+  display: grid;
+  grid-template-columns: minmax(200px, 300px) minmax(0, 1fr);
+  gap: 0 48px;
+  padding: 8px 0 28px;
+  margin-bottom: 18px;
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.stage-name {
+  display: block;
+  font-size: 15px;
+  color: var(--text-strong);
+}
+
+.stage-sub, .stage-ago {
+  margin: 2px 0 0;
+  color: var(--faint-text);
+}
+
+.stage-title {
+  margin: 18px 0 6px;
+  font-size: inherit;
+  font-weight: 400;
+  color: var(--faint-text);
+}
+
+.stage-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+
+.stage-steps li {
+  padding: 2px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stage-facts {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  margin-top: 16px;
+  color: var(--faint-text);
+}
+
+.stage-fact {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--faint-text);
+}
+
+.stage-fact.link {
+  cursor: pointer;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.stage-fact.ctx-mid, .stage-fact.ctx-high {
+  color: var(--waiting);
+}
+
+.stage-ask {
+  max-width: 760px;
+  gap: 10px;
+}
+
+.stage-ask .request-question {
+  font-size: 18px;
+  line-height: 1.4;
+}
+
+.stage-ask .request-context {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.stage-ask .request-context.whole {
+  display: block;
+}
+
+.stage-ask .request-where {
+  display: block;
+  margin-top: 4px;
+  color: var(--faint-text);
+}
+
+.request button.stage-whole {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  color: var(--faint-text);
+}
+
+.stage-ask .request-field {
+  padding: 5px 0;
+  border: 0;
+  border-bottom: 1.5px solid var(--waiting);
+  border-radius: 0;
+  background: transparent;
+}
+
+.request button.ghost {
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.request button kbd, .control-toast button kbd {
+  margin-left: 6px;
+  font: inherit;
+  opacity: 0.6;
+}
+
+.stage-aside {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.stage-aside button {
+  padding-left: 0;
+}
+
+.stage-then {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 20px;
+  margin: 14px 0 0;
+  color: var(--faint-text);
+}
+
+.then-item {
+  color: var(--muted);
+}
+
+.then-item.handled {
+  color: var(--faint-text);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+
+.control-row.current, .control-row.current:hover {
+  border-color: var(--waiting);
+}
+
+.row-badge.current {
+  border-color: transparent;
+  color: var(--waiting);
+}
+
+.control-main {
+  position: relative;
+}
+
+.control-toast {
+  position: sticky;
+  bottom: 16px;
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  width: max-content;
+  max-width: 100%;
+  margin: 12px auto 0;
+  padding: 8px 16px;
+  border-radius: var(--radius);
+  background: var(--raised);
+  box-shadow: 0 0 0 var(--stroke) var(--line-strong);
+  color: var(--muted);
+}
+
+.control-toast strong {
+  color: var(--text-strong);
+}
+
+.control-toast button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .control-stage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+}

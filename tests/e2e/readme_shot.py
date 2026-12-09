@@ -133,11 +133,11 @@ def main() -> int:
         if asked.returncode != 0:
             raise AssertionError(f"kindric ask: {asked.stderr.strip()}")
         try:
-            wait_until("three questions in the control center", lambda: len(texts(driver, "article.control-row .request")) >= 3, timeout=30)
+            wait_until("three questions in the control center, one in the middle and two next", lambda: len(texts(driver, ".control-stage .request")) == 1 and len(texts(driver, ".stage-then .then-item:not(.handled)")) >= 2, timeout=30)
         except AssertionError:
             driver.screenshot(os.path.join(OUT, "readme-failed.png"))
             print("rows:", texts(driver, "article.control-row"))
-            print("requests:", texts(driver, "article.control-row .request"))
+            print("requests:", texts(driver, ".control-stage .request"), texts(driver, ".stage-then .then-item"))
             for hook in hooks:
                 print("hook", hook.poll())
             overview = os.path.join(HOME, ".local/share/kindric/overview")
