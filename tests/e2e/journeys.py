@@ -404,11 +404,9 @@ class OverviewArrangedByUiFile(Journey):
 
     def shape(self) -> dict[str, Any]:
         return dict(self.driver.script("""const box = (css) => document.querySelector(css)?.getBoundingClientRect();
-          const account = document.querySelector('article.control-row .row-account');
-          return { account: account ? getComputedStyle(account).display : 'missing', side: box('.control-side').width,
-            actionsFirst: box('.control-actions').top < box('.control-title').top,
-            accountsFirst: box('.control-side-title').top < box('.control-projects').top,
-            name: box('article.control-row .row-name').left }"""))
+          const display = (css) => { const found = document.querySelector(css); return found ? getComputedStyle(found).display : 'missing'; };
+          return { account: display('article.control-row .row-account'), limits: display('.control-limits'),
+            projectsFirst: box('.control-projects').top < box('.control-title').top }"""))
 
     def test_hidden_wider_reordered_refused_and_back(self) -> None:
         driver = self.driver
@@ -416,20 +414,19 @@ class OverviewArrangedByUiFile(Journey):
         wait_until("the control center", lambda: not overview_hidden(driver))
         wait_until("the row of the session", lambda: texts(driver, "article.control-row .row-name") == ["alpha"])
         before = self.shape()
-        self.assertEqual((before["side"], before["actionsFirst"], before["accountsFirst"]), (250, False, False))
+        self.assertEqual((before["projectsFirst"], before["limits"] == "none"), (False, False))
         self.assertNotEqual(before["account"], "none")
 
-        self.write({"overview": {"side": {"width": 180}}, "overview-row": {"account": {"shown": False}},
-                    "overview-head": {"actions": {"order": 0}}, "overview-side": {"accounts": {"order": 0}}})
-        wait_until("the page arranged", lambda: self.shape()["side"] == 180 or None)
+        self.write({"overview-row": {"account": {"shown": False}},
+                    "overview-head": {"limits": {"shown": False}, "projects": {"order": 0}}})
+        wait_until("the page arranged", lambda: self.shape()["projectsFirst"] or None)
         arranged = self.shape()
-        self.assertEqual((arranged["account"], arranged["actionsFirst"], arranged["accountsFirst"]), ("none", True, True))
-        self.assertEqual(arranged["name"] - before["name"], -70, "the rows follow the narrower column, the name keeps its column")
+        self.assertEqual((arranged["account"], arranged["limits"]), ("none", "none"))
         driver.screenshot(os.path.join(OUT, "OverviewArrangedByUiFile-arranged.png"))
 
         self.write({"overview-row": {"account": {"order": 1}}})
         wait_until("the refusal said", lambda: "keeps its place" in driver.text(driver.find("#status")) or None)
-        self.assertEqual(self.shape()["side"], 180, "a refused file leaves the page as it was")
+        self.assertTrue(self.shape()["projectsFirst"], "a refused file leaves the page as it was")
 
         os.remove(UI_FILE)
         wait_until("the page as it was", lambda: self.shape() == before or None)
@@ -861,7 +858,7 @@ class ControlCenter(Journey):
         wait_until("the control center", lambda: not overview_hidden(driver))
         wait_until("a row per session", lambda: sorted(texts(driver, "article.control-row .row-name")) == ["alpha", "beta"])
         self.assertIn("project", texts(driver, ".control-project-name"))
-        self.assertIn("work", texts(driver, ".account-head strong"))
+        self.assertIn("work", texts(driver, ".control-limit .limit-name"))
 
         click_text(driver, ".control-project .control-project-name", "project")
         wait_until("the project's head", lambda: texts(driver, ".control-head h1") == ["project"])
@@ -2949,10 +2946,12 @@ class CodexSessionsInKindric(Journey):
         self.assertEqual([turn["status"] for turn in busy.get("turns", [])], ["completed", "interrupted"])
 
         driver.press(CONTROL, SHIFT, "0")
-        card = """const card = [...document.querySelectorAll('.account-card')].find((card) => card.querySelector('strong').textContent === 'cx');
-          return card ? [...card.querySelectorAll('.account-line > span:first-child, .account-percent, .account-note')].map((part) => part.textContent) : [];"""
-        wait_until("the limit of cx on its card", lambda: driver.script(card)[:2] == ["30d", "12%"] or None)
-        self.assertTrue(driver.script(card)[2].startswith("30d resets on "), driver.script(card))
+        limit = """const limit = [...document.querySelectorAll('.control-limit')].find((each) => each.querySelector('.limit-name').textContent === 'cx');
+          return limit ? [limit.querySelector('.limit-percent')?.textContent ?? '', limit.title] : [];"""
+        wait_until("the limit of cx in the head", lambda: driver.script(limit)[:1] == ["12%"] or None)
+        title = driver.script(limit)[1]
+        self.assertIn("30d 12%", title)
+        self.assertIn("30d resets on ", title)
         idle = self.THREADS[0]["id"]
         wait_until("codex-idle in the control center", lambda: driver.find(f"[data-key='row/{idle}']"))
         picked = "return document.querySelector('.control-row.selected')?.dataset.session ?? null"
@@ -3288,10 +3287,12 @@ class ControlCenterFigures(Journey):
         driver.press(CONTROL, SHIFT, "0")
         wait_until("the control center", lambda: not overview_hidden(driver))
         click_text(driver, ".control-project .control-project-name", "project")
-        wait_until("the account's limits", lambda: texts(driver, ".account-card .account-percent") == ["85%", "30%"] or None)
-        self.assertTrue(driver.script("return document.querySelector('.account-card').classList.contains('hot')"), "past 80 % and not framed")
-        self.assertTrue(any(note.startswith("5h resets at ") for note in texts(driver, ".account-card .account-note")))
-        self.assertEqual(texts(driver, ".account-card .account-provider"), ["claude"], "the card names where the model comes from (417)")
+        wait_until("the account's first limit in the head", lambda: texts(driver, ".control-limit .limit-percent") == ["85%"] or None)
+        self.assertTrue(driver.script("return document.querySelector('.control-limit').classList.contains('hot')"), "past 80 % and not marked")
+        title = driver.script("return document.querySelector('.control-limit').title")
+        self.assertIn("30%", title, "the other limit in the tooltip")
+        self.assertIn("5h resets at ", title)
+        self.assertIn(" · claude · ", title, "where the model comes from (417)")
         wait_until("alpha's context", lambda: self.cell("alpha", ".row-ctx") == "ctx42%" or None)
         self.assertEqual(self.cell("beta", ".row-ctx"), "ctx—")
 

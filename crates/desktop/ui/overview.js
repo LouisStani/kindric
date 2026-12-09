@@ -70,8 +70,6 @@ function bar(className, percent) {
   return track;
 }
 
-// At most this many dots for a project on the side.
-const MOST_DOTS = 12;
 
 // How often the detail of the session picked is read again, in ms.
 const DETAIL_EVERY = 3000;
@@ -142,9 +140,8 @@ export class Overview {
     // What `control_figures` read last: limits by account, context and files kept by session.
     this.figures = { usages: [], contexts: {}, kept: {}, providers: {} };
     this.seenFigures = "";
-    this.side = element("aside", "control-side");
     this.main = element("div", "control-main");
-    section.append(this.side, this.main);
+    section.append(this.main);
     section.addEventListener("keydown", (event) => this.onKey(event));
     // "all", or the id of the tab shown; kept in memory only, "all" at start.
     this.shown = "all";
@@ -239,8 +236,7 @@ export class Overview {
     const focusKey = focused?.dataset.key ?? null;
     const caret = focused instanceof HTMLInputElement ? focused.selectionStart : null;
     const scroll = this.main.scrollTop;
-    this.renderSide(rows, tabs, accounts);
-    this.renderMain(view, rows, tabs, newSessionKey);
+    this.renderMain(view, rows, tabs, newSessionKey, accounts);
     this.main.scrollTop = scroll;
     // The field being typed in keeps the keyboard and its caret.
     const again = focusKey && this.section.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
@@ -281,25 +277,45 @@ export class Overview {
     this.section.focus();
   }
 
-  renderSide(rows, tabs, accounts) {
+  // The projects in one line under the title (decision 750): each with how many sessions need
+  // the user, the dot that shows it in « all » or leaves it out, then « + add a project ».
+  projectsLine(rows, tabs) {
     const projects = element("nav", "control-projects");
     for (const entry of projectsOf(rows, tabs, this.requests)) {
       const item = button(entry.id === this.shown ? "control-project on" : "control-project", "", () => this.show(entry.id));
       if (!entry.inAll) item.classList.add("out");
-      const dots = element("span", "control-dots");
-      for (const id of entry.standings.slice(0, MOST_DOTS)) dots.append(element("span", `dot is-${id}`));
-      item.append(element("span", "control-project-name", entry.name), dots);
+      item.append(element("span", "control-project-name", entry.name));
       if (entry.needs > 0) item.append(element("span", "control-needs", `${entry.needs}`));
-      const line = element("div", "control-project-line");
-      line.append(item);
+      const line = element("span", "control-project-line");
       const tab = tabs.find((each) => each.id === entry.id);
       if (tab?.directory) line.append(this.inAllToggle(entry, tab));
+      line.append(item);
       projects.append(line);
     }
     projects.append(button("control-add", "+ add a project", () => this.onAddProject()));
-    const cards = accountCards(rows, accounts, this.figures.usages ?? [], this.figures.providers ?? {}, this.figures.limits ?? {});
-    const title = element("h3", "control-side-title", "accounts");
-    this.side.replaceChildren(projects, title, ...cards.map((card) => this.accountCard(card)));
+    return projects;
+  }
+
+  // Each account's first limit on the right of the head; the rest, where its model comes from and
+  // its notes in its tooltip (F3 gives every figure).
+  limitsLine(rows, accounts) {
+    const box = element("div", "control-limits");
+    for (const card of accountCards(rows, accounts, this.figures.usages ?? [], this.figures.providers ?? {}, this.figures.limits ?? {})) {
+      const item = element("span", card.hot ? "control-limit hot" : "control-limit");
+      item.append(element("span", "limit-name", card.name));
+      const [first] = card.bars;
+      if (first) item.append(bar(card.hot ? "hot" : "", first.percent), element("span", "limit-percent", `${Math.round(first.percent)}%`));
+      item.title = [
+        `${card.name} · ${card.provider} · ${card.sessions === 1 ? "1 session" : `${card.sessions} sessions`}`,
+        ...card.bars.map(({ label, percent }) => `${label} ${Math.round(percent)}%`),
+        card.note,
+        first?.resetsAt ? `${first.label} resets ${resetText(first.resetsAt)}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      box.append(item);
+    }
+    return box;
   }
 
   // The dot left of a project's name: shown in "all" or left out of it (decision 351). "all" and
@@ -312,23 +328,7 @@ export class Overview {
     return toggle;
   }
 
-  accountCard(card) {
-    const box = element("section", card.hot ? "account-card hot" : "account-card");
-    const head = element("div", "account-head");
-    head.append(element("strong", "", card.name), element("span", "", card.sessions === 1 ? "1 session" : `${card.sessions} sessions`));
-    box.append(head, element("p", "account-provider", card.provider));
-    if (card.note) box.append(element("p", "account-note", card.note));
-    card.bars.forEach(({ label, percent }, index) => {
-      const line = element("div", "account-line");
-      line.append(element("span", "", label), bar(index === 0 && card.hot ? "hot" : "", percent), element("span", "account-percent", `${Math.round(percent)}%`));
-      box.append(line);
-    });
-    const [first] = card.bars;
-    if (first?.resetsAt) box.append(element("p", "account-note", `${first.label} resets ${resetText(first.resetsAt)}`));
-    return box;
-  }
-
-  renderMain(view, rows, tabs, newSessionKey) {
+  renderMain(view, rows, tabs, newSessionKey, accounts) {
     const tab = tabs.find((each) => each.id === this.shown) ?? null;
     const mine = tab ? rows.filter((row) => row.tab === tab.id) : shownInAll(rows, tabs, this.requests);
     const head = element("header", "control-head");
@@ -362,7 +362,7 @@ export class Overview {
     const currentRow = current ? rows.find((row) => row.session_id === current.session_id) ?? null : null;
     this.current = currentRow ? current : null;
     this.followStage(currentRow?.session_id ?? null);
-    head.append(title, this.current ? this.progress(queue, mine) : this.summary(mine), actions);
+    head.append(title, this.limitsLine(rows, accounts), this.projectsLine(rows, tabs), this.current ? this.progress(queue, mine) : this.summary(mine), actions);
     if (this.promptAll && targets.length > 0) head.append(this.promptAllBox(targets));
     const body = element("div", "control-body");
     if (!view.loaded) {
@@ -960,9 +960,11 @@ export class Overview {
     return box;
   }
 
+  // How full its context is; the class says how much (ctx-low, ctx-mid, ctx-high, ctx-none), the
+  // page showing it from 60 % on (decision 750).
   context(row) {
-    const box = element("span", "row-ctx");
     const percent = this.figures.contexts?.[row.session_id];
+    const box = element("span", `row-ctx ctx-${percent === undefined ? "none" : contextLevel(percent)}`);
     box.append(element("span", "row-ctx-label", "ctx"));
     if (percent === undefined) {
       box.append(element("span", "row-ctx-none", "—"));

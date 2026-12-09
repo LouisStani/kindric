@@ -11,7 +11,7 @@ const pieces = JSON.parse(readFileSync(new URL("./pieces.json", import.meta.url)
 function defaults() {
   const zones = {};
   for (const [zone, list] of Object.entries(pieces)) {
-    zones[zone] = Object.fromEntries(Object.entries(list).map(([name, { selector, order }]) => [name, { selector, shown: true, order: order ?? null, width: null }]));
+    zones[zone] = Object.fromEntries(Object.entries(list).map(([name, { selector, order }]) => [name, { selector, shown: true, order: order ?? null }]));
   }
   return { zones };
 }
@@ -46,15 +46,13 @@ test("an order that is not a number does not become CSS", () => {
   assert.equal(rulesOf(ui), "#tabs { order: NaN !important; }");
 });
 
-test("a piece that keeps its place gets no order, and a width only when set", () => {
+test("a piece that keeps its place gets no order", () => {
   const ui = defaults();
   ui.zones["overview-row"].account.shown = false;
-  ui.zones.overview.side.width = 200;
   const rules = rulesOf(ui);
   assert.doesNotMatch(rules, /\.row-account \{ order/);
   assert.match(rules, /^\.row-account \{ display: none !important; \}$/m);
-  assert.match(rules, /^\.control-side \{ width: 200px !important; \}$/m);
-  assert.equal(rules.match(/width:/g).length, 1);
+  assert.doesNotMatch(rules, /width:/);
 });
 
 test("the keys skip what ui.json hides, and go everywhere when it hides all", () => {

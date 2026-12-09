@@ -53,7 +53,7 @@ Tab **0**, `Ctrl+Shift+0`, is the page the app opens on. It shows the sessions o
 
 - On the left, **all**, then each project with a dot per session and the number that need you. Below, each account with where its model comes from (`claude`, `openrouter qwen/qwen3-coder`, `codex`…), its 5 h and 7 day limits and when the 5 h window starts again; a frame marks one past 80%. An account whose model does not come from a Claude subscription has no such limits. A Codex account has those of its ChatGPT plan, a bar each (`5h`, `7d`, `30d`…), read once a minute while its daemon runs; with an API key, it has none.
 - **all** lists the sessions that need you first, whatever their project, then a group per project. A project's name opens it.
-- The dot left of a project's name, on the left, leaves it out of **all** or brings it back. Left out, its name is grey and **all** shows only its sessions that need you; the project's own page still shows them all. The choice is kept in `projects.json`. **other** always shows.
+- The head gives the projects in one line, each with how many of its sessions need you, then **+ add a project**; on its right, each account's first limit (the others, where its model comes from and its notes in its tooltip; `F3` gives every figure). The dot left of a project's name leaves it out of **all** or brings it back. Left out, its name is grey and **all** shows only its sessions that need you; the project's own page still shows them all. The choice is kept in `projects.json`. **other** always shows.
 - A project lists its sessions, those that need you first. Its head counts the files its sessions changed (each session since it started, so a file two sessions touched counts twice), its worktrees and its artifacts; a click opens the window of each. A row's **N files** opens the changes of its session.
 - While a session of Claude Code works, the line under its row says what it does now: the last sentence Claude wrote in the turn (it says what it does before its tools), else the prompt, or the command typed with `!`, that started the turn.
 - A session with a task list it changed in the current turn (Claude Code's TaskCreate and TaskUpdate, which kindric-accounts has a long turn make; a list left from an earlier turn is not shown) shows how far it is on its row (`3/5 · ~4 min left`: the typical time of its last 20 tasks done, read from its transcript, for each task left, less what the current one already took; only the time the session worked counts, not the time it waited for you, and no time shows while it waits), and the task in progress with what it is about on a line under it; its detail lists every task.
@@ -324,7 +324,7 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 
 This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-side` (its left column), `overview-head` (its head), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-head` (its head: title, limits, projects, what it counts, buttons), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
 
 | Piece | What it is | Default order | Can hide |
 | --- | --- | --- | --- |
@@ -338,17 +338,15 @@ Each piece takes:
 
 - `shown`: `true` or `false`. A hidden piece still works by its keys.
 - `order`: a whole number from -99 to 99, its place among the pieces of its zone. Pieces go from the lowest to the highest; two with the same number keep their default order. The pieces of a row keep their place (a column each, so that rows stay aligned): they can only hide, and their column stays empty.
-- `width`: in pixels, for the overview's left column only (`overview.side`, 160 to 600, 250 by default).
 
 ```json
 {
-  "overview": {"side": {"width": 180}},
   "overview-row": {"account": {"shown": false}},
-  "overview-side": {"accounts": {"order": 0}}
+  "overview-head": {"limits": {"shown": false}, "projects": {"order": 0}}
 }
 ```
 
-This narrows the overview's left column, takes the account out of each row and puts the accounts above the projects.
+This takes the account out of each row, hides the accounts' limits from the head and puts the projects first.
 
 The whole list, every piece of every zone with what it takes, is in the skill `kindric-ui` (below), written from the same list kindric checks the file with.
 
@@ -434,4 +432,4 @@ An OpenCode account is added in the settings with **model from** set to opencode
 
 The sessions of an account live in its OpenCode service. kindric starts it when it does not run, and leaves it running: about 370 MB of memory per OpenCode account. `kindric-accounts run <name> service stop` stops it, until kindric needs it again.
 
-Not yet: the limits of an OpenCode subscription (its card says `no limits`), and its task list. How it works: [OpenCode accounts](how-it-works.md#opencode-accounts).
+Not yet: the limits of an OpenCode subscription (the head says `no limits` in its tooltip), and its task list. How it works: [OpenCode accounts](how-it-works.md#opencode-accounts).

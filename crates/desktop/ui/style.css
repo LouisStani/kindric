@@ -3501,46 +3501,26 @@ span.groups-blocked {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  display: grid;
-  /* The side column has its own width, which ui.json may change (overview.side). */
-  grid-template-columns: auto minmax(0, 1fr);
+  display: flex;
   outline: none;
 }
 
-.control-side {
-  width: 250px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  overflow: auto;
-  padding: 18px 14px 18px 20px;
-  border-right: var(--stroke) solid var(--line);
-}
-
+/* The projects, in one line of the head (decision 750). */
 .control-projects {
-  display: grid;
-  gap: 4px;
-  padding-bottom: 14px;
-  border-bottom: var(--stroke) solid var(--line);
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
 }
 
 /* The dot that shows a project in "all" or leaves it out (decision 351), then the project. */
 .control-project-line {
-  position: relative;
-  display: grid;
+  display: inline-flex;
+  align-items: center;
 }
 
-.control-project-line .control-project {
-  padding-left: 30px;
-}
-
-/* In the project's left padding, over its button: a button cannot hold another. */
 .in-all-toggle {
-  position: absolute;
-  top: 9px;
-  left: 7px;
-  z-index: 1;
   width: 18px;
   height: 18px;
   padding: 0;
@@ -3552,9 +3532,9 @@ span.groups-blocked {
 .in-all-toggle::before {
   content: "";
   display: block;
-  width: 10px;
-  height: 10px;
-  margin: 4px;
+  width: 8px;
+  height: 8px;
+  margin: 5px;
   border: var(--stroke) solid var(--muted);
   border-radius: 50%;
   box-sizing: border-box;
@@ -3569,82 +3549,47 @@ span.groups-blocked {
   border-color: var(--text-strong);
 }
 
-.control-project.out .control-project-name {
-  color: var(--muted);
-}
-
-.control-project.out .control-dots {
-  opacity: 0.5;
-}
-
 .control-project {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "name needs" "dots needs";
-  gap: 6px 8px;
+  display: inline-flex;
   align-items: center;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 4px 10px;
   border: 0;
-  border-left: 3px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   font: inherit;
-  text-align: left;
-  color: var(--text);
+  color: var(--muted);
   cursor: pointer;
 }
 
 .control-project:hover {
-  background: var(--surface);
-}
-
-.control-project.on {
-  border-left-color: var(--active);
-  background: var(--raised);
   color: var(--text-strong);
 }
 
+.control-project.on {
+  background: var(--surface);
+  color: var(--text-strong);
+}
+
+.control-project.out .control-project-name {
+  color: var(--faint-text);
+}
+
 .control-project-name {
-  grid-area: name;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 700;
-}
-
-.control-dots {
-  grid-area: dots;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-height: 7px;
-}
-
-.control-dots .dot {
-  width: 7px;
-  height: 7px;
 }
 
 .control-needs {
-  grid-area: needs;
-  min-width: 22px;
-  padding: 2px 6px;
-  border-radius: 11px;
-  background: var(--waiting);
-  font-size: 11px;
   font-weight: 700;
-  text-align: center;
-  color: var(--on-accent);
+  color: var(--waiting);
 }
 
 .control-add {
-  /* Under the projects' names, past their border and the dot's place. */
-  padding: 10px 12px 10px 33px;
+  padding: 4px 10px;
   border: 0;
   background: transparent;
   font: inherit;
-  text-align: left;
-  color: var(--muted);
+  color: var(--faint-text);
   cursor: pointer;
 }
 
@@ -3652,63 +3597,30 @@ span.groups-blocked {
   color: var(--text-strong);
 }
 
-.control-side-title {
-  margin: 8px 0 2px;
-  font-size: var(--font-size);
-  font-weight: 400;
-  color: var(--muted);
-}
-
-.account-card {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border: var(--stroke) solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-.account-card.hot {
-  border-color: var(--waiting);
-}
-
-.account-head {
+/* Each account's first limit, on the right of the title; the rest in its tooltip. */
+.control-limits {
   display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted);
-}
-
-.account-head strong {
-  color: var(--text-strong);
-}
-
-.account-line {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 40px;
-  gap: 8px;
+  flex-wrap: wrap;
   align-items: center;
-  color: var(--muted);
+  gap: 4px 22px;
+  margin-left: auto;
+  color: var(--faint-text);
 }
 
-.account-percent {
-  text-align: right;
-  color: var(--text);
+.control-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: default;
 }
 
-.account-note {
-  margin: 0;
-  color: var(--muted);
+.control-limit .bar {
+  width: 44px;
+  height: 3px;
 }
 
-/* Where the account's model comes from: claude, or the provider and its model (decision 417). */
-.account-provider {
-  margin: 0;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.control-limit.hot .limit-percent {
+  color: var(--waiting);
 }
 
 .bar {
@@ -3734,9 +3646,9 @@ span.groups-blocked {
   background: var(--error);
 }
 
-/* In its column even when ui.json hides the side one. */
 .control-main {
-  grid-column: 2;
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -3754,11 +3666,13 @@ span.groups-blocked {
   border-color: var(--waiting);
 }
 
-/* A column whose parts ui.json may reorder (overview-head). */
+/* Lines whose parts ui.json may reorder (overview-head): the title and the limits, the projects,
+   what it counts and the buttons. */
 .control-head {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
   padding-bottom: 14px;
   border-bottom: var(--stroke) solid var(--line);
 }
@@ -4920,5 +4834,37 @@ span.groups-blocked {
 
 .option-why {
   grid-column: 2;
+  color: var(--faint-text);
+}
+
+/* Rows as lines (decision 750): a rule between them instead of a box, what says nothing kept out
+   of sight (its column stays, so the others stay aligned). */
+.control-row {
+  padding: 10px 12px;
+  border: 0;
+  border-top: var(--stroke) solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.control-row:hover {
+  background: var(--surface);
+}
+
+.control-row.is-need, .control-row.is-need:hover {
+  border-color: var(--line);
+}
+
+.control-row.current, .control-row.current:hover, .control-row.selected, .control-row.selected:hover {
+  border-radius: var(--radius);
+  box-shadow: none;
+  background: var(--surface);
+}
+
+.row-kept.none, .row-ctx.ctx-low, .row-ctx.ctx-none {
+  visibility: hidden;
+}
+
+.row-account {
   color: var(--faint-text);
 }
