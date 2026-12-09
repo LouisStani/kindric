@@ -114,20 +114,24 @@ Steps:
 "#
     ))
 }
-
 /// Writes the skill in each of `folders`, unless one of them is not kindric's: what could not be
 /// written comes back, as a sentence for the user.
 pub fn write(folders: &[PathBuf], text: &str) -> Vec<String> {
-    folders.iter().filter_map(|folder| write_one(folder, text).err()).collect()
+    write_named(folders, text, NAME, ui_file::FILE)
 }
 
-fn write_one(folder: &Path, text: &str) -> Result<(), String> {
-    let failed = |error: io::Error| format!("the skill {NAME} for agents was not written in {}: {error}", folder.display());
+/// Writes the skill `name` in each of `folders`; `about` is what agents learn from it, named when a
+/// folder is not kindric's and is left alone.
+pub fn write_named(folders: &[PathBuf], text: &str, name: &str, about: &str) -> Vec<String> {
+    folders.iter().filter_map(|folder| write_one(folder, text, name, about).err()).collect()
+}
+
+fn write_one(folder: &Path, text: &str, name: &str, about: &str) -> Result<(), String> {
+    let failed = |error: io::Error| format!("the skill {name} for agents was not written in {}: {error}", folder.display());
     if folder.exists() && !folder.join(MARKER).exists() {
         return Err(format!(
-            "{} was not written by kindric and is left as it is: agents there do not learn about {}. Rename it to let kindric write its own.",
+            "{} was not written by kindric and is left as it is: agents there do not learn about {about}. Rename it to let kindric write its own.",
             folder.display(),
-            ui_file::FILE
         ));
     }
     fs::create_dir_all(folder).map_err(failed)?;

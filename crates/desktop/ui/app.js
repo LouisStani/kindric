@@ -22,6 +22,7 @@ import { UpdateBadge } from "./update.js";
 import { StatsWindow } from "./stats-window.js";
 import { GroupsPage } from "./groups-page.js";
 import { AgentsPage } from "./agents-page.js";
+import { WorkflowsPage } from "./workflows-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
@@ -1234,6 +1235,7 @@ const SHORTCUTS = [
   { group: "app", id: "stats", keys: "f4", help: "stats: big numbers, graphs, records", run: openStats },
   { group: "app", id: "groups", keys: "f5", help: "groups and projects: what kindric gives a session", run: openGroups },
   { group: "app", id: "agents", keys: "f6", help: "agents: where each goes, and write them", run: () => agentsPage.open() },
+  { group: "app", id: "workflows", keys: "f7", help: "workflows: graphs of agents and tools, and their passes", run: () => workflowsPage.open() },
   { group: "app", id: "next-theme", keys: "ctrl+shift+e", help: "next theme", run: cycleTheme },
   { group: "app", id: "project-theme", keys: "ctrl+alt+e", help: "theme of this project: the next, then kindric's", run: cycleProjectTheme },
   { group: "app", id: "help", keys: "f1", help: "what is left to set up, and these shortcuts", run: openHelp },
@@ -1449,6 +1451,7 @@ const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf 
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
 const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
+const workflowsPage = new WorkflowsPage(document.getElementById("workflows"));
 const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   outbox,

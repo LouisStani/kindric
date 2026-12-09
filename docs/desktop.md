@@ -231,6 +231,16 @@ A session can look in the marketplace itself, with the `search` tool of [kindric
 
 `Esc` goes back one level: a `⋯` open closes, **write** comes back to **manage** (with changes not saved, the first `Esc` says so and the second leaves them), and **manage** closes the page.
 
+## Workflows
+
+`F7` opens the workflows: graphs of blocks that kindric runs for you, as n8n does. An **agent** block runs in its own session, on the account you choose (else its project's), and gives back the fields you declare for it; a **tool** block is run by kindric itself, without AI: a **script**, an **HTTP call**, or **read a page**. Use a tool whenever a step needs no judgment.
+
+The page lists the workflows and whether each can run; **+ new workflow** starts one. In a workflow, drag an agent or a tool from the left onto the canvas, or click it to put it on the right of the others. Drag a block to move it. Pull a link from the small circle on a block's right edge onto another block. Click a block or a link to change it on the right: a block's task, folder, account, the agent it hands its task to, what it gives back, how many times it may run; a link's condition (**always**, or a field of the block it starts from: `is`, `is not`, `contains` a value). The values of earlier blocks go in a task with the buttons under it: `{{input}}`, the text typed at **run**, and `{{block.field}}`; a script reads them from its environment instead (`$KINDRIC_INPUT`, `$KINDRIC_TESTS_OUTPUT`). A link that goes back to an earlier block is a loop, dashed: that block runs again, in the same session, then what follows it. `Del` removes the block or link chosen. Every change is kept at once; while the workflow cannot run, the reasons show on the right and **run** stays grey.
+
+**run** starts a pass, shown on the same canvas: done blocks in green, the one at work outlined, the one that waits for you in amber. A block that cannot run, a session that stops without giving its output, or a block that ran as many times as allowed stops the pass and asks you at the top: **retry**, **skip it**, **allow more runs**, or **stop the pass**. The sessions of the pass stay open in the bar.
+
+**ask an AI**, on the right when no block is chosen, opens a session on the account you pick (else the project's) in the folder of the workflow's first block, and tells it what you typed: it reads the workflow, changes it, and the canvas follows each version it writes, within two seconds. Any session can build a workflow too when you ask it: it knows the `kindric-workflows` skill and kindric's tools to write one, and kindric checks each workflow it writes. It never runs one: you do.
+
 ## Shortcuts
 
 | Key | Effect |
@@ -266,6 +276,7 @@ A session can look in the marketplace itself, with the `search` tool of [kindric
 | `F4` | Stats: big numbers, graphs, records |
 | `F5` | Groups and projects: what kindric gives a session |
 | `F6` | Agents: where each goes, and write them |
+| `F7` | Workflows: graphs of agents and tools, and their passes |
 | `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts |
 | `Ctrl+Shift+E` | Next theme |
 | `Ctrl+Alt+E` | Next theme of this project, then kindric's again |

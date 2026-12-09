@@ -606,6 +606,10 @@ pub fn with_additions(settings: Option<&str>, statusline: Option<&str>, hooks: &
         for tool in ADD_TOOLS {
             allow_tool(&mut settings, tool);
         }
+        allow_tool(&mut settings, WORKFLOW_TOOL);
+        for tool in BUILD_TOOLS {
+            allow_tool(&mut settings, tool);
+        }
     }
     if let Some(command) = &hooks.permission {
         // Waits for the user's answer: as long as a day, as for the wait above.
@@ -674,6 +678,15 @@ const READ_MESSAGES_TOOL: &str = "mcp__kindric__read_messages";
 /// The tools that find and add servers and plugins through kindric: the search only reads, and
 /// what is added goes through kindric's own window (decisions 723, 724).
 const ADD_TOOLS: [&str; 2] = ["mcp__kindric__search", "mcp__kindric__add"];
+
+/// The tool the session of a workflow block gives its output with: it runs unattended, and the
+/// tool only writes in kindric's data for a session the workflow started (decision 744).
+const WORKFLOW_TOOL: &str = "mcp__kindric__give_output";
+
+/// The tools that build workflows: they write only kindric's workflow files, checked, and never
+/// run one (decision 752).
+const BUILD_TOOLS: [&str; 4] =
+    ["mcp__kindric__list_workflows", "mcp__kindric__read_workflow", "mcp__kindric__write_workflow", "mcp__kindric__workflow_parts"];
 
 /// Allows `tool` without asking, after the user's own rules. Permissions that are not in Claude
 /// Code's form are left as they are.
@@ -1044,7 +1057,17 @@ mod tests {
         let adding = KindricHooks { add_tools: true, ..KindricHooks::default() };
         assert!(!adding.is_empty(), "enough for a settings file");
         let (text, _) = with_additions(Some(r#"{"permissions":{"allow":["Bash(ls)"]}}"#), None, &adding);
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"], serde_json::json!(["Bash(ls)", "mcp__kindric__search", "mcp__kindric__add"]));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"], serde_json::json!([
+                "Bash(ls)",
+                "mcp__kindric__search",
+                "mcp__kindric__add",
+                "mcp__kindric__give_output",
+                "mcp__kindric__list_workflows",
+                "mcp__kindric__read_workflow",
+                "mcp__kindric__write_workflow",
+                "mcp__kindric__workflow_parts"
+            ])
+        );
     }
 
     #[test]
