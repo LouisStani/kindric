@@ -196,10 +196,23 @@ fn check(workflow: &Workflow) -> Result<Vec<bool>, Vec<String>> {
         for text in block.kind.templates() {
             match references(text) {
                 Err(problem) => problems.push(format!("Block « {} »: {problem}.", block.id)),
+                Ok(names) if matches!(block.kind, Kind::Script { .. }) && !names.is_empty() => {
+                    // A value put into a command could run as shell code (decision 747).
+                    let variables: Vec<String> = names.iter().map(|name| format!("${}", variable_of(name))).collect();
+                    problems.push(format!(
+                        "Block « {} »: a script reads the other blocks from its environment, not through `{{{{…}}}}`: write {} instead.",
+                        block.id,
+                        variables.join(", ")
+                    ));
+                }
                 Ok(names) => {
                     for name in names {
                         if !is_known_reference(name, &fields) {
                             problems.push(format!("Block « {} »: `{{{{{name}}}}}` names no block's field (write `{{{{block.field}}}}` or `{{{{input}}}}`).", block.id));
+                        } else if let Some((from, _)) = name.split_once('.')
+                            && !leads_to(workflow, from, &block.id)
+                        {
+                            problems.push(format!("Block « {} »: `{{{{{name}}}}}` reads « {from} », which no link leads from to « {} ».", block.id, block.id));
                         }
                     }
                 }
@@ -271,6 +284,30 @@ fn check_kind(id: &str, kind: &Kind) -> Vec<String> {
         Kind::Page { url } => empty("URL", url),
     }
     problems
+}
+
+/// The environment variable a script reads `input` or `block.field` from: `KINDRIC_INPUT`,
+/// `KINDRIC_TESTS_OUTPUT`.
+pub fn variable_of(name: &str) -> String {
+    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
+    format!("KINDRIC_{name}")
+}
+
+/// Whether some links, loops included, go from `from` to `to`; a block reads its own last output.
+fn leads_to(workflow: &Workflow, from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::from([from]);
+    let mut todo = vec![from];
+    while let Some(id) = todo.pop() {
+        if id == to {
+            return true;
+        }
+        for link in workflow.links.iter().filter(|link| link.from == id) {
+            if seen.insert(link.to.as_str()) {
+                todo.push(&link.to);
+            }
+        }
+    }
+    false
 }
 
 fn is_known_reference(name: &str, fields: &BTreeMap<&str, Vec<Field>>) -> bool {
@@ -394,7 +431,8 @@ fn holds(condition: &Condition, output: &Map<String, Value>) -> bool {
     let is = match value {
         Value::Bool(yes) => wanted == if *yes { "true" } else { "false" },
         Value::Number(number) => wanted.parse::<f64>().ok() == number.as_f64(),
-        other => text_of(other).trim() == wanted,
+        // An agent writes « Yes » or « yes »: a text is the same whatever its case (decision 747).
+        other => text_of(other).trim().to_lowercase() == wanted.to_lowercase(),
     };
     match condition.op {
         Op::Is => is,
@@ -436,13 +474,22 @@ enum LinkState {
     Skipped,
 }
 
+/// Why a pass waits for the user; blocks already running go on meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Pause {
+    /// The block ran as many times as allowed: allow_more, or stop.
+    MaxRuns { block: String },
+    /// The block could not run (decision 747): retry, skip, or stop.
+    Failed { block: String, reason: String },
+}
+
 /// What a pass of a workflow is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     /// Blocks run or can start.
     Working,
-    /// The block ran as many times as allowed: the user says whether it may go on.
-    Paused { block: String },
+    Paused(Pause),
     Over,
 }
 
@@ -451,6 +498,8 @@ pub enum State {
 pub struct Start {
     pub block: String,
     pub kind: Kind,
+    /// For a script: `KINDRIC_INPUT` and `KINDRIC_<BLOCK>_<FIELD>` of every output given so far.
+    pub environment: Vec<(String, String)>,
 }
 
 /// One pass of a workflow, from the text it was started with.
@@ -461,7 +510,10 @@ pub struct Run {
     input: String,
     blocks: BTreeMap<String, BlockRun>,
     links: Vec<LinkState>,
-    paused: Option<String>,
+    paused: Option<Pause>,
+    /// The user stopped the pass: nothing starts any more.
+    #[serde(default)]
+    stopped: bool,
 }
 
 impl Run {
@@ -476,7 +528,7 @@ impl Run {
             })
             .collect();
         let links = vec![LinkState::Waiting; workflow.links.len()];
-        let mut run = Self { workflow, back, input: input.to_string(), blocks, links, paused: None };
+        let mut run = Self { workflow, back, input: input.to_string(), blocks, links, paused: None, stopped: false };
         run.settle();
         Ok(run)
     }
@@ -489,18 +541,27 @@ impl Run {
         self.blocks.get(id)
     }
 
+    /// The links a depth-first walk found going back, in the order of the workflow's links: the
+    /// page draws them as loops, so the user sees which one runs a block again.
+    pub fn loop_links(&self) -> &[bool] {
+        &self.back
+    }
+
     pub fn state(&self) -> State {
-        if let Some(block) = &self.paused {
-            return State::Paused { block: block.clone() };
+        if self.stopped {
+            return State::Over;
+        }
+        if let Some(pause) = &self.paused {
+            return State::Paused(pause.clone());
         }
         let working = self.workflow.blocks.iter().any(|block| self.is_running(&block.id) || self.is_ready(&block.id));
         if working { State::Working } else { State::Over }
     }
 
-    /// The blocks that can start now, marked as running; none while paused.
+    /// The blocks that can start now, marked as running; none while paused or stopped.
     pub fn next_starts(&mut self) -> Vec<Start> {
         let mut starts = Vec::new();
-        if self.paused.is_some() {
+        if self.paused.is_some() || self.stopped {
             return starts;
         }
         let mut agents = self.workflow.blocks.iter().filter(|block| is_agent(&block.kind) && self.is_running(&block.id)).count();
@@ -515,7 +576,7 @@ impl Run {
                 continue;
             };
             if run.runs >= run.allowed {
-                self.paused = Some(block.id.clone());
+                self.paused = Some(Pause::MaxRuns { block: block.id.clone() });
                 break;
             }
             run.status = Status::Running;
@@ -524,14 +585,15 @@ impl Run {
                 agents += 1;
             }
             let kind = self.filled(&block.kind);
-            starts.push(Start { block: block.id, kind });
+            let environment = if matches!(block.kind, Kind::Script { .. }) { self.environment() } else { Vec::new() };
+            starts.push(Start { block: block.id, kind, environment });
         }
         starts
     }
 
-    /// Lets a paused block run as many times again as its max_runs, and goes on.
+    /// Lets a block that ran its max run as many times again, and goes on.
     pub fn allow_more(&mut self, id: &str) -> Result<(), String> {
-        if self.paused.as_deref() != Some(id) {
+        if !matches!(&self.paused, Some(Pause::MaxRuns { block }) if block == id) {
             return Err(format!("« {id} » is not waiting for more runs."));
         }
         let max = self.workflow.blocks.iter().find(|block| block.id == id).map_or(DEFAULT_MAX_RUNS, |block| block.max_runs);
@@ -542,8 +604,50 @@ impl Run {
         Ok(())
     }
 
-    /// Takes what a running block gave back (Err: it could not run). An output that is not the one
-    /// declared is refused and changes nothing, so the agent can give it again.
+    /// Runs again a block that could not run; it counts as one more run.
+    pub fn retry(&mut self, id: &str) -> Result<(), String> {
+        self.take_failure(id)?;
+        if let Some(run) = self.blocks.get_mut(id) {
+            run.status = Status::Pending;
+        }
+        Ok(())
+    }
+
+    /// Goes on without a block that could not run: what only it leads to is skipped.
+    pub fn skip(&mut self, id: &str) -> Result<(), String> {
+        self.take_failure(id)?;
+        self.skip_after(id);
+        self.settle();
+        Ok(())
+    }
+
+    fn take_failure(&mut self, id: &str) -> Result<(), String> {
+        if !matches!(&self.paused, Some(Pause::Failed { block, .. }) if block == id) {
+            return Err(format!("« {id} » is not waiting after a failure."));
+        }
+        self.paused = None;
+        Ok(())
+    }
+
+    /// Stops the pass: the blocks still running are marked stopped, nothing starts any more. The
+    /// caller stops their sessions and tools.
+    pub fn stop(&mut self) -> Vec<String> {
+        self.stopped = true;
+        self.paused = None;
+        let mut running = Vec::new();
+        for (id, run) in &mut self.blocks {
+            if run.status == Status::Running {
+                run.status = Status::Failed { reason: "stopped by the user".to_string() };
+                run.stale = false;
+                running.push(id.clone());
+            }
+        }
+        running
+    }
+
+    /// Takes what a running block gave back. Err: it could not run (a tool that cannot start, a
+    /// session gone without its output; the caller says so): the pass waits for the user. An output
+    /// that is not the one declared is refused and changes nothing, so the agent can give it again.
     pub fn finished(&mut self, id: &str, result: Result<Map<String, Value>, String>) -> Result<(), String> {
         let fields = match self.workflow.blocks.iter().find(|block| block.id == id) {
             Some(block) => block.kind.fields(),
@@ -563,9 +667,12 @@ impl Run {
         }
         let output = match result {
             Err(reason) => {
-                run.status = Status::Failed { reason };
-                self.skip_after(id);
-                self.settle();
+                run.status = Status::Failed { reason: reason.clone() };
+                // A failure goes up to the user rather than on with an empty output (decision 747);
+                // a block that fails while another waits keeps the first one's pause.
+                if self.paused.is_none() {
+                    self.paused = Some(Pause::Failed { block: id.to_string(), reason });
+                }
                 return Ok(());
             }
             Ok(given) => check_output(&fields, &given)?,
@@ -676,18 +783,21 @@ impl Run {
     /// The block's kind with `{{input}}` and `{{block.field}}` replaced; a block that has not given
     /// its output yet gives an empty text.
     fn filled(&self, kind: &Kind) -> Kind {
-        let fill = |text: &str| self.fill(text);
+        let fill = |text: &str| self.fill(text, false);
         match kind {
             Kind::Agent { account, directory, prompt, output } => {
                 Kind::Agent { account: account.clone(), directory: directory.clone(), prompt: fill(prompt), output: output.clone() }
             }
-            Kind::Script { command, directory } => Kind::Script { command: fill(command), directory: directory.clone() },
-            Kind::Http { method, url, body } => Kind::Http { method: method.clone(), url: fill(url), body: fill(body) },
-            Kind::Page { url } => Kind::Page { url: fill(url) },
+            // check refuses `{{…}}` in a command: the script reads its environment.
+            Kind::Script { command, directory } => Kind::Script { command: command.clone(), directory: directory.clone() },
+            Kind::Http { method, url, body } => Kind::Http { method: method.clone(), url: self.fill(url, true), body: fill(body) },
+            Kind::Page { url } => Kind::Page { url: self.fill(url, true) },
         }
     }
 
-    fn fill(&self, text: &str) -> String {
+    /// `text` with `{{input}}` and `{{block.field}}` replaced; in a URL each value is encoded, so that
+    /// it stays one value. A block that has not given its output yet gives an empty text.
+    fn fill(&self, text: &str, in_url: bool) -> String {
         let mut filled = String::new();
         let mut rest = text;
         while let Some(open) = rest.find("{{") {
@@ -696,7 +806,8 @@ impl Run {
                 break;
             };
             filled.push_str(&rest[..open]);
-            filled.push_str(&self.value_of(after[..close].trim()));
+            let value = self.value_of(after[..close].trim());
+            filled.push_str(&if in_url { percent_encoded(&value) } else { value });
             rest = &after[close + 2..];
         }
         filled.push_str(rest);
@@ -712,6 +823,30 @@ impl Run {
         };
         self.blocks.get(block).and_then(|run| run.output.as_ref()).and_then(|output| output.get(field)).map(text_of).unwrap_or_default()
     }
+
+    /// What a script reads: the input, and every field of every output given so far.
+    fn environment(&self) -> Vec<(String, String)> {
+        let mut environment = vec![(variable_of(INPUT), self.input.clone())];
+        for (id, run) in &self.blocks {
+            for (field, value) in run.output.iter().flatten() {
+                environment.push((variable_of(&format!("{id}.{field}")), text_of(value)));
+            }
+        }
+        environment
+    }
+}
+
+/// Every byte but letters, digits and `-._~` written as `%XX`.
+fn percent_encoded(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 fn is_agent(kind: &Kind) -> bool {
@@ -759,19 +894,26 @@ mod tests {
     #[test]
     fn a_chain_runs_in_order_and_fills_the_texts() {
         let blocks = vec![
-            script("tests", "cargo test {{input}}"),
-            agent("judge", "Tests said: {{tests.output}} (ok {{tests.ok}})", &[("verdict", FieldKind::Text)]),
+            script("tests", "cargo test $KINDRIC_INPUT"),
+            agent("judge", "Tests said: {{tests.output}} (ok {{tests.ok}}) for {{input}}", &[("verdict", FieldKind::Text)]),
+            script("after", "echo"),
         ];
-        let mut run = Run::new(flow(blocks, vec![link("tests", "judge")]), "-p core").unwrap();
+        let mut run = Run::new(flow(blocks, vec![link("tests", "judge"), link("judge", "after")]), "-p core").unwrap();
         let first = run.next_starts();
-        assert_eq!(first, vec![Start { block: "tests".into(), kind: Kind::Script { command: "cargo test -p core".into(), directory: "~/p".into() } }]);
+        let environment = vec![("KINDRIC_INPUT".to_string(), "-p core".to_string())];
+        let kind = Kind::Script { command: "cargo test $KINDRIC_INPUT".into(), directory: "~/p".into() };
+        assert_eq!(first, vec![Start { block: "tests".into(), kind, environment }]);
         assert!(run.next_starts().is_empty(), "judge waits for tests");
         run.finished("tests", Ok(tests_ran(true))).unwrap();
         let second = run.next_starts();
         let Kind::Agent { prompt, .. } = &second[0].kind else { panic!("an agent") };
-        assert_eq!(prompt, "Tests said: all pass (ok true)");
+        assert_eq!(prompt, "Tests said: all pass (ok true) for -p core");
         assert_eq!(run.state(), State::Working);
         run.finished("judge", Ok(out(json!({ "verdict": "good" })))).unwrap();
+        let after = run.next_starts();
+        assert!(after[0].environment.contains(&("KINDRIC_JUDGE_VERDICT".to_string(), "good".to_string())));
+        assert!(after[0].environment.contains(&("KINDRIC_TESTS_OK".to_string(), "true".to_string())));
+        run.finished("after", Ok(tests_ran(true))).unwrap();
         assert_eq!(run.state(), State::Over);
     }
 
@@ -858,7 +1000,7 @@ mod tests {
             run.finished("tests", Ok(tests_ran(false))).unwrap();
         }
         assert!(run.next_starts().is_empty());
-        assert_eq!(run.state(), State::Paused { block: "fix".into() });
+        assert_eq!(run.state(), State::Paused(Pause::MaxRuns { block: "fix".into() }));
         assert!(run.allow_more("tests").is_err());
         run.allow_more("fix").unwrap();
         assert_eq!(ids(&run.next_starts()), vec!["fix"]);
@@ -882,14 +1024,68 @@ mod tests {
     }
 
     #[test]
-    fn a_block_that_could_not_run_skips_what_follows() {
-        let blocks = vec![script("a", "a"), script("b", "b")];
-        let mut run = Run::new(flow(blocks, vec![link("a", "b")]), "").unwrap();
-        run.next_starts();
+    fn a_block_that_could_not_run_waits_for_the_user() {
+        let blocks = vec![script("a", "a"), script("b", "b"), agent("join", "{{b.output}}", &[("s", FieldKind::Text)])];
+        let links = vec![link("a", "join"), link("b", "join")];
+        let mut run = Run::new(flow(blocks.clone(), links.clone()), "").unwrap();
+        assert_eq!(ids(&run.next_starts()), vec!["a", "b"]);
         run.finished("a", Err("no such folder".into())).unwrap();
-        assert_eq!(run.block("a").unwrap().status, Status::Failed { reason: "no such folder".into() });
-        assert_eq!(run.block("b").unwrap().status, Status::Skipped);
+        let pause = Pause::Failed { block: "a".into(), reason: "no such folder".into() };
+        assert_eq!(run.state(), State::Paused(pause.clone()));
+        run.finished("b", Ok(tests_ran(true))).unwrap();
+        assert!(run.next_starts().is_empty(), "the join does not start on half its inputs");
+        assert!(run.skip("b").is_err());
+        run.retry("a").unwrap();
+        assert_eq!(ids(&run.next_starts()), vec!["a"]);
+        assert_eq!(run.block("a").unwrap().runs, 2);
+        run.finished("a", Ok(tests_ran(true))).unwrap();
+        assert_eq!(ids(&run.next_starts()), vec!["join"]);
+
+        let mut skipped = Run::new(flow(blocks, links), "").unwrap();
+        skipped.next_starts();
+        skipped.finished("a", Err("no such folder".into())).unwrap();
+        skipped.finished("b", Ok(tests_ran(true))).unwrap();
+        skipped.skip("a").unwrap();
+        assert_eq!(ids(&skipped.next_starts()), vec!["join"], "b's link still carries");
+    }
+
+    #[test]
+    fn a_stopped_pass_starts_nothing_more() {
+        let mut run = Run::new(flow(vec![script("a", "a"), script("b", "b")], vec![link("a", "b")]), "").unwrap();
+        run.next_starts();
+        assert_eq!(run.stop(), vec!["a"]);
         assert_eq!(run.state(), State::Over);
+        assert!(run.finished("a", Ok(tests_ran(true))).is_err(), "a stopped block takes no result");
+        assert!(run.next_starts().is_empty());
+    }
+
+    #[test]
+    fn a_script_reads_other_blocks_only_from_its_environment() {
+        let problems = Run::new(flow(vec![script("a", "a"), script("b", "echo {{a.output}} {{input}}")], vec![link("a", "b")]), "").unwrap_err();
+        assert_eq!(
+            problems,
+            vec!["Block « b »: a script reads the other blocks from its environment, not through `{{…}}`: write $KINDRIC_A_OUTPUT, $KINDRIC_INPUT instead."]
+        );
+    }
+
+    #[test]
+    fn a_block_reads_only_blocks_that_lead_to_it() {
+        let blocks = vec![script("a", "a"), agent("b", "{{c.output}} {{b.s}} {{zz.x}}", &[("s", FieldKind::Text)]), script("c", "c")];
+        let problems = Run::new(flow(blocks, vec![link("a", "b"), link("a", "c")]), "").unwrap_err();
+        assert_eq!(
+            problems,
+            vec![
+                "Block « b »: `{{c.output}}` reads « c », which no link leads from to « b ».",
+                "Block « b »: `{{zz.x}}` names no block's field (write `{{block.field}}` or `{{input}}`).",
+            ]
+        );
+    }
+
+    #[test]
+    fn values_put_in_a_url_stay_one_value() {
+        let page = Block { id: "page".into(), title: String::new(), kind: Kind::Page { url: "https://x.org/?q={{input}}".into() }, max_runs: 1 };
+        let mut run = Run::new(flow(vec![page], vec![]), "a&b=c d/é").unwrap();
+        assert_eq!(run.next_starts()[0].kind, Kind::Page { url: "https://x.org/?q=a%26b%3Dc%20d%2F%C3%A9".into() });
     }
 
     #[test]
@@ -913,6 +1109,7 @@ mod tests {
         assert!(test("code", Op::IsNot, "0"));
         assert!(test("output", Op::Contains, "timeout"));
         assert!(!test("output", Op::Is, "error"));
+        assert!(test("output", Op::Is, " error: TIMEOUT "), "a text is the same whatever its case");
     }
 
     #[test]
@@ -926,7 +1123,7 @@ mod tests {
                 "Two blocks are named « a ».",
                 "Block « c » has no task.",
                 "Block « c » declares no output: say what the agent gives back.",
-                "Block « a »: `{{b.nothing}}` names no block's field (write `{{block.field}}` or `{{input}}`).",
+                "Block « a »: a script reads the other blocks from its environment, not through `{{…}}`: write $KINDRIC_B_NOTHING, $KINDRIC_INPUT instead.",
                 "A link goes to « zz », which is no block.",
                 "The link from « a » to « c »: « contains » only tests a text.",
                 "Two links go from « a » to « c ».",
