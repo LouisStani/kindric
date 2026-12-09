@@ -53,5 +53,6 @@ pub mod wake;
 pub mod watcher;
 pub mod workflow;
 pub mod workflow_output;
+pub mod workflow_runner;
 pub mod workflow_tools;
 pub mod worktrees;
