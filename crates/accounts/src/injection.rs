@@ -26,9 +26,9 @@ const OUTSIDE_FILE: &str = "startup-outside.md";
 const RESERVED_FILE: &str = "startup-reserved.md";
 /// What a session outside every zone is told, after `global/` and `setup/`.
 pub const OUTSIDE_LINE: &str = "Ce dossier n'appartient à aucune zone de la mémoire kindric. Si la session travaille sur un projet, propose à l'utilisateur de lui créer une zone.";
-/// Ends every startup file. It leans on the tools being there: an isolated account has none,
-/// and its sessions read the same file as the others of the zone.
-pub const ARTIFACTS_LINE: &str = "Fichiers à garder : un fichier que l'utilisateur a demandé (image, rendu, rapport, export) → outil `keep_artifact` du serveur kindric avec `for=user`, dès qu'il est prêt. Un fichier dont tu auras besoin plus tard dans ce projet (script qui refait un résultat, spec, données) → `for=claude`. Ce qui a été gardé pour toi : `list_artifacts`. Sans ces outils (compte isolé), rien à faire.";
+/// Ends every startup file. A member of a closed group has these two tools too (710): kindric's
+/// server keeps its files apart from the other accounts'.
+pub const ARTIFACTS_LINE: &str = "Fichiers à garder : un fichier que l'utilisateur a demandé (image, rendu, rapport, export) → outil `keep_artifact` du serveur kindric avec `for=user`, dès qu'il est prêt. Un fichier dont tu auras besoin plus tard dans ce projet (script qui refait un résultat, spec, données) → `for=claude`. Ce qui a été gardé pour toi : `list_artifacts`. Sans ces outils, rien à faire.";
 const PLUGINS_DIR: &str = "plugins";
 
 /// The parts of a startup file that are not empty, one paragraph each.
