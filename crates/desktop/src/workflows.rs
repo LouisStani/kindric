@@ -117,6 +117,29 @@ fn drive(mut runner: Runner, live: &dyn Sessions, answers: &mpsc::Receiver<Answe
     }
 }
 
+/// What the session asked to help with the workflow `name` is told (decision 752).
+pub fn ask_prompt(name: &str, request: &str) -> String {
+    format!(
+        "Use the kindric-workflows skill. The user has the kindric workflow « {name} » open in kindric's workflows page and asks you:\n\n{}\n\n\
+Read it with read_workflow first, then change it with write_workflow, as many times as needed: the page shows each version you write. \
+The user may move or change blocks meanwhile, so read it again before each write. Never run it: the user does.",
+        request.trim()
+    )
+}
+
+/// The folder the helping session starts in: the first folder the workflow's blocks name, else home.
+pub fn ask_folder(workflow: &kindric_core::workflow::Workflow) -> String {
+    use kindric_core::workflow::Kind;
+    workflow
+        .blocks
+        .iter()
+        .find_map(|block| match &block.kind {
+            Kind::Agent { directory, .. } | Kind::Script { directory, .. } if !directory.trim().is_empty() => Some(directory.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "~".to_string())
+}
+
 /// The state of the pass `id`, as its file keeps it, for the page.
 pub fn pass_state(root: &Path, id: &str) -> Result<serde_json::Value, String> {
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
@@ -203,6 +226,20 @@ mod tests {
         thread::sleep(Duration::from_millis(1200));
         assert!(passes.answer(&id, Answer::Stop).is_err(), "the thread is gone");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_helping_session_is_told_the_workflow_the_skill_and_never_to_run_it() {
+        let prompt = ask_prompt("Review", "  add a block that posts the verdict on Slack \n");
+        assert!(prompt.starts_with("Use the kindric-workflows skill. The user has the kindric workflow « Review » open"));
+        assert!(prompt.contains("\n\nadd a block that posts the verdict on Slack\n\n"));
+        assert!(prompt.ends_with("Never run it: the user does."));
+        let workflow: kindric_core::workflow::Workflow = serde_json::from_value(json!({ "name": "w", "blocks": [
+            { "id": "p", "kind": { "type": "page", "url": "https://x" } },
+            { "id": "s", "kind": { "type": "script", "command": "true", "directory": "~/Dev/app" } } ] }))
+        .unwrap();
+        assert_eq!(ask_folder(&workflow), "~/Dev/app");
+        assert_eq!(ask_folder(&serde_json::from_value(json!({ "name": "w", "blocks": [] })).unwrap()), "~");
     }
 
     #[test]

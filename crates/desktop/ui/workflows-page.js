@@ -10,6 +10,7 @@ const { invoke } = window.__TAURI__.core;
 
 const SAVE_AFTER = 400;
 const WATCH_EVERY = 1000;
+const FOLLOW_EVERY = 2000;
 const SVG = "http://www.w3.org/2000/svg";
 
 function element(tag, className, text) {
@@ -106,6 +107,7 @@ export class WorkflowsPage {
     document.addEventListener("pointerup", (event) => this.drag?.end(event));
     dialog.addEventListener("close", () => {
       clearTimeout(this.watching);
+      clearTimeout(this.following);
       this.mode = "list";
     });
   }
@@ -125,6 +127,7 @@ export class WorkflowsPage {
 
   async showList() {
     clearTimeout(this.watching);
+    clearTimeout(this.following);
     await this.flush();
     this.mode = "list";
     this.workflow = null;
@@ -190,6 +193,7 @@ export class WorkflowsPage {
     this.hint.textContent = "drag a block from the left · pull a link from a block's right edge · del removes what is chosen · esc back";
     this.drawPalette();
     this.draw();
+    this.follow();
   }
 
   drawPalette() {
@@ -445,7 +449,62 @@ export class WorkflowsPage {
     const lines = [head, row("name", name), row("sessions at once", parallel)];
     if (!this.workflow.blocks.length) lines.push(element("p", "muted", "Drag an agent or a tool from the left to start."));
     if (this.problems.length) lines.push(element("h6", "", "why it cannot run yet"), ...this.problemLines(this.problems));
+    lines.push(...this.askLines());
     return lines;
+  }
+
+  // Ask an AI (decision 752): a session on the account chosen builds or changes this workflow, and
+  // the canvas follows what it writes. It never runs it.
+  askLines() {
+    const accounts = [["the project's account", ""], ...(this.parts.accounts ?? []).map((name) => [name, name])];
+    const who = select(accounts, this.askAccount ?? "", (value) => (this.askAccount = value));
+    const request = area(this.askText ?? "", (value) => (this.askText = value), "say what to build or change");
+    const lines = [element("h6", "", "ask an AI"), row("account", who), request, button("ask", () => this.ask(), "wf-act wf-ask")];
+    if (this.asked) lines.push(element("p", "muted", this.asked));
+    return lines;
+  }
+
+  async ask() {
+    const request = (this.askText ?? "").trim();
+    if (!request) return;
+    await this.flush();
+    this.asked = "opening a session…";
+    if (!this.selected) this.drawPanel(null);
+    try {
+      const session = await invoke("workflow_ask", { name: this.workflow.name, account: this.askAccount || null, request });
+      this.asked = `${session} works on it: the canvas follows what it writes; the session is in the bar.`;
+      this.askText = "";
+    } catch (error) {
+      this.asked = String(error);
+    }
+    if (this.mode === "edit" && !this.selected) this.drawPanel(null);
+  }
+
+  // While editing, reads the workflow again now and then: what a session writes shows here. Not
+  // while a change of the page waits to be kept, nor during a drag.
+  follow() {
+    clearTimeout(this.following);
+    if (this.mode !== "edit" || !this.dialog.open) return;
+    this.following = setTimeout(async () => {
+      if (this.mode === "edit" && !this.drag && !this.saveTimer && !this.saving && this.workflow) {
+        try {
+          const read = await invoke("workflow_read", { name: this.workflow.name });
+          const changed = JSON.stringify(read.workflow) !== JSON.stringify(this.workflow);
+          if (changed && this.mode === "edit" && !this.drag && !this.saveTimer) {
+            this.workflow = read.workflow;
+            this.problems = read.problems;
+            if (this.selected?.block && !this.workflow.blocks.some((block) => block.id === this.selected.block)) this.selected = null;
+            // A field being typed in keeps its cursor: only the canvas is drawn again then.
+            if (this.panel.contains(document.activeElement)) this.drawCanvas();
+            else this.draw();
+            this.drawStatus();
+          }
+        } catch {
+          // Renamed or removed by a session: the page keeps what it shows.
+        }
+      }
+      this.follow();
+    }, FOLLOW_EVERY);
   }
 
   blockPanel(block) {
@@ -584,6 +643,7 @@ export class WorkflowsPage {
 
   async saveNow() {
     clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     const workflow = this.workflow;
     if (!workflow) return;
     const previous = this.savedName && this.savedName !== workflow.name ? this.savedName : null;
@@ -652,6 +712,7 @@ export class WorkflowsPage {
     this.pass = pass;
     this.passId = id;
     if (this.mode !== "pass") {
+      clearTimeout(this.following);
       this.mode = "pass";
       this.selected = null;
       this.hint.textContent = "esc back to editing · the sessions of the pass are in the bar";

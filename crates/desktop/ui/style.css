@@ -4757,3 +4757,4 @@ span.groups-blocked {
 .wf-dot-need { background: var(--waiting); }
 .wf-dot-failed { background: var(--error); }
 .wf-hint { margin: 0; padding: 8px 22px; border-top: 1px solid var(--line); flex-shrink: 0; }
+.wf-ask { align-self: flex-start; margin-top: 4px; }

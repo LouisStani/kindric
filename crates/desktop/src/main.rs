@@ -1557,6 +1557,26 @@ fn workflow_answer(shared: State<'_, Shared>, id: String, answer: kindric_core::
     shared.passes.answer(&id, answer)
 }
 
+/// Opens a session on `account` (None: the project's) that helps with the workflow `name`: it is
+/// told the request, the skill and never to run it (decision 752). The session, `account/short id`.
+#[tauri::command]
+async fn workflow_ask(app: AppHandle, name: String, account: Option<String>, request: String) -> Result<String, String> {
+    if request.trim().is_empty() {
+        return Err("say what to build or change".into());
+    }
+    let workflow = kindric_core::workflow_store::read(&workflows_root()?, &name)?;
+    let folder = workflows::ask_folder(&workflow);
+    let prompt = workflows::ask_prompt(&workflow.name, &request);
+    let title = format!("{} · helper", workflow.name);
+    let live = live_sessions(&app);
+    let ask = move || {
+        let (account, short_id) = (live.start)(account.as_deref(), &folder, &title)?;
+        (live.type_into)(&account, &short_id, &prompt)?;
+        Ok(format!("{account}/{short_id}"))
+    };
+    tauri::async_runtime::spawn_blocking(ask).await.map_err(|error| error.to_string())?
+}
+
 /// The account an agent block without one runs on: its folder's project's, else the first.
 fn account_for(shared: &Shared, projects: &[Project], directory: &str) -> Result<String, String> {
     let home = std::env::home_dir().ok_or("HOME is not set")?;
@@ -2528,6 +2548,7 @@ fn main() -> ExitCode {
             workflow_last,
             workflow_pass,
             workflow_answer,
+            workflow_ask,
             current_list,
             take_outbox,
             filter_sessions,

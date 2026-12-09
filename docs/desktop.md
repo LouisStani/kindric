@@ -238,7 +238,7 @@ The page lists the workflows and whether each can run; **+ new workflow** starts
 
 **run** starts a pass, shown on the same canvas: done blocks in green, the one at work outlined, the one that waits for you in amber. A block that cannot run, a session that stops without giving its output, or a block that ran as many times as allowed stops the pass and asks you at the top: **retry**, **skip it**, **allow more runs**, or **stop the pass**. The sessions of the pass stay open in the bar.
 
-A session can build a workflow too: ask it, it knows the `kindric-workflows` skill and kindric's tools to write one, and kindric checks each workflow it writes. It never runs one: you do.
+**ask an AI**, on the right when no block is chosen, opens a session on the account you pick (else the project's) in the folder of the workflow's first block, and tells it what you typed: it reads the workflow, changes it, and the canvas follows each version it writes, within two seconds. Any session can build a workflow too when you ask it: it knows the `kindric-workflows` skill and kindric's tools to write one, and kindric checks each workflow it writes. It never runs one: you do.
 
 ## Shortcuts
 
