@@ -297,6 +297,7 @@ mod tests {
     }
 
     /// Steps until `done` holds, at most 5 s.
+    #[cfg(unix)]
     fn step_until(runner: &mut Runner, fake: &Fake, done: impl Fn(&Runner) -> bool) {
         let start = Instant::now();
         while !done(runner) {
