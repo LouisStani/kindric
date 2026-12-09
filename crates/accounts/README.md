@@ -299,7 +299,7 @@ The sessions of an account still get kindric's messages server, without adding i
 
 - Only when the `kindric` in `PATH` can run the server. Without kindric, nothing is passed.
 - An account that declares a server named `kindric` itself, at any scope, keeps its own.
-- A member of a closed group gets the server too, which then offers it its artifacts alone: `keep_artifact` and `list_artifacts`, kept apart for its group, no messages, no `search` and no `add`. Without kindric, it gets an empty file.
+- A member of a closed group gets the server too, which then offers it its artifacts alone: `keep_artifact` and `list_artifacts`, kept apart for its group, and `give_output` for a workflow block, no messages, no `search` and no `add`. Without kindric, it gets an empty file.
 
 Before 4.0.0, the user-scope servers of every account went to the accounts that shared a group with it, and kindric's server reached them that way. A `kindric` you added in an account before 4.0.0 still works, in that account only.
 

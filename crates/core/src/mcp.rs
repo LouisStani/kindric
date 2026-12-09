@@ -21,6 +21,7 @@ use crate::mailbox::{self, Mailbox, Message};
 use crate::opencode;
 use crate::origins::{self, Origin};
 use crate::session_add::{self, Request, What};
+use crate::workflow_output;
 
 const SERVER_NAME: &str = "kindric";
 const FALLBACK_PROTOCOL: &str = "2025-06-18";
@@ -309,6 +310,18 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": workflow_output::TOOL,
+            "description": "Only for a session that runs a block of a kindric workflow, whose task says so: give the \
+                block's output once the task is done. Other sessions never call it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "output": { "type": "object", "description": "The fields the task lists, with their values" }
+                },
+                "required": ["output"]
+            }
+        },
+        {
             "name": "list_artifacts",
             "description": "List the files kept for this project with keep_artifact, with their paths, to read \
                 or reuse them: for=\"claude\" (the default) those kept for you, for=\"user\" those kept for the user.",
@@ -542,6 +555,10 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             "keep_artifact" => self.keep_artifact(&me, &arguments),
             "list_artifacts" => self.list_artifacts(&arguments),
             "search" => catalog_search::answer(arguments.get("query").and_then(Value::as_str).unwrap_or_default(), &self.search),
+            workflow_output::TOOL => {
+                let root = workflow_output::root_in(&self.place.data_dir);
+                workflow_output::give(&root, &me.session_id, arguments.get("output").unwrap_or(&Value::Null))
+            }
             _ => Err(format!("unknown tool: {name}")),
         });
         match result {
@@ -809,6 +826,23 @@ mod tests {
     }
 
     #[test]
+    fn the_session_of_a_workflow_block_gives_its_output() {
+        use crate::workflow::{Field, FieldKind};
+        let root = temp_root("give-output");
+        let server = server("aaaaaaaa-1111", "louis", &root);
+        let refused = call(&server, "give_output", json!({ "output": { "ok": true } }));
+        assert!(text(&refused).contains("runs no block"), "{refused}");
+        let workflows = workflow_output::root_in(&root.join("data"));
+        let fields = vec![Field { name: "ok".into(), kind: FieldKind::YesNo, description: String::new() }];
+        let assignment = workflow_output::Assignment { run: "r1".into(), block: "judge".into(), fields };
+        workflow_output::assign(&workflows, "aaaaaaaa-1111", &assignment).unwrap();
+        let given = call(&server, "give_output", json!({ "output": { "ok": true } }));
+        assert_eq!(given["isError"], false, "{given}");
+        assert_eq!(workflow_output::take(&workflows, "r1", "judge").unwrap(), Some(json!({ "ok": true }).as_object().unwrap().clone()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn handshake_and_tool_list() {
         let root = temp_root("handshake");
         let server = server("aaaaaaaa-1111", "louis", &root);
@@ -822,7 +856,7 @@ mod tests {
         assert_eq!(server.handle(&note), None);
         let list = server.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["list_sessions", "send_message", "read_messages", "keep_artifact", "search", "add", "list_artifacts"]);
+        assert_eq!(names, ["list_sessions", "send_message", "read_messages", "keep_artifact", "search", "add", "give_output", "list_artifacts"]);
         let unknown = server.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }
@@ -988,7 +1022,7 @@ mod tests {
         assert!(pro.handle(&init).unwrap()["result"].get("instructions").is_none(), "no tools to add there, nothing said");
         let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["keep_artifact", "list_artifacts"]);
+        assert_eq!(names, ["keep_artifact", "give_output", "list_artifacts"], "a block of a workflow may run on a closed account");
         for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS) {
             let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi", "query": "linear" }));
             assert_eq!(refused["isError"], true, "{tool}");
