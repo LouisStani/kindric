@@ -52,19 +52,6 @@ pub struct Runner {
     send_tools: mpsc::Sender<ToolResult>,
 }
 
-/// What the user says to a pass.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(tag = "action", content = "block", rename_all = "snake_case")]
-pub enum Answer {
-    /// Run again the block that could not run.
-    Retry(String),
-    /// Go on without the block that could not run.
-    Skip(String),
-    /// Let the block that ran its max run as many times again.
-    AllowMore(String),
-    Stop,
-}
-
 /// A tool block and what it gave.
 type ToolResult = (String, Result<Map<String, Value>, String>);
 
@@ -183,19 +170,6 @@ impl Runner {
         Ok(())
     }
 
-    /// What the user answered to a pause, or a stop.
-    pub fn answer(&mut self, answer: &Answer) -> Result<(), String> {
-        match answer {
-            Answer::Retry(block) => self.run.retry(block),
-            Answer::Skip(block) => self.run.skip(block),
-            Answer::AllowMore(block) => self.run.allow_more(block),
-            Answer::Stop => {
-                self.stop();
-                Ok(())
-            }
-        }
-    }
-
     /// Stops the pass: the tickets of the agents at work are taken back. The sessions of those
     /// blocks, for the caller to stop.
     pub fn stop(&mut self) -> Vec<String> {
@@ -213,15 +187,13 @@ impl Runner {
     pub fn save(&self) -> io::Result<()> {
         let folder = self.root.join("runs");
         create_private_dir(&folder)?;
-        let (state, pause) = match self.run.state() {
-            State::Working => ("working", None),
-            State::Paused(pause) => ("paused", Some(pause)),
-            State::Over => ("over", None),
+        let state = match self.run.state() {
+            State::Working => "working",
+            State::Over => "over",
         };
         let state = serde_json::json!({
             "id": self.id,
             "state": state,
-            "pause": pause,
             "loops": self.run.loop_links(),
             "run": self.run,
             "sessions": self.sessions,
@@ -233,7 +205,7 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::{Block, Condition, DEFAULT_MAX_PARALLEL, Field, FieldKind, Link, Op, Pause};
+    use crate::workflow::{Block, Condition, DEFAULT_MAX_PARALLEL, DEFAULT_MAX_RUNS, Field, FieldKind, Link, Op, Status};
     use serde_json::json;
     use std::cell::RefCell;
 
@@ -287,7 +259,7 @@ mod tests {
         let tests = Block { id: "tests".into(), title: String::new(), kind: Kind::Script { command: command.into(), directory: home }, max_runs: 5, position: None };
         let again = Condition { field: "ok".into(), op: Op::Is, value: "false".into() };
         let links = vec![Link { from: "fix".into(), to: "tests".into(), condition: None }, Link { from: "tests".into(), to: "fix".into(), condition: Some(again) }];
-        Workflow { name: "repair".into(), blocks: vec![fix, tests], links, max_parallel: DEFAULT_MAX_PARALLEL }
+        Workflow { name: "repair".into(), blocks: vec![fix, tests], links, max_parallel: DEFAULT_MAX_PARALLEL, schedule: None }
     }
 
     /// The ticket a task names.
@@ -336,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_rests_without_its_output_waits_for_the_user() {
+    fn a_session_that_rests_without_its_output_is_told_again() {
         let root = temp_root("rest");
         let fake = Fake::default();
         let mut runner = Runner::new("r2", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
@@ -346,14 +318,9 @@ mod tests {
             agent.since = Instant::now() - GRACE;
         }
         runner.step(&fake);
-        let State::Paused(Pause::Failed { block, reason }) = runner.run().state() else { panic!("{:?}", runner.run().state()) };
-        assert_eq!(block, "fix");
-        assert_eq!(reason, "its session stopped without giving its output (s1)");
         let late = workflow_output::give(&root, &ticket_in(&fake.started.borrow()[0].1), &json!({ "done": true }));
         assert!(late.is_err(), "the ticket of a turn that failed is taken back");
-        runner.run.retry("fix").unwrap();
-        runner.step(&fake);
-        assert_eq!(fake.told.borrow().len(), 1, "told again, with a new ticket");
+        assert_eq!(fake.told.borrow().len(), 1, "told again on its own, with a new ticket");
         assert!(runner.running.contains_key("fix"));
         runner.step(&fake);
         assert!(runner.running.contains_key("fix"), "nothing from the earlier turn is taken");
@@ -373,12 +340,17 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_cannot_start_waits_for_the_user() {
+    fn a_session_that_cannot_start_is_tried_again_then_fails() {
         let root = temp_root("refused");
         let fake = Fake { refuse: true, ..Fake::default() };
         let mut runner = Runner::new("r3", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
-        assert!(runner.step(&fake).is_empty());
-        assert_eq!(runner.run().state(), State::Paused(Pause::Failed { block: "fix".into(), reason: "account louis is out of usage".into() }));
+        for _ in 0..DEFAULT_MAX_RUNS + 1 {
+            runner.step(&fake);
+        }
+        let fix = runner.run().block("fix").unwrap();
+        assert_eq!(fix.runs, DEFAULT_MAX_RUNS);
+        assert_eq!(fix.status, Status::Failed { reason: format!("account louis is out of usage (tried {DEFAULT_MAX_RUNS} times)") });
+        assert_eq!(runner.run().state(), State::Over, "nothing waits for the user");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

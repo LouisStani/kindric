@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { NODE, addBlock, conditionText, connect, extent, freeId, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, renameBlock, startBlocks } from "./workflows-board.js";
+import { INPUT, MIN_SCALE, NODE, addBlock, conditionText, connect, contentBox, frame, freeId, inputPlace, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, renameBlock, startBlocks } from "./workflows-board.js";
 
 const script = (id, command = "cargo test") => ({ id, title: "", kind: { type: "script", command, directory: "~" }, max_runs: 5 });
 const agent = (id, prompt = "") => ({ id, title: "", kind: { type: "agent", directory: "~", prompt, output: [{ name: "done", kind: "yes_no", description: "" }] }, max_runs: 5 });
@@ -32,7 +32,37 @@ test("blocks without a place go in columns by their distance from the start; a p
   assert.ok(places.get("fix")[0] > places.get("tests")[0], "the loop does not push tests after fix");
   assert.notEqual(places.get("tests")[1], places.get("text")[1], "two blocks of a column one under the other");
   assert.deepEqual(places.get("judge"), [900, 400]);
-  assert.ok(extent(places).width >= 900 + NODE.width);
+  assert.ok(contentBox(places, inputPlace(places, workflow)).right >= 900 + NODE.width);
+});
+
+test("a column shorter than the tallest is centred on it, and the input sits level with the starts", () => {
+  const workflow = review();
+  const places = placeAll(workflow);
+  const middle = (ids) => ids.reduce((sum, id) => sum + places.get(id)[1], 0) / ids.length;
+  assert.equal(places.get("fix")[1], places.get("judge")[1] - (NODE.height + 40), "two blocks in the second column, one over the other");
+  assert.equal(middle(["fix", "judge"]), middle(["tests", "text"]), "both columns share their middle");
+  const [inputX, inputY] = inputPlace(places, workflow);
+  assert.equal(inputY, middle(["tests", "text"]));
+  assert.ok(inputX + INPUT.width < places.get("tests")[0], "left of the blocks");
+});
+
+test("the drawing is centred in the view, keeps its place while it fits, and starts at the edge when larger", () => {
+  const box = { left: 100, top: 50, right: 500, bottom: 250 };
+  const centred = frame(box, { width: 1000, height: 600 });
+  assert.deepEqual(centred, { dx: 200, dy: 150, scale: 1, width: 1000, height: 600 });
+  assert.equal((box.left + centred.dx + box.right + centred.dx) / 2, 500, "middle of the view");
+  const moved = { ...box, right: 600 };
+  assert.deepEqual(frame(moved, { width: 1000, height: 600 }, centred), centred, "a block moved within the view: nothing jumps");
+  const out = { ...box, right: 900 };
+  assert.equal(frame(out, { width: 1000, height: 600 }, centred).dx, 0, "out of the view: centred again");
+  const shrunk = frame({ left: 0, top: 0, right: 1250, bottom: 100 }, { width: 1000, height: 600 });
+  assert.equal(shrunk.scale, 0.8, "a bit larger than the view: shrunk to fit");
+  assert.equal(shrunk.dx, 0);
+  assert.equal(shrunk.dy, Math.round((600 / 0.8 - 100) / 2), "centred in the height the scale gives");
+  const large = frame({ left: -40, top: 0, right: 1960, bottom: 100 }, { width: 1000, height: 600 });
+  assert.equal(large.scale, MIN_SCALE, "much larger: shrunk no more than MIN_SCALE");
+  assert.equal(large.dx, 40, "and from its left edge");
+  assert.equal(large.width, 2000, "the canvas scrolls to its right edge");
 });
 
 test("a link goes left to right, straight down to a block below, and a loop beside it", () => {
@@ -92,16 +122,14 @@ test("a block's panel shows the problems that name it", () => {
   assert.deepEqual(problemsOf(problems, "fix"), ["Block « fix » has no task."]);
 });
 
-test("a pass shows done, running and what waits for the user", () => {
+test("a pass shows done, running, and why a block failed; nothing waits for the user", () => {
   const pass = {
-    state: "paused",
-    pause: { why: "failed", block: "judge", reason: "its session stopped without giving its output (louis/ab12)" },
-    run: { blocks: { tests: { status: { state: "done" }, runs: 2 }, fix: { status: { state: "running" }, runs: 1 }, judge: { status: { state: "failed", reason: "x" }, runs: 1 } } },
+    state: "working",
+    run: { blocks: { tests: { status: { state: "done" }, runs: 2 }, fix: { status: { state: "running" }, runs: 1 }, judge: { status: { state: "failed", reason: "no account (tried 5 times)" }, runs: 5 } } },
   };
   const look = passLook(pass);
-  assert.deepEqual(look.blocks.get("tests"), { look: "done", runs: 2 });
+  assert.deepEqual(look.blocks.get("tests"), { look: "done", runs: 2, reason: "" });
   assert.equal(look.blocks.get("fix").look, "running");
-  assert.equal(look.blocks.get("judge").look, "need");
-  assert.equal(look.asks, "judge: its session stopped without giving its output (louis/ab12)");
-  assert.equal(passLook({ state: "paused", pause: { why: "max_runs", block: "fix" }, run: { blocks: {} } }).asks, "fix ran as many times as allowed");
+  assert.deepEqual(look.blocks.get("judge"), { look: "failed", runs: 5, reason: "no account (tried 5 times)" });
+  assert.equal(look.state, "working");
 });

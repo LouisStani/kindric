@@ -1,6 +1,7 @@
-//! The app's side of the workflows page (decisions 739, 744, 751, 752): each pass runs in its own
-//! thread, which steps the runner every second and takes the user's answers to its pauses; its
-//! agent blocks run in real sessions, started and typed into as the app does for the user.
+//! The app's side of the workflows page (decisions 739, 744, 751, 752, 754): each pass runs in its
+//! own thread, which steps the runner every second until it is over or the user stops it; it never
+//! waits for the user. Its agent blocks run in real sessions, started and typed into as the app
+//! does for the user.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kindric_core::workflow::State;
-use kindric_core::workflow_runner::{Answer, Runner, Sessions};
+use kindric_core::workflow_runner::{Runner, Sessions};
 use kindric_core::workflow_store;
 
 /// How often a pass looks at its tools and sessions.
@@ -57,16 +58,15 @@ impl Sessions for Live {
     }
 }
 
-/// The passes started since the app opened: the last one of each workflow, and how to answer it.
+/// The passes started since the app opened: the last one of each workflow, and how to stop it.
 #[derive(Default)]
 pub struct Passes {
-    by_workflow: Mutex<HashMap<String, (String, mpsc::Sender<Answer>)>>,
+    by_workflow: Mutex<HashMap<String, (String, mpsc::Sender<()>)>>,
 }
 
 fn new_id(name: &str) -> String {
     let slug = workflow_store::slug(name).unwrap_or_else(|| "workflow".to_string());
-    let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis());
-    format!("{slug}-{millis}")
+    format!("{slug}-{}", now_millis())
 }
 
 impl Passes {
@@ -77,8 +77,8 @@ impl Passes {
         let id = new_id(&workflow.name);
         let runner = Runner::new(&id, workflow, input, root, home)?;
         runner.save().map_err(|error| vec![format!("cannot save the pass: {error}")])?;
-        let (send, answers) = mpsc::channel();
-        thread::spawn(move || drive(runner, &live, &answers));
+        let (send, stops) = mpsc::channel();
+        thread::spawn(move || drive(runner, &live, &stops));
         let slug = workflow_store::slug(name).unwrap_or_default();
         self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner).insert(slug, (id.clone(), send));
         Ok(id)
@@ -90,24 +90,35 @@ impl Passes {
         self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner).get(&slug).map(|(id, _)| id.clone())
     }
 
-    /// Gives the pass `id` the user's answer.
-    pub fn answer(&self, id: &str, answer: Answer) -> Result<(), String> {
+    /// The last pass of each workflow started since the app opened, for the bar.
+    pub fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner).values().map(|(id, _)| id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Whether the last pass started of the workflow `name` still runs.
+    pub fn running(&self, root: &Path, name: &str) -> bool {
+        self.last(name).and_then(|id| pass_state(root, &id).ok()).is_some_and(|state| state["state"] != "over")
+    }
+
+    /// Stops the pass `id`.
+    pub fn stop(&self, id: &str) -> Result<(), String> {
         let passes = self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner);
         let sender = passes.values().find(|(pass, _)| pass == id).map(|(_, sender)| sender);
-        let gone = || format!("the pass {id} is over: nothing waits for an answer");
-        sender.ok_or_else(gone)?.send(answer).map_err(|_| gone())
+        let gone = || format!("the pass {id} is over already");
+        sender.ok_or_else(gone)?.send(()).map_err(|_| gone())
     }
 }
 
-/// Steps the pass until it is over; a pause waits for the user's answer.
-fn drive(mut runner: Runner, live: &dyn Sessions, answers: &mpsc::Receiver<Answer>) {
+/// Steps the pass until it is over or stopped.
+fn drive(mut runner: Runner, live: &dyn Sessions, stops: &mpsc::Receiver<()>) {
     loop {
-        while let Ok(answer) = answers.try_recv() {
-            // An answer that no longer fits (the pause already went) changes nothing.
-            let _ = runner.answer(&answer);
+        if stops.try_recv().is_ok() {
+            runner.stop();
         }
-        // The problems of a step are kept in the pass's file by the engine's pause; a save that
-        // fails is tried again at the next step.
+        // What went wrong in a step is kept in the pass's file, on the block that failed; a save
+        // that fails is tried again at the next step.
         let _ = runner.step(live);
         if runner.run().state() == State::Over {
             let _ = runner.save();
@@ -150,6 +161,60 @@ pub fn pass_state(root: &Path, id: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&text).map_err(|error| format!("the pass {id} cannot be read: {error}"))
 }
 
+/// When the last pass of the workflow `slug` started, in milliseconds since the epoch, read from
+/// the names of the passes kept (`runs/<slug>-<millis>.json`), so that it holds after a restart.
+pub fn last_start(root: &Path, slug: &str) -> Option<u128> {
+    let prefix = format!("{slug}-");
+    std::fs::read_dir(root.join("runs"))
+        .ok()?
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let millis = name.strip_suffix(".json")?.strip_prefix(&prefix)?;
+            if millis.is_empty() || !millis.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            millis.parse::<u128>().ok()
+        })
+        .max()
+}
+
+/// The workflows kindric starts on its own now (decision 754), with their input: each one that has
+/// a schedule, can run, is not running, and whose last pass started long enough ago.
+pub fn due_now(root: &Path, passes: &Passes, now: u128) -> Vec<(String, String)> {
+    let Ok(list) = workflow_store::list(root) else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter(|summary| summary.problems.is_empty())
+        .filter_map(|summary| {
+            let workflow = workflow_store::read(root, &summary.name).ok()?;
+            let schedule = workflow.schedule?;
+            let slug = workflow_store::slug(&workflow.name)?;
+            let due = schedule.due(last_start(root, &slug), now) && !passes.running(root, &workflow.name);
+            due.then_some((workflow.name, schedule.input))
+        })
+        .collect()
+}
+
+/// Milliseconds since the epoch.
+pub fn now_millis() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis())
+}
+
+/// The passes `ids` as the bar shows them: each one's state, with `age`, the seconds since it last
+/// changed. A pass whose file cannot be read is left out.
+pub fn passes_for_bar(root: &Path, ids: &[String]) -> Vec<serde_json::Value> {
+    ids.iter()
+        .filter_map(|id| {
+            let mut state = pass_state(root, id).ok()?;
+            let changed = std::fs::metadata(root.join("runs").join(format!("{id}.json"))).and_then(|meta| meta.modified()).ok();
+            let age = changed.and_then(|at| at.elapsed().ok()).map_or(0, |since| since.as_secs());
+            state["age"] = serde_json::json!(age);
+            Some(state)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,7 +248,16 @@ mod tests {
 
     /// Reads the pass until `done` holds, at most 5 s.
     fn wait_for(root: &Path, id: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-        for _ in 0..100 {
+        wait(root, id, 100, done)
+    }
+
+    /// The same, at most 10 s.
+    fn wait_for_long(root: &Path, id: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        wait(root, id, 200, done)
+    }
+
+    fn wait(root: &Path, id: &str, tries: u32, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        for _ in 0..tries {
             if let Ok(state) = pass_state(root, id)
                 && done(&state)
             {
@@ -202,6 +276,7 @@ mod tests {
         let passes = Passes::default();
         let id = passes.start(&root, &std::env::temp_dir(), "review", "#118", fake(typed.clone(), false)).unwrap();
         assert_eq!(passes.last("Review").as_deref(), Some(id.as_str()));
+        assert_eq!(passes.ids(), vec![id.clone()], "the bar knows the pass");
         let state = wait_for(&root, &id, |state| state["sessions"]["judge"] == "louis/abcd1234");
         assert_eq!(state["state"], "working");
         assert_eq!(typed.load(Ordering::SeqCst), 1, "the task typed once into the new session");
@@ -210,21 +285,59 @@ mod tests {
         kindric_core::workflow_output::give(&root, &ticket, &json!({ "ok": true })).unwrap();
         let over = wait_for(&root, &id, |state| state["state"] == "over");
         assert_eq!(over["run"]["blocks"]["judge"]["status"]["state"], "done");
+        let bar = passes_for_bar(&root, &[id.clone(), "gone-1".into()]);
+        assert_eq!(bar.len(), 1, "a pass without its file is left out");
+        assert_eq!(bar[0]["run"]["workflow"]["name"], "Review", "the bar names the workflow");
+        assert!(bar[0]["age"].as_u64().is_some_and(|age| age < 60));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn a_session_that_cannot_start_pauses_and_a_stop_ends_the_pass() {
-        let root = temp_root("stop");
+    fn a_session_that_cannot_start_fails_without_waiting_for_the_user() {
+        let root = temp_root("refused-pass");
         save(&root);
         let passes = Passes::default();
         let id = passes.start(&root, &std::env::temp_dir(), "Review", "", fake(Arc::new(AtomicUsize::new(0)), true)).unwrap();
-        let paused = wait_for(&root, &id, |state| state["state"] == "paused");
-        assert_eq!(paused["pause"], json!({ "why": "failed", "block": "judge", "reason": "no account" }));
-        passes.answer(&id, Answer::Stop).unwrap();
+        // Five tries, a second apart.
+        let over = wait_for_long(&root, &id, |state| state["state"] == "over");
+        assert_eq!(over["run"]["blocks"]["judge"]["status"], json!({ "state": "failed", "reason": "no account (tried 5 times)" }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_scheduled_workflow_is_due_at_first_then_after_its_minutes_and_never_twice_at_once() {
+        let root = temp_root("schedule");
+        let workflow = json!({ "name": "Nightly", "schedule": { "every_minutes": 60, "input": "main" }, "blocks": [
+            { "id": "judge", "kind": { "type": "agent", "directory": "~", "prompt": "Judge {{input}}",
+              "output": [ { "name": "ok", "kind": "yes_no" } ] } } ] });
+        workflow_store::write(&root, &workflow).unwrap();
+        save(&root);
+        let passes = Passes::default();
+        assert_eq!(due_now(&root, &passes, 10_000_000), vec![("Nightly".to_string(), "main".to_string())], "never started: now; Review has no schedule");
+        let id = passes.start(&root, &std::env::temp_dir(), "Nightly", "main", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        let started = last_start(&root, "nightly").unwrap();
+        assert_eq!(id, format!("nightly-{started}"));
+        assert!(due_now(&root, &passes, started + 61 * 60_000).is_empty(), "still running: not twice at once");
+        passes.stop(&id).unwrap();
+        wait_for(&root, &id, |state| state["state"] == "over");
+        assert!(due_now(&root, &passes, started + 59 * 60_000).is_empty(), "not an hour yet");
+        assert_eq!(due_now(&root, &passes, started + 60 * 60_000).len(), 1);
+        std::fs::write(root.join("runs").join("nightly-docs-99.json"), "{}").unwrap();
+        assert_eq!(last_start(&root, "nightly"), Some(started), "another workflow's pass is not this one's");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_stop_ends_the_pass() {
+        let root = temp_root("stop");
+        save(&root);
+        let passes = Passes::default();
+        let id = passes.start(&root, &std::env::temp_dir(), "Review", "", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        wait_for(&root, &id, |state| state["sessions"]["judge"] == "louis/abcd1234");
+        passes.stop(&id).unwrap();
         wait_for(&root, &id, |state| state["state"] == "over");
         thread::sleep(Duration::from_millis(1200));
-        assert!(passes.answer(&id, Answer::Stop).is_err(), "the thread is gone");
+        assert!(passes.stop(&id).is_err(), "the thread is gone");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

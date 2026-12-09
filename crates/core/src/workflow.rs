@@ -35,6 +35,28 @@ pub struct Workflow {
     pub links: Vec<Link>,
     #[serde(default = "default_max_parallel")]
     pub max_parallel: usize,
+    /// When kindric starts it on its own (decision 754); none: only by « run ».
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
+}
+
+/// The shortest time between two passes kindric starts on its own: each agent block opens a session.
+pub const MIN_EVERY_MINUTES: u32 = 5;
+
+/// A workflow started on its own every `every_minutes`, from `input`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub every_minutes: u32,
+    #[serde(default)]
+    pub input: String,
+}
+
+impl Schedule {
+    /// Whether a pass is due at `now`, the last one having started at `last` (milliseconds since
+    /// the epoch): never started yet, or `every_minutes` ago at least.
+    pub fn due(&self, last: Option<u128>, now: u128) -> bool {
+        last.is_none_or(|last| now.saturating_sub(last) >= u128::from(self.every_minutes) * 60_000)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +212,11 @@ fn check(workflow: &Workflow) -> Result<Vec<bool>, Vec<String>> {
     }
     if workflow.max_parallel == 0 {
         problems.push("At least one session must be allowed at a time.".to_string());
+    }
+    if let Some(schedule) = &workflow.schedule
+        && schedule.every_minutes < MIN_EVERY_MINUTES
+    {
+        problems.push(format!("A workflow started on its own waits at least {MIN_EVERY_MINUTES} minutes between two passes."));
     }
     let mut fields: BTreeMap<&str, Vec<Field>> = BTreeMap::new();
     for block in &workflow.blocks {
@@ -469,8 +496,6 @@ pub enum Status {
 pub struct BlockRun {
     pub status: Status,
     pub runs: u32,
-    /// How many runs the user allows this pass: max_runs, raised by allow_more.
-    pub allowed: u32,
     /// The last output it gave, kept when a loop runs it again, so the blocks before can read it.
     pub output: Option<Map<String, Value>>,
     /// Running when a loop sent the work back before it: its result will be dropped.
@@ -486,22 +511,12 @@ enum LinkState {
     Skipped,
 }
 
-/// Why a pass waits for the user; blocks already running go on meanwhile.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "why", rename_all = "snake_case")]
-pub enum Pause {
-    /// The block ran as many times as allowed: allow_more, or stop.
-    MaxRuns { block: String },
-    /// The block could not run (decision 747): retry, skip, or stop.
-    Failed { block: String, reason: String },
-}
-
-/// What a pass of a workflow is doing.
+/// What a pass of a workflow is doing. A pass never waits for the user (decision 754): a block
+/// that could not run is run again while it may, then fails, and the rest goes on without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     /// Blocks run or can start.
     Working,
-    Paused(Pause),
     Over,
 }
 
@@ -522,7 +537,6 @@ pub struct Run {
     input: String,
     blocks: BTreeMap<String, BlockRun>,
     links: Vec<LinkState>,
-    paused: Option<Pause>,
     /// The user stopped the pass: nothing starts any more.
     #[serde(default)]
     stopped: bool,
@@ -535,12 +549,12 @@ impl Run {
             .blocks
             .iter()
             .map(|block| {
-                let run = BlockRun { status: Status::Pending, runs: 0, allowed: block.max_runs, output: None, stale: false };
+                let run = BlockRun { status: Status::Pending, runs: 0, output: None, stale: false };
                 (block.id.clone(), run)
             })
             .collect();
         let links = vec![LinkState::Waiting; workflow.links.len()];
-        let mut run = Self { workflow, back, input: input.to_string(), blocks, links, paused: None, stopped: false };
+        let mut run = Self { workflow, back, input: input.to_string(), blocks, links, stopped: false };
         run.settle();
         Ok(run)
     }
@@ -563,17 +577,15 @@ impl Run {
         if self.stopped {
             return State::Over;
         }
-        if let Some(pause) = &self.paused {
-            return State::Paused(pause.clone());
-        }
         let working = self.workflow.blocks.iter().any(|block| self.is_running(&block.id) || self.is_ready(&block.id));
         if working { State::Working } else { State::Over }
     }
 
-    /// The blocks that can start now, marked as running; none while paused or stopped.
+    /// The blocks that can start now, marked as running; none once stopped. A block that ran as
+    /// many times as its max_runs fails instead: the loop that brought it back ends there.
     pub fn next_starts(&mut self) -> Vec<Start> {
         let mut starts = Vec::new();
-        if self.paused.is_some() || self.stopped {
+        if self.stopped {
             return starts;
         }
         let mut agents = self.workflow.blocks.iter().filter(|block| is_agent(&block.kind) && self.is_running(&block.id)).count();
@@ -587,9 +599,10 @@ impl Run {
             let Some(run) = self.blocks.get_mut(&block.id) else {
                 continue;
             };
-            if run.runs >= run.allowed {
-                self.paused = Some(Pause::MaxRuns { block: block.id.clone() });
-                break;
+            if run.runs >= block.max_runs {
+                let reason = format!("it ran {} times, the most its max runs allows", run.runs);
+                self.fail(&block.id, reason);
+                continue;
             }
             run.status = Status::Running;
             run.runs += 1;
@@ -603,49 +616,20 @@ impl Run {
         starts
     }
 
-    /// Lets a block that ran its max run as many times again, and goes on.
-    pub fn allow_more(&mut self, id: &str) -> Result<(), String> {
-        if !matches!(&self.paused, Some(Pause::MaxRuns { block }) if block == id) {
-            return Err(format!("« {id} » is not waiting for more runs."));
-        }
-        let max = self.workflow.blocks.iter().find(|block| block.id == id).map_or(DEFAULT_MAX_RUNS, |block| block.max_runs);
+    /// Marks a block failed: what only it leads to is skipped, the rest goes on.
+    fn fail(&mut self, id: &str, reason: String) {
         if let Some(run) = self.blocks.get_mut(id) {
-            run.allowed += max;
+            run.status = Status::Failed { reason };
+            run.stale = false;
         }
-        self.paused = None;
-        Ok(())
-    }
-
-    /// Runs again a block that could not run; it counts as one more run.
-    pub fn retry(&mut self, id: &str) -> Result<(), String> {
-        self.take_failure(id)?;
-        if let Some(run) = self.blocks.get_mut(id) {
-            run.status = Status::Pending;
-        }
-        Ok(())
-    }
-
-    /// Goes on without a block that could not run: what only it leads to is skipped.
-    pub fn skip(&mut self, id: &str) -> Result<(), String> {
-        self.take_failure(id)?;
         self.skip_after(id);
         self.settle();
-        Ok(())
-    }
-
-    fn take_failure(&mut self, id: &str) -> Result<(), String> {
-        if !matches!(&self.paused, Some(Pause::Failed { block, .. }) if block == id) {
-            return Err(format!("« {id} » is not waiting after a failure."));
-        }
-        self.paused = None;
-        Ok(())
     }
 
     /// Stops the pass: the blocks still running are marked stopped, nothing starts any more. The
     /// caller stops their sessions and tools.
     pub fn stop(&mut self) -> Vec<String> {
         self.stopped = true;
-        self.paused = None;
         let mut running = Vec::new();
         for (id, run) in &mut self.blocks {
             if run.status == Status::Running {
@@ -658,7 +642,8 @@ impl Run {
     }
 
     /// Takes what a running block gave back. Err: it could not run (a tool that cannot start, a
-    /// session gone without its output; the caller says so): the pass waits for the user. An output
+    /// session gone without its output; the caller says so): it runs again while its max_runs
+    /// allows, then fails and what only it leads to is skipped (decision 754). An output
     /// that is not the one declared is refused and changes nothing, so the agent can give it again.
     pub fn finished(&mut self, id: &str, result: Result<Map<String, Value>, String>) -> Result<(), String> {
         let fields = match self.workflow.blocks.iter().find(|block| block.id == id) {
@@ -679,11 +664,11 @@ impl Run {
         }
         let output = match result {
             Err(reason) => {
-                run.status = Status::Failed { reason: reason.clone() };
-                // A failure goes up to the user rather than on with an empty output (decision 747);
-                // a block that fails while another waits keeps the first one's pause.
-                if self.paused.is_none() {
-                    self.paused = Some(Pause::Failed { block: id.to_string(), reason });
+                let max = self.workflow.blocks.iter().find(|block| block.id == id).map_or(DEFAULT_MAX_RUNS, |block| block.max_runs);
+                if run.runs < max {
+                    run.status = Status::Pending;
+                } else {
+                    self.fail(id, format!("{reason} (tried {max} times)"));
                 }
                 return Ok(());
             }
@@ -892,7 +877,7 @@ mod tests {
     }
 
     fn flow(blocks: Vec<Block>, links: Vec<Link>) -> Workflow {
-        Workflow { name: "review".into(), blocks, links, max_parallel: DEFAULT_MAX_PARALLEL }
+        Workflow { name: "review".into(), blocks, links, max_parallel: DEFAULT_MAX_PARALLEL, schedule: None }
     }
 
     fn out(value: Value) -> Map<String, Value> {
@@ -1004,23 +989,24 @@ mod tests {
     }
 
     #[test]
-    fn a_block_that_ran_its_max_pauses_until_the_user_allows_more() {
+    fn a_loop_ends_when_its_block_ran_its_max_and_the_pass_goes_on_without_it() {
         let mut fix = agent("fix", "f", &[("done", FieldKind::YesNo)]);
         fix.max_runs = 2;
-        let links = vec![link("fix", "tests"), when("tests", "fix", "ok", Op::Is, "false")];
-        let mut run = Run::new(flow(vec![fix, script("tests", "t")], links), "").unwrap();
+        let blocks = vec![script("tests", "t"), fix, script("docs", "d")];
+        let links = vec![when("tests", "fix", "ok", Op::Is, "false"), link("fix", "tests"), when("tests", "docs", "ok", Op::Is, "true")];
+        let mut run = Run::new(flow(blocks, links), "").unwrap();
         for _ in 0..2 {
-            run.next_starts();
-            run.finished("fix", Ok(out(json!({ "done": true })))).unwrap();
-            run.next_starts();
+            assert_eq!(ids(&run.next_starts()), vec!["tests"]);
             run.finished("tests", Ok(tests_ran(false))).unwrap();
+            assert_eq!(ids(&run.next_starts()), vec!["fix"]);
+            run.finished("fix", Ok(out(json!({ "done": true })))).unwrap();
         }
-        assert!(run.next_starts().is_empty());
-        assert_eq!(run.state(), State::Paused(Pause::MaxRuns { block: "fix".into() }));
-        assert!(run.allow_more("tests").is_err());
-        run.allow_more("fix").unwrap();
-        assert_eq!(ids(&run.next_starts()), vec!["fix"]);
-        assert_eq!(run.block("fix").unwrap().allowed, 4);
+        assert_eq!(ids(&run.next_starts()), vec!["tests"]);
+        run.finished("tests", Ok(tests_ran(false))).unwrap();
+        assert!(run.next_starts().is_empty(), "fix may not run a third time");
+        assert!(matches!(&run.block("fix").unwrap().status, Status::Failed { reason } if reason.contains("ran 2 times")));
+        assert_eq!(run.block("docs").unwrap().status, Status::Skipped, "the tests never passed");
+        assert_eq!(run.state(), State::Over, "nothing waits for the user");
     }
 
     #[test]
@@ -1040,29 +1026,44 @@ mod tests {
     }
 
     #[test]
-    fn a_block_that_could_not_run_waits_for_the_user() {
-        let blocks = vec![script("a", "a"), script("b", "b"), agent("join", "{{b.output}}", &[("s", FieldKind::Text)])];
-        let links = vec![link("a", "join"), link("b", "join")];
+    fn a_block_that_could_not_run_runs_again_then_fails_and_the_rest_goes_on() {
+        let mut a = script("a", "a");
+        a.max_runs = 2;
+        let blocks = vec![a, script("b", "b"), agent("join", "{{b.output}}", &[("s", FieldKind::Text)]), script("after_b", "c")];
+        let links = vec![link("a", "join"), link("b", "join"), link("b", "after_b")];
         let mut run = Run::new(flow(blocks.clone(), links.clone()), "").unwrap();
         assert_eq!(ids(&run.next_starts()), vec!["a", "b"]);
         run.finished("a", Err("no such folder".into())).unwrap();
-        let pause = Pause::Failed { block: "a".into(), reason: "no such folder".into() };
-        assert_eq!(run.state(), State::Paused(pause.clone()));
         run.finished("b", Ok(tests_ran(true))).unwrap();
-        assert!(run.next_starts().is_empty(), "the join does not start on half its inputs");
-        assert!(run.skip("b").is_err());
-        run.retry("a").unwrap();
-        assert_eq!(ids(&run.next_starts()), vec!["a"]);
+        assert_eq!(ids(&run.next_starts()), vec!["a", "after_b"], "a runs again on its own; the join waits for it");
         assert_eq!(run.block("a").unwrap().runs, 2);
         run.finished("a", Ok(tests_ran(true))).unwrap();
         assert_eq!(ids(&run.next_starts()), vec!["join"]);
 
-        let mut skipped = Run::new(flow(blocks, links), "").unwrap();
-        skipped.next_starts();
-        skipped.finished("a", Err("no such folder".into())).unwrap();
-        skipped.finished("b", Ok(tests_ran(true))).unwrap();
-        skipped.skip("a").unwrap();
-        assert_eq!(ids(&skipped.next_starts()), vec!["join"], "b's link still carries");
+        let mut failed = Run::new(flow(blocks, links), "").unwrap();
+        failed.next_starts();
+        failed.finished("a", Err("no such folder".into())).unwrap();
+        failed.finished("b", Ok(tests_ran(true))).unwrap();
+        failed.next_starts();
+        failed.finished("a", Err("no such folder".into())).unwrap();
+        assert_eq!(failed.block("a").unwrap().status, Status::Failed { reason: "no such folder (tried 2 times)".into() });
+        assert_eq!(ids(&failed.next_starts()), vec!["join"], "b's link still carries");
+        assert_eq!(failed.state(), State::Working);
+    }
+
+    #[test]
+    fn a_schedule_is_due_at_first_then_every_so_many_minutes_and_not_too_often() {
+        let every = Schedule { every_minutes: 15, input: "nightly".into() };
+        assert!(every.due(None, 1_000), "never started: now");
+        assert!(!every.due(Some(1_000), 1_000 + 14 * 60_000));
+        assert!(every.due(Some(1_000), 1_000 + 15 * 60_000));
+        let mut workflow = flow(vec![script("a", "a")], vec![]);
+        workflow.schedule = Some(Schedule { every_minutes: 1, input: String::new() });
+        assert_eq!(problems(&workflow), vec!["A workflow started on its own waits at least 5 minutes between two passes."]);
+        let text = r#"{ "name": "n", "blocks": [ { "id": "a", "kind": { "type": "page", "url": "https://x" } } ], "schedule": { "every_minutes": 60 } }"#;
+        let read: Workflow = serde_json::from_str(text).unwrap();
+        assert_eq!(read.schedule, Some(Schedule { every_minutes: 60, input: String::new() }));
+        assert!(!serde_json::to_string(&flow(vec![script("a", "a")], vec![])).unwrap().contains("schedule"), "none: not written");
     }
 
     #[test]

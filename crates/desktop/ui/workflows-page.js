@@ -4,7 +4,7 @@
 // is changed on the right. Every change is kept at once, even while the workflow cannot run, with
 // its problems shown. « run » starts a pass, which the same canvas then shows.
 
-import { GLYPHS, INPUT, NODE, addBlock, conditionText, connect, extent, fieldsOf, inputPlace, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, removeLink, renameBlock, startBlocks } from "./workflows-board.js";
+import { GLYPHS, INPUT, NODE, addBlock, conditionText, connect, contentBox, fieldsOf, frame, inputPlace, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, removeLink, renameBlock, startBlocks } from "./workflows-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -12,6 +12,8 @@ const SAVE_AFTER = 400;
 const WATCH_EVERY = 1000;
 const FOLLOW_EVERY = 2000;
 const SVG = "http://www.w3.org/2000/svg";
+// The schedules offered: every so many minutes.
+const EVERY = [["every 15 min", 15], ["every hour", 60], ["every 6 hours", 360], ["every day", 1440]];
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -77,8 +79,10 @@ function select(choices, value, onChange) {
 }
 
 export class WorkflowsPage {
-  constructor(dialog) {
+  // `hooks.openSession(key)` opens a session of a pass by `account/short id`; why it cannot, or null.
+  constructor(dialog, hooks = {}) {
     this.dialog = dialog;
+    this.hooks = hooks;
     this.crumb = dialog.querySelector(".wf-crumb");
     this.nameBox = dialog.querySelector(".wf-name");
     this.status = dialog.querySelector(".wf-status");
@@ -91,7 +95,6 @@ export class WorkflowsPage {
     this.canvas = dialog.querySelector(".wf-canvas");
     this.panel = dialog.querySelector(".wf-panel");
     this.hint = dialog.querySelector(".wf-hint");
-    this.pauseBox = dialog.querySelector(".wf-pause-box");
     this.parts = { accounts: [], agents: [] };
     this.workflow = null;
     this.problems = [];
@@ -105,6 +108,12 @@ export class WorkflowsPage {
     document.addEventListener("keydown", (event) => this.key(event));
     document.addEventListener("pointermove", (event) => this.drag?.move(event));
     document.addEventListener("pointerup", (event) => this.drag?.end(event));
+    // A canvas of another size centres the drawing again.
+    new ResizeObserver(() => {
+      if (!this.workflow || this.body.hidden || this.drag) return;
+      this.shift = undefined;
+      this.drawCanvas();
+    }).observe(this.canvas);
     dialog.addEventListener("close", () => {
       clearTimeout(this.watching);
       clearTimeout(this.following);
@@ -123,6 +132,23 @@ export class WorkflowsPage {
     await this.showList();
   }
 
+  // The pass `id` of the workflow `name`, from the bar.
+  async openPass(name, id) {
+    if (!this.dialog.open) {
+      this.dialog.showModal();
+      this.dialog.focus();
+      try {
+        this.parts = await invoke("workflow_parts");
+      } catch (error) {
+        this.parts = { accounts: [], agents: [], error: String(error) };
+      }
+    }
+    clearTimeout(this.watching);
+    await this.flush();
+    this.mode = "list";
+    await this.openWorkflow(name, id);
+  }
+
   // ---- the list
 
   async showList() {
@@ -134,7 +160,6 @@ export class WorkflowsPage {
     this.listBox.hidden = false;
     this.body.hidden = true;
     this.runBox.hidden = true;
-    this.pauseBox.replaceChildren();
     this.nameBox.textContent = "";
     this.status.textContent = "";
     this.hint.textContent = "⏎ open · esc close · a session can build one too: it knows the kindric-workflows skill";
@@ -166,7 +191,8 @@ export class WorkflowsPage {
     this.showEditor();
   }
 
-  async openWorkflow(name) {
+  // Opens the workflow `name` to edit it, or on its pass `passId`.
+  async openWorkflow(name, passId) {
     try {
       const read = await invoke("workflow_read", { name });
       this.workflow = read.workflow;
@@ -178,6 +204,7 @@ export class WorkflowsPage {
     }
     this.selected = null;
     this.showEditor();
+    if (passId) return this.watch(passId, true);
     const last = await invoke("workflow_last", { name }).catch(() => null);
     if (last) this.watch(last, false);
   }
@@ -186,6 +213,8 @@ export class WorkflowsPage {
 
   showEditor() {
     this.mode = "edit";
+    this.shift = undefined;
+    this.body.classList.remove("wf-passing");
     this.listBox.hidden = true;
     this.body.hidden = false;
     this.runBox.hidden = false;
@@ -215,14 +244,26 @@ export class WorkflowsPage {
     this.palette.replaceChildren(...items);
   }
 
-  // The canvas: the input pill, the links, the blocks; in a pass, how each block is doing.
+  // The canvas: the input pill, the links, the blocks; in a pass, how each block is doing. The
+  // drawing sits in the middle of the canvas (`frame`); `this.places` are canvas coordinates,
+  // `this.shift` away from the workflow's own.
   drawCanvas() {
     const workflow = this.workflow;
-    this.places = placeAll(workflow);
-    const size = extent(this.places);
+    const own = placeAll(workflow);
+    const ownInput = inputPlace(own, workflow);
+    const view = { width: this.canvas.clientWidth, height: this.canvas.clientHeight };
+    const size = frame(contentBox(own, ownInput), view, this.shift);
+    this.shift = { dx: size.dx, dy: size.dy, scale: size.scale };
+    this.places = new Map([...own].map(([id, [x, y]]) => [id, [x + size.dx, y + size.dy]]));
+    // The scrolled box takes the scaled size; the drawing in it is scaled from its corner.
+    const scroll = element("div", "wf-scroll");
+    scroll.style.width = `${Math.floor(size.width * size.scale)}px`;
+    scroll.style.height = `${Math.floor(size.height * size.scale)}px`;
     const inner = element("div", "wf-inner");
     inner.style.width = `${size.width}px`;
     inner.style.height = `${size.height}px`;
+    if (size.scale !== 1) inner.style.transform = `scale(${size.scale})`;
+    scroll.append(inner);
     const look = this.mode === "pass" ? passLook(this.pass) : null;
     const loops = this.mode === "pass" && Array.isArray(this.pass?.loops) ? this.pass.loops : loopLinks(workflow);
     const svg = svgElement("svg", { class: "wf-links", width: size.width, height: size.height });
@@ -235,7 +276,7 @@ export class WorkflowsPage {
       const [x, y] = this.places.get(id) ?? [0, 0];
       return { x, y, width: NODE.width, height: NODE.height };
     };
-    const [inputX, inputY] = inputPlace(this.places, workflow);
+    const [inputX, inputY] = [ownInput[0] + size.dx, ownInput[1] + size.dy];
     const inputBox = { x: inputX, y: inputY, width: INPUT.width, height: INPUT.height };
     for (const id of startBlocks(workflow)) {
       svg.append(svgElement("path", { d: linkPath(inputBox, box(id), false).d, class: "wf-link wf-start" }));
@@ -264,10 +305,9 @@ export class WorkflowsPage {
     pill.append(element("span", "wf-glyph", "▸"), this.nodeText("input", "{{input}}"));
     const nodes = workflow.blocks.map((block) => this.node(block, box(block.id), look));
     inner.append(svg, ...labels, pill, ...nodes);
-    this.canvas.replaceChildren(inner);
+    this.canvas.replaceChildren(scroll);
     this.inner = inner;
     this.svg = svg;
-    this.pauseBox.replaceChildren(...(this.mode === "pass" ? [this.passBanner(look)] : []));
     return look;
   }
 
@@ -317,10 +357,16 @@ export class WorkflowsPage {
     return node;
   }
 
+  // The workflow's coordinates of a canvas point, as a block keeps its place.
+  own([x, y]) {
+    return [Math.round(x - (this.shift?.dx ?? 0)), Math.round(y - (this.shift?.dy ?? 0))];
+  }
+
   // Canvas coordinates of a pointer event.
   at(event) {
     const rect = this.inner.getBoundingClientRect();
-    return [event.clientX - rect.left, event.clientY - rect.top];
+    const scale = this.shift?.scale ?? 1;
+    return [(event.clientX - rect.left) / scale, (event.clientY - rect.top) / scale];
   }
 
   dragBlock(event, id) {
@@ -342,7 +388,7 @@ export class WorkflowsPage {
         const [x, y] = this.at(end);
         this.change((workflow) => {
           const block = workflow.blocks.find((known) => known.id === id);
-          block.position = [Math.max(0, Math.round(x0 + x - px)), Math.max(0, Math.round(y0 + y - py))];
+          block.position = this.own([Math.max(0, x0 + x - px), Math.max(0, y0 + y - py)]);
         });
       },
     };
@@ -400,10 +446,11 @@ export class WorkflowsPage {
           const inside = end.clientX >= rect.left && end.clientX <= rect.right && end.clientY >= rect.top && end.clientY <= rect.bottom;
           if (!inside) return;
           const [x, y] = this.at(end);
-          at = [Math.max(0, Math.round(x - 20)), Math.max(0, Math.round(y - 20))];
+          at = this.own([Math.max(0, x - 20), Math.max(0, y - 20)]);
         } else {
-          const right = Math.max(INPUT.width + 70, ...[...(this.places?.values() ?? [])].map(([x]) => x + NODE.width + 70));
-          at = [right, 24];
+          const placed = [...(this.places?.values() ?? [])];
+          const right = Math.max(INPUT.width + 70, ...placed.map(([x]) => x + NODE.width + 70));
+          at = this.own([right, placed.length ? Math.min(...placed.map(([, y]) => y)) : 24]);
         }
         const added = addBlock(this.workflow, type, at, agent);
         this.selected = { block: added.id };
@@ -446,10 +493,30 @@ export class WorkflowsPage {
         workflow.max_parallel = Number(value);
       }),
     );
-    const lines = [head, row("name", name), row("sessions at once", parallel)];
+    const lines = [head, row("name", name), row("sessions at once", parallel), ...this.scheduleRows()];
     if (!this.workflow.blocks.length) lines.push(element("p", "muted", "Drag an agent or a tool from the left to start."));
     if (this.problems.length) lines.push(element("h6", "", "why it cannot run yet"), ...this.problemLines(this.problems));
     lines.push(...this.askLines());
+    return lines;
+  }
+
+  // When kindric starts the workflow on its own (decision 754): never (« run » only), or every so
+  // many minutes, from the input given here.
+  scheduleRows() {
+    const schedule = this.workflow.schedule ?? null;
+    const choices = [["only by run", ""], ...EVERY.map(([label, minutes]) => [label, `${minutes}`])];
+    const known = EVERY.some(([, minutes]) => minutes === schedule?.every_minutes);
+    if (schedule && !known) choices.push([`every ${schedule.every_minutes} min`, `${schedule.every_minutes}`]);
+    const when = select(choices, schedule ? `${schedule.every_minutes}` : "", (value) =>
+      this.change((workflow) => {
+        workflow.schedule = value ? { every_minutes: Number(value), input: workflow.schedule?.input ?? "" } : undefined;
+      }, true),
+    );
+    const lines = [row("starts on its own", when)];
+    if (schedule) {
+      lines.push(row("with input", input(schedule.input, (value) => this.change((workflow) => (workflow.schedule.input = value)), "typed as {{input}}")));
+      lines.push(element("p", "muted", "kindric starts it while the app runs, never twice at once; its sessions ask no permission."));
+    }
     return lines;
   }
 
@@ -715,49 +782,41 @@ export class WorkflowsPage {
       clearTimeout(this.following);
       this.mode = "pass";
       this.selected = null;
-      this.hint.textContent = "esc back to editing · the sessions of the pass are in the bar";
+      this.body.classList.add("wf-passing");
+      this.hint.textContent = "esc back to editing · the pass runs on its own · its sessions are under its chip in the bar, and here";
       this.runBox.hidden = true;
     }
     this.draw();
     if (pass.state !== "over") this.watching = setTimeout(() => this.watch(id, true), WATCH_EVERY);
   }
 
-  passBanner(look) {
-    const banner = element("div", "wf-pause");
-    banner.hidden = !look.pause;
-    if (!look.pause) return banner;
-    banner.append(element("span", "wf-mark-need"), element("span", "wf-pause-text", look.asks));
-    const answer = (action) => async () => {
-      try {
-        await invoke("workflow_answer", { id: this.passId, answer: action === "stop" ? { action } : { action, block: look.pause.block } });
-      } catch (error) {
-        this.status.textContent = String(error);
-      }
-    };
-    if (look.pause.why === "failed") banner.append(button("retry", answer("retry"), "wf-act"), button("skip it", answer("skip")));
-    else banner.append(button("allow more runs", answer("allow_more"), "wf-act"));
-    banner.append(button("stop the pass", answer("stop")));
-    return banner;
-  }
-
   passPanel(look) {
     const head = element("div", "wf-panel-head");
-    head.append(element("b", "", "pass"), element("span", "muted", { working: "running", paused: "waits for you", over: "over" }[look.state] ?? look.state));
+    head.append(element("b", "", "pass"), element("span", "muted", look.state === "over" ? "over" : "running"));
     const lines = [head];
     for (const block of this.workflow.blocks) {
-      const state = look.blocks.get(block.id) ?? { look: "idle", runs: 0 };
+      const state = look.blocks.get(block.id) ?? { look: "idle", runs: 0, reason: "" };
       const line = element("div", "wf-log");
-      const words = { done: "done", running: "running", need: "waits for you", failed: "could not run", skipped: "skipped", idle: "not yet" }[state.look];
+      const words = { done: "done", running: "running", failed: "could not run", skipped: "skipped", idle: "not yet" }[state.look];
       line.append(element("span", `wf-dot wf-dot-${state.look}`), element("b", "", block.id), element("span", "muted", `${words}${state.runs > 1 ? ` · ${state.runs} runs` : ""}`));
       lines.push(line);
+      if (state.look === "failed" && state.reason) lines.push(element("p", "wf-problem wf-why", state.reason));
     }
     const sessions = Object.entries(this.pass?.sessions ?? {});
     if (sessions.length) {
       lines.push(element("h6", "", "sessions of this pass"));
-      for (const [block, session] of sessions) lines.push(element("div", "wf-log muted", `${block} · ${session}`));
+      for (const [block, session] of sessions) {
+        const line = button("", () => {
+          const problem = this.hooks.openSession?.(session) ?? null;
+          if (problem) this.status.textContent = problem;
+        }, "wf-log wf-session");
+        line.append(element("b", "", block), element("span", "muted", session), element("span", "wf-open", "open ▸"));
+        line.title = "open this session";
+        lines.push(line);
+      }
     }
-    if (look.state !== "working") lines.push(button("back to editing", () => this.backToEdit(), "wf-add"));
-    else lines.push(button("stop the pass", async () => invoke("workflow_answer", { id: this.passId, answer: { action: "stop" } }).catch((error) => (this.status.textContent = String(error))), "wf-add"));
+    if (look.state !== "working") lines.push(button("back to editing", () => this.backToEdit(), "wf-act wf-back"));
+    else lines.push(button("stop the pass", async () => invoke("workflow_stop", { id: this.passId }).catch((error) => (this.status.textContent = String(error))), "wf-add"));
     return lines;
   }
 

@@ -19,6 +19,9 @@ pub struct Request {
     pub account: String,
     pub directory: PathBuf,
     pub name: String,
+    /// A session of a workflow, which runs without the user (decision 754): it asks no permission,
+    /// a reviewer of its tool decides instead (Claude Code's auto mode, Codex's auto review).
+    pub automatic: bool,
 }
 
 /// The directory typed in a new-session form, `~` expanded; refused if it does not exist.
@@ -85,11 +88,15 @@ fn library_error(error: kindric_accounts::Error) -> String {
     error.to_string()
 }
 
-fn background_args(name: &str) -> Vec<OsString> {
+fn background_args(name: &str, automatic: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["--bg".into()];
     if !name.is_empty() {
         args.push("-n".into());
         args.push(name.into());
+    }
+    if automatic {
+        args.push("--permission-mode".into());
+        args.push("auto".into());
     }
     args
 }
@@ -128,7 +135,7 @@ fn launch_codex(paths: &Paths, request: &Request) -> Result<Launched, String> {
         warnings.extend(codex::project_trust_warning(&codex, &dir, &request.account, &request.directory));
     }
     codex::ensure_daemon(&codex, &dir).map_err(failed)?;
-    let short_id = codex::start_session(&dir, &request.directory, &request.name).map_err(failed)?;
+    let short_id = codex::start_session(&dir, &request.directory, &request.name, request.automatic).map_err(failed)?;
     Ok(Launched { short_id, warnings })
 }
 
@@ -147,6 +154,9 @@ fn launch_opencode(paths: &Paths, request: &Request) -> Result<Launched, String>
     warnings.extend(opencode_project::links(paths, &request.directory));
     let service = opencode::ensure_service(&dir).map_err(failed)?;
     let short_id = service.create(&request.directory, &request.name).map_err(failed)?;
+    if request.automatic {
+        warnings.push(format!("{}: an OpenCode session of a workflow still asks its permissions; answer them in the control center", request.account));
+    }
     Ok(Launched { short_id, warnings })
 }
 
@@ -184,7 +194,7 @@ pub fn launch(request: &Request, theme: Option<&str>) -> Result<Launched, String
     }
     launch::require_claude().map_err(library_error)?;
     let shared = mcp::prepare(&paths, &request.account, mcp::messages_program(&request.account).as_deref()).map_err(library_error)?;
-    let args = background_args(&request.name);
+    let args = background_args(&request.name, request.automatic);
     let prepared = launch::prepare(&paths, &request.account, shared.file.as_deref(), &args, Some(&request.directory), theme)
         .map_err(library_error)?;
     let short_id = run_backgrounded(prepared.command, &request.directory)?;
@@ -229,7 +239,7 @@ fn launch_default(paths: &Paths, request: &Request, theme: Option<&str>) -> Resu
     }
     let memory = injection::for_session(paths, registry::DEFAULT_ACCOUNT, &request.directory);
     let (project_plugins, project_warnings) = projects::plugin_args(paths, registry::DEFAULT_ACCOUNT, &request.directory);
-    command.args(settings).args(background_args(&request.name)).args(memory.args).args(project_plugins);
+    command.args(settings).args(background_args(&request.name, request.automatic)).args(memory.args).args(project_plugins);
     let short_id = run_backgrounded(command, &request.directory)?;
     let warnings = settings_warnings.into_iter().chain(memory.warnings).chain(project_warnings).collect();
     Ok(Launched { short_id, warnings })
@@ -289,9 +299,10 @@ mod tests {
 
     #[test]
     fn the_session_is_named_only_when_a_name_is_given() {
-        let args = |name: &str| background_args(name).into_iter().map(|arg| arg.into_string().unwrap()).collect::<Vec<_>>();
-        assert_eq!(args(""), ["--bg"]);
-        assert_eq!(args("api"), ["--bg", "-n", "api"]);
+        let args = |name: &str, automatic| background_args(name, automatic).into_iter().map(|arg| arg.into_string().unwrap()).collect::<Vec<_>>();
+        assert_eq!(args("", false), ["--bg"]);
+        assert_eq!(args("api", false), ["--bg", "-n", "api"]);
+        assert_eq!(args("wf · fix", true), ["--bg", "-n", "wf · fix", "--permission-mode", "auto"], "a workflow's session asks no permission");
     }
 
     #[test]

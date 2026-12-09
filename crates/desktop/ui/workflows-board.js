@@ -2,7 +2,7 @@
 // links are loops, how a link is drawn, how a block is added, linked, renamed or removed, and how a
 // pass looks. The page (workflows-page.js) draws it.
 
-export const NODE = { width: 160, height: 58 };
+export const NODE = { width: 184, height: 58 };
 
 // The input pill on the left, which the starting blocks read as {{input}}.
 export const INPUT = { width: 112, height: 58 };
@@ -60,7 +60,8 @@ export function loopLinks(workflow) {
   return back;
 }
 
-// Where each block is drawn: its own place, else a column by how far it is from the start.
+// Where each block is drawn: its own place, else a column by how far it is from the start, each
+// column centred on the tallest one.
 export function placeAll(workflow) {
   const back = loopLinks(workflow);
   const depth = new Map(startBlocks(workflow).map((id) => [id, 0]));
@@ -71,36 +72,66 @@ export function placeAll(workflow) {
       if ((depth.get(link.to) ?? -1) < next) depth.set(link.to, next);
     });
   }
-  const rows = new Map();
+  const columns = new Map();
+  for (const block of workflow.blocks) {
+    if (Array.isArray(block.position)) continue;
+    const column = depth.get(block.id) ?? 0;
+    columns.set(column, [...(columns.get(column) ?? []), block.id]);
+  }
+  const tallest = Math.max(0, ...[...columns.values()].map((ids) => ids.length));
   const places = new Map();
   for (const block of workflow.blocks) {
-    if (Array.isArray(block.position)) {
-      places.set(block.id, block.position);
-      continue;
-    }
-    const column = depth.get(block.id) ?? 0;
-    const row = rows.get(column) ?? 0;
-    rows.set(column, row + 1);
-    places.set(block.id, [MARGIN + INPUT.width + GAP_X + column * (NODE.width + GAP_X), MARGIN + row * (NODE.height + GAP_Y)]);
+    if (Array.isArray(block.position)) places.set(block.id, block.position);
+  }
+  for (const [column, ids] of columns) {
+    const top = ((tallest - ids.length) * (NODE.height + GAP_Y)) / 2;
+    ids.forEach((id, row) => places.set(id, [MARGIN + INPUT.width + GAP_X + column * (NODE.width + GAP_X), MARGIN + top + row * (NODE.height + GAP_Y)]));
   }
   return places;
 }
 
-// Where the input pill goes: left of the first block.
+// Where the input pill goes: left of the blocks that start, level with them.
 export function inputPlace(places, workflow) {
-  const first = workflow.blocks[0] && places.get(workflow.blocks[0].id);
-  return [MARGIN, first ? first[1] : MARGIN];
+  const starts = startBlocks(workflow).map((id) => places.get(id)).filter(Boolean);
+  if (!starts.length) return [MARGIN, MARGIN];
+  const left = Math.min(...starts.map(([x]) => x));
+  const middle = starts.reduce((sum, [, y]) => sum + y, 0) / starts.length;
+  return [Math.min(MARGIN, left - INPUT.width - GAP_X), middle];
 }
 
-// The canvas a set of places needs.
-export function extent(places) {
-  let width = MARGIN * 2 + INPUT.width;
-  let height = MARGIN * 2 + NODE.height;
+// The box the drawing takes in workflow coordinates: the input pill, the blocks, and the room a
+// loop over the top and the labels take around them.
+export function contentBox(places, inputAt) {
+  const room = 50;
+  let [left, top] = inputAt;
+  let right = inputAt[0] + INPUT.width;
+  let bottom = inputAt[1] + INPUT.height;
   for (const [x, y] of places.values()) {
-    width = Math.max(width, x + NODE.width + MARGIN * 4);
-    height = Math.max(height, y + NODE.height + MARGIN * 4);
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + NODE.width);
+    bottom = Math.max(bottom, y + NODE.height);
   }
-  return { width, height };
+  return { left: left - room, top: top - room, right: right + room, bottom: bottom + room };
+}
+
+// The smallest a drawing is shrunk to fit its view; past it, the canvas scrolls.
+export const MIN_SCALE = 0.7;
+
+// How the drawing sits in a view of `view` ({ width, height }): its scale, the shift from workflow
+// to canvas coordinates (before the scale), and the canvas size (before the scale). A drawing
+// larger than the view shrinks to fit it, down to MIN_SCALE. The `previous` frame stays while the
+// drawing still fits the view with it (a moved block does not make the rest jump); else the
+// drawing is centred, or starts at the left or top edge when it is still larger than the view.
+export function frame(box, view, previous) {
+  const fits = (at) => box.left + at.dx >= 0 && box.top + at.dy >= 0 && (box.right + at.dx) * at.scale <= view.width && (box.bottom + at.dy) * at.scale <= view.height;
+  const sized = (at) => ({ ...at, width: Math.max(view.width / at.scale, box.right + at.dx), height: Math.max(view.height / at.scale, box.bottom + at.dy) });
+  if (previous && fits(previous)) return sized({ dx: previous.dx, dy: previous.dy, scale: previous.scale });
+  const wide = box.right - box.left;
+  const tall = box.bottom - box.top;
+  const scale = Math.max(MIN_SCALE, Math.min(1, view.width / wide, view.height / tall));
+  const axis = (low, size, room) => (size * scale <= room ? Math.round((room / scale - size) / 2 - low) : Math.round(-low));
+  return sized({ dx: axis(box.left, wide, view.width), dy: axis(box.top, tall, view.height), scale });
 }
 
 // The SVG path of a link from the box `from` to the box `to` ({ x, y, width, height }), where its
@@ -241,19 +272,14 @@ export function problemsOf(problems, id) {
   return problems.filter((problem) => problem.includes(`« ${id} »`));
 }
 
-// How a pass shows each block: `done`, `running`, `need` (waits for the user), `failed`, `skipped`
-// or `idle`, with how many times it ran; and what the pause asks.
+// How a pass shows each block: `done`, `running`, `failed`, `skipped` or `idle`, with how many
+// times it ran and, for one that failed, why. A pass never waits for the user (decision 754).
 export function passLook(pass) {
   const blocks = new Map();
-  const pause = pass?.pause ?? null;
   for (const [id, run] of Object.entries(pass?.run?.blocks ?? {})) {
     const state = run.status?.state ?? "pending";
-    let look = { done: "done", running: "running", skipped: "skipped", failed: "failed" }[state] ?? "idle";
-    if (pause?.block === id) look = "need";
-    blocks.set(id, { look, runs: run.runs ?? 0 });
+    const look = { done: "done", running: "running", skipped: "skipped", failed: "failed" }[state] ?? "idle";
+    blocks.set(id, { look, runs: run.runs ?? 0, reason: run.status?.reason ?? "" });
   }
-  let asks = "";
-  if (pause?.why === "failed") asks = `${pause.block}: ${pause.reason}`;
-  if (pause?.why === "max_runs") asks = `${pause.block} ran as many times as allowed`;
-  return { blocks, state: pass?.state ?? "working", asks, pause };
+  return { blocks, state: pass?.state ?? "working" };
 }

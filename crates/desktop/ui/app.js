@@ -14,6 +14,7 @@ import { expiresWithin, inHowLong, shortly, timeLeft } from "./expiry.js";
 import { Overview } from "./overview.js";
 import { inBar, summaryOf } from "./overview-board.js";
 import { chipState, dotSign, stateWords, tabMark } from "./chips.js";
+import { flowChip, flowNode, passSessions, shownPasses } from "./flows.js";
 import { pickerItems } from "./picker.js";
 import { HistoryWindow } from "./history.js";
 import { Typing } from "./typing.js";
@@ -33,6 +34,10 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 let lastView = { loaded: false, accounts: [], sessions: [], errors: [] };
+// The passes of workflows the bar shows beside the sessions (flows.js), and the sessions of the
+// passes, as `account/short id`, which go under their workflow's chip.
+let flowPasses = [];
+let flowSessions = new Set();
 let currentTheme = "ember";
 // The colors of theme.json as last read, null without one: a project may use them.
 let customColors = null;
@@ -88,7 +93,7 @@ function directoryField(formId) {
 function barSessions() {
   if (panes.state === null || panes.state.overview) return [];
   const tab = panes.activeTab();
-  return lastView.sessions.filter((session) => inBar(session) && session.tab === tab.id);
+  return lastView.sessions.filter((session) => inBar(session) && session.tab === tab.id && !flowSessions.has(`${session.account}/${session.short_id}`));
 }
 
 // The dot of a tab: its most urgent session, if that one needs you.
@@ -152,6 +157,44 @@ function chip(session, index) {
   return item;
 }
 
+// A workflow's pass in the bar: its blocks in a row, each by how it is doing, then its name.
+function flowItem(pass) {
+  const look = flowChip(pass);
+  const item = flowNode(look);
+  item.addEventListener("click", () => traced("flow click", () => workflowsPage.openPass(look.name, look.id)));
+  item.addEventListener("mouseenter", () => showFlowTip(look, item));
+  item.addEventListener("mouseleave", hideTip);
+  return item;
+}
+
+function showFlowTip(look, item) {
+  const tip = document.getElementById("tip");
+  const head = element("div");
+  head.append(element("b", "", look.name), element("span", `tip-state flow-${look.state}`, look.words));
+  const sessions = look.sessions.length ? `${look.sessions.length} session${look.sessions.length > 1 ? "s" : ""} in it: ${look.sessions.map((one) => one.block).join(", ")}` : "no session yet";
+  tip.replaceChildren(head, element("div", "", `workflow · ${look.done} of ${look.total} blocks done`), element("div", "", sessions), element("div", "", "click to see the pass and open its sessions"));
+  tip.hidden = false;
+  const box = item.getBoundingClientRect();
+  tip.style.left = `${Math.max(Math.min(box.left, window.innerWidth - tip.offsetWidth - 8), 8)}px`;
+  tip.style.top = `${box.bottom + 6}px`;
+}
+
+// Reads the passes of the workflows every 2 s; the bar is drawn again only when what it shows
+// changed.
+async function readFlows() {
+  try {
+    const passes = await invoke("workflow_passes");
+    const shown = shownPasses(passes);
+    const sessions = passSessions(passes);
+    const changed = JSON.stringify(shown.map(flowChip)) !== JSON.stringify(flowPasses.map(flowChip)) || [...sessions].join() !== [...flowSessions].join();
+    flowPasses = shown;
+    flowSessions = sessions;
+    if (changed) renderChips(lastView);
+  } catch {
+    // The bar keeps what it shows; the workflows page says what is wrong.
+  }
+}
+
 function showTip(session, item) {
   const tip = document.getElementById("tip");
   const state = [stateWords(session)];
@@ -212,11 +255,11 @@ function renderChips(view) {
   } else if (!view.loaded) {
     chips.replaceChildren(element("li", "chip-note", "loading…"));
   } else if (sessions.length === 0) {
-    chips.replaceChildren(element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
+    chips.replaceChildren(...flowPasses.map(flowItem), element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
   } else {
     const more = element("li", "chip more");
     more.addEventListener("click", openPicker);
-    chips.replaceChildren(...sessions.map(chip), more);
+    chips.replaceChildren(...flowPasses.map(flowItem), ...sessions.map(chip), more);
   }
   fitChips();
 }
@@ -1451,7 +1494,16 @@ const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf 
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
 const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
-const workflowsPage = new WorkflowsPage(document.getElementById("workflows"));
+// A session of a pass, opened from the workflows page: its own chip is under the workflow's.
+const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), {
+  openSession: (key) => {
+    const session = lastView.sessions.find((row) => `${row.account}/${row.short_id}` === key);
+    if (!session) return `${key} is no longer in the list`;
+    document.getElementById("workflows").close();
+    openSession(session);
+    return null;
+  },
+});
 const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   outbox,
@@ -1547,6 +1599,7 @@ setInterval(readRequests, 1000);
 setInterval(readAdditions, 1000);
 setInterval(readNewArtifacts, 1000);
 setInterval(readControlFigures, 5000);
+setInterval(readFlows, 2000);
 readNewArtifacts();
 readAccountStatuses();
 // Since the page started loading.

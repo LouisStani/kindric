@@ -600,16 +600,28 @@ fn session_name(name: &str, cwd: &Path) -> String {
 /// joins it. It is always named (see `session_name`): Codex 0.171.0 writes the file of a session
 /// only at its first turn or when it is named, and `codex resume` refuses a session without one
 /// ("no rollout found"), so a pane opened on an unnamed new session closed at once. Returns its id.
-pub fn start_session(dir: &Path, cwd: &Path, name: &str) -> io::Result<String> {
+pub fn start_session(dir: &Path, cwd: &Path, name: &str, automatic: bool) -> io::Result<String> {
     let Some(mut daemon) = AppServer::connect_daemon(dir)? else {
         return Err(io::Error::other("the Codex daemon of this account does not run"));
     };
-    let started = daemon.request("thread/start", json!({ "cwd": cwd }))?;
+    let started = daemon.request("thread/start", thread_start(cwd, automatic))?;
     let Some(id) = started.get("thread").and_then(|thread| thread.get("id")).and_then(Value::as_str) else {
         return Err(io::Error::other("Codex daemon, thread/start: no session id in the answer"));
     };
     daemon.request("thread/name/set", json!({ "threadId": id, "name": session_name(name, cwd) }))?;
     Ok(id.to_string())
+}
+
+/// What `thread/start` is given: the folder; for a session that runs without the user (a
+/// workflow's), Codex's auto review answers its approvals in a sandbox that writes in the folder.
+fn thread_start(cwd: &Path, automatic: bool) -> Value {
+    let mut params = json!({ "cwd": cwd });
+    if automatic {
+        params["approvalPolicy"] = json!("on-request");
+        params["approvalsReviewer"] = json!("auto_review");
+        params["sandbox"] = json!("workspace-write");
+    }
+    params
 }
 
 /// The turn of a session that is running, from one page of `thread/turns/list`.
@@ -1104,6 +1116,15 @@ pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>,
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_workflow_session_has_its_approvals_reviewed_by_codex_in_a_writing_sandbox() {
+        assert_eq!(thread_start(Path::new("/p"), false), json!({ "cwd": "/p" }));
+        assert_eq!(
+            thread_start(Path::new("/p"), true),
+            json!({ "cwd": "/p", "approvalPolicy": "on-request", "approvalsReviewer": "auto_review", "sandbox": "workspace-write" })
+        );
+    }
 
     #[test]
     fn a_project_is_trusted_only_when_its_root_says_trusted() {
