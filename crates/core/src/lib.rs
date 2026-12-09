@@ -52,4 +52,5 @@ pub mod update;
 pub mod wake;
 pub mod watcher;
 pub mod workflow;
+pub mod workflow_tools;
 pub mod worktrees;
