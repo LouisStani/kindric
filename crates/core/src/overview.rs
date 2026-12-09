@@ -205,24 +205,57 @@ pub fn answered_in_session(request: &Request, transcript_tail: &str) -> bool {
         .any(|typed_at| typed_at > request.asked_at)
 }
 
+/// Whether the session went on after `request`, a question kindric took from its reply: any entry
+/// of the user's side of its main conversation after it (a message, a shell command typed with
+/// `!`, a background task that ended, a tool's result) means another turn began, so the question
+/// is out of date whether answered or not (decision 734). `transcript_tail` is the end of the
+/// session's transcript; an entry of the same second as the question does not count.
+pub fn moved_on(request: &Request, transcript_tail: &str) -> bool {
+    if !matches!(request.body, Body::Ask { from_reply: true, .. }) {
+        return false;
+    }
+    transcript_tail
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry.get("type").and_then(serde_json::Value::as_str) == Some("user"))
+        .filter(|entry| entry.get("isSidechain").and_then(serde_json::Value::as_bool) != Some(true))
+        .filter_map(|entry| entry.get("timestamp")?.as_str().and_then(unix_seconds))
+        .any(|at| at > request.asked_at)
+}
+
 fn written_after(path: &Path, at: i64) -> bool {
     let written = fs::metadata(path).and_then(|meta| meta.modified()).ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
     written.is_some_and(|written| i64::try_from(written.as_secs()).unwrap_or(i64::MAX) > at)
 }
 
-/// The requests still waiting at `now`, once those of `kindric ask` the user answered by typing
-/// into their session are settled (decision 363), and the dead ones too (see `live_pending`). `account_dir(session id)` is the folder of the session's
-/// account, `None` for a session kindric does not know. A transcript is read only when it was
-/// written after the question.
-pub fn pending_after_typed_answers(root: &Path, now: SystemTime, account_dir: impl Fn(&str) -> Option<PathBuf>) -> Vec<Request> {
+/// The requests still waiting at `now`, once settled: those of `kindric ask` the user answered by
+/// typing into their session (decision 363), the questions taken from a reply whose session went
+/// on (`moved_on`) or no longer runs under that id, `gone` (stopped, cleared, removed: decision
+/// 734), and the dead ones (see `live_pending`). `account_dir(session id)` is the folder of the
+/// session's account, `None` for a session kindric does not know. A transcript is read only when
+/// it was written after the question.
+pub fn pending_after_typed_answers(
+    root: &Path,
+    now: SystemTime,
+    account_dir: impl Fn(&str) -> Option<PathBuf>,
+    gone: impl Fn(&str) -> bool,
+) -> Vec<Request> {
     let mut waiting = Vec::new();
     for request in live_pending(root, now) {
-        let answered = matches!(request.body, Body::Ask { .. })
-            && account_dir(&request.session_id)
+        let from_reply = matches!(request.body, Body::Ask { from_reply: true, .. });
+        let transcript = || {
+            account_dir(&request.session_id)
                 .and_then(|dir| transcript_of(&dir, &request.session_id))
                 .filter(|path| written_after(path, request.asked_at))
                 .and_then(|path| tail(&path))
-                .is_some_and(|transcript| answered_in_session(&request, &transcript));
+        };
+        let answered = match request.body {
+            Body::Ask { .. } if from_reply => {
+                gone(&request.session_id) || transcript().is_some_and(|transcript| moved_on(&request, &transcript))
+            },
+            Body::Ask { .. } => transcript().is_some_and(|transcript| answered_in_session(&request, &transcript)),
+            _ => false,
+        };
         if !(answered && settle(root, &request.session_id, &request.id).is_ok()) {
             waiting.push(request);
         }
@@ -424,9 +457,48 @@ mod tests {
 
         // An hour after the question: none has expired.
         let now = UNIX_EPOCH + std::time::Duration::from_secs(1_794_952_000 + 3600);
-        let waiting: Vec<String> = pending_after_typed_answers(&root, now, known).into_iter().map(|request| request.id).collect();
+        let waiting: Vec<String> = pending_after_typed_answers(&root, now, known, |_| false).into_iter().map(|request| request.id).collect();
         assert_eq!(waiting, ["1794952000000-10", "1794952000000-8", "1794952000000-9"]);
         assert_eq!(pending(&root).len(), 3, "the answered one is gone from the folder too");
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(account).unwrap();
+    }
+
+    #[test]
+    fn a_question_from_a_reply_goes_once_its_session_went_on_or_is_gone() {
+        let root = temp_root("from-reply");
+        let account = temp_root("from-reply-account");
+        let from_reply = || Body::Ask { question: "Je fusionne ?".into(), context: "c".into(), from_reply: true };
+        let own = || Body::Ask { question: "keep them?".into(), context: "c".into(), from_reply: false };
+        // Asked at 2026-11-17T21:46:40Z, long before the transcripts below are written (now).
+        let shell = request("aaaa-1111", "1794952000000-1", 1_794_952_000, from_reply());
+        let woken = request("bbbb-2222", "1794952000000-2", 1_794_952_000, from_reply());
+        let still = request("cccc-3333", "1794952000000-3", 1_794_952_000, from_reply());
+        let cleared = request("dddd-4444", "1794952000000-4", 1_794_952_000, from_reply());
+        let own_shell = request("eeee-5555", "1794952000000-5", 1_794_952_000, own());
+        let own_gone = request("dddd-4444", "1794952000000-6", 1_794_952_000, own());
+        for request in [&shell, &woken, &still, &cleared, &own_shell, &own_gone] {
+            ask(&root, request).unwrap();
+        }
+        let folder = account.join("projects").join("-home-u-arcade");
+        fs::create_dir_all(&folder).unwrap();
+        let typed_shell = entry("user", "2026-11-17T21:50:00.000Z", serde_json::json!("<bash-input>git push</bash-input>"));
+        fs::write(folder.join("aaaa-1111.jsonl"), &typed_shell).unwrap();
+        fs::write(folder.join("eeee-5555.jsonl"), &typed_shell).unwrap();
+        let task_ended = entry("user", "2026-11-17T21:52:00.000Z", serde_json::json!("<task-notification>CI done</task-notification>"));
+        fs::write(folder.join("bbbb-2222.jsonl"), task_ended).unwrap();
+        let before = [
+            entry("user", "2026-11-17T21:46:40.900Z", serde_json::json!("same second")),
+            serde_json::json!({ "type": "user", "isSidechain": true, "timestamp": "2026-11-17T21:50:00.000Z", "message": { "role": "user", "content": "agent" } }).to_string(),
+            entry("assistant", "2026-11-17T21:50:00.000Z", serde_json::json!("hook text")),
+        ];
+        fs::write(folder.join("cccc-3333.jsonl"), before.join("\n")).unwrap();
+        let known = |_: &str| Some(account.clone());
+        let gone = |session: &str| session == "dddd-4444";
+
+        let now = UNIX_EPOCH + std::time::Duration::from_secs(1_794_952_000 + 3600);
+        let waiting: Vec<String> = pending_after_typed_answers(&root, now, known, gone).into_iter().map(|request| request.id).collect();
+        assert_eq!(waiting, ["1794952000000-3", "1794952000000-5", "1794952000000-6"], "a shell command or a woken turn moves on; a kindric ask waits for words");
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(account).unwrap();
     }
@@ -630,7 +702,7 @@ mod tests {
         let killed = request("aaaa-1111", "1-1", 1, Body::Permission { tool: "Bash".into(), input: serde_json::json!({"command": "ls"}) });
         ask(&root, &killed).unwrap();
         touched_at(&root, &killed, SystemTime::now() - std::time::Duration::from_secs(GONE_SECONDS + 1));
-        assert_eq!(pending_after_typed_answers(&root, SystemTime::now(), |_| None), []);
+        assert_eq!(pending_after_typed_answers(&root, SystemTime::now(), |_| None, |_| false), []);
         assert_eq!(pending(&root), [], "settled");
         fs::remove_dir_all(&root).unwrap();
     }
