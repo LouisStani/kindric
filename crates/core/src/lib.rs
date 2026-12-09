@@ -51,4 +51,5 @@ pub mod turn_question;
 pub mod update;
 pub mod wake;
 pub mod watcher;
+pub mod workflow;
 pub mod worktrees;
