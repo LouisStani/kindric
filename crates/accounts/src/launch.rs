@@ -162,14 +162,16 @@ fn apply_provider(
 /// The hooks of kindric a session gets. An isolated account gets those of the user being away
 /// (309) and of the overview (329, 366, 368): they only put its questions and its progress
 /// before the user and give back the user's answers, while messages and waking would let
-/// something cross from one account to another (039), and it has no artifacts (206). The guard
-/// neither: the rules it holds are the user's own, not those of a closed group.
+/// something cross from one account to another (039). Its artifacts are kept apart (710), so the
+/// Stop hook that asks to keep them comes too. The guard neither: the rules it holds are the
+/// user's own, not those of a closed group.
 fn hooks_for(isolated: bool, all: usage::KindricHooks) -> usage::KindricHooks {
     if isolated {
         usage::KindricHooks {
             away: all.away,
             permission: all.permission,
             start: all.start,
+            artifacts: all.artifacts,
             tasks: all.tasks,
             question: all.question,
             ..usage::KindricHooks::default()
@@ -391,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn an_isolated_account_gets_the_away_and_overview_hooks_alone() {
+    fn an_isolated_account_gets_the_away_overview_and_artifacts_hooks_alone() {
         let all = usage::KindricHooks {
             unread: Some("k unread".into()),
             away: Some("k away-hook".into()),
@@ -410,11 +412,12 @@ mod tests {
             away: Some("k away-hook".into()),
             permission: Some("k permission-hook".into()),
             start: Some("k overview-start".into()),
+            artifacts: Some("k artifact-check".into()),
             tasks: Some("k task-check".into()),
             question: Some("k question-check".into()),
             ..usage::KindricHooks::default()
         };
-        assert_eq!(isolated, expected, "no messages, no waking, no artifacts, no guard, no adding through kindric");
+        assert_eq!(isolated, expected, "no messages, no waking, no guard, no adding through kindric");
         assert_eq!(hooks_for(false, all.clone()), all, "a shared account gets them all");
         assert_eq!(hooks_for(true, usage::KindricHooks::default()), usage::KindricHooks::default(), "none when kindric has none");
     }
