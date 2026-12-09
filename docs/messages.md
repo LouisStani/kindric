@@ -14,7 +14,7 @@ The server gives every session eight tools:
 | `keep_artifact` | Keep a file it made, for you (`for=user`) or for later sessions of the project (`for=claude`), in a group if asked |
 | `list_artifacts` | List the files kept for this project, with their paths |
 | `search` | Search the MCP servers of the official MCP Registry and the plugins of the marketplace, and say which ones kindric can add. Adds nothing. Claude Code does not ask before it runs |
-| `give_output` | Only for the session of an agent block of a workflow: give the block's output, checked against the fields the block declares. Other sessions are refused. Claude Code does not ask before it runs |
+| `give_output` | Only for the session of an agent block of a workflow: give the block's output with the ticket its task gives, checked against the fields the block declares. Any other call is refused. Claude Code does not ask before it runs |
 | `add` | Ask to add a server or a plugin found with `search`. kindric opens its own window where you pick where it goes and have it reviewed, or refuse; the call returns once it is added or refused. See [A session asks to add](desktop.md#a-session-asks-to-add) |
 
 Sessions of Claude Code get them, and so do sessions of [Codex](desktop.md#codex-accounts) and [OpenCode](desktop.md#opencode-accounts) accounts: kindric-accounts gives the account the server itself.

@@ -311,14 +311,15 @@ fn tool_definitions() -> Value {
         },
         {
             "name": workflow_output::TOOL,
-            "description": "Only for a session that runs a block of a kindric workflow, whose task says so: give the \
-                block's output once the task is done. Other sessions never call it.",
+            "description": "Only for a session that runs a block of a kindric workflow, whose task says so and gives a \
+                ticket: give the block's output once the task is done. Other sessions never call it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "ticket": { "type": "string", "description": "The ticket the task gives" },
                     "output": { "type": "object", "description": "The fields the task lists, with their values" }
                 },
-                "required": ["output"]
+                "required": ["ticket", "output"]
             }
         },
         {
@@ -557,7 +558,8 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             "search" => catalog_search::answer(arguments.get("query").and_then(Value::as_str).unwrap_or_default(), &self.search),
             workflow_output::TOOL => {
                 let root = workflow_output::root_in(&self.place.data_dir);
-                workflow_output::give(&root, &me.session_id, arguments.get("output").unwrap_or(&Value::Null))
+                let ticket = arguments.get("ticket").and_then(Value::as_str).unwrap_or_default();
+                workflow_output::give(&root, ticket, arguments.get("output").unwrap_or(&Value::Null))
             }
             _ => Err(format!("unknown tool: {name}")),
         });
@@ -831,12 +833,12 @@ mod tests {
         let root = temp_root("give-output");
         let server = server("aaaaaaaa-1111", "louis", &root);
         let refused = call(&server, "give_output", json!({ "output": { "ok": true } }));
-        assert!(text(&refused).contains("runs no block"), "{refused}");
+        assert!(text(&refused).contains("no block"), "{refused}");
         let workflows = workflow_output::root_in(&root.join("data"));
         let fields = vec![Field { name: "ok".into(), kind: FieldKind::YesNo, description: String::new() }];
         let assignment = workflow_output::Assignment { run: "r1".into(), block: "judge".into(), fields };
-        workflow_output::assign(&workflows, "aaaaaaaa-1111", &assignment).unwrap();
-        let given = call(&server, "give_output", json!({ "output": { "ok": true } }));
+        workflow_output::assign(&workflows, "t1", &assignment).unwrap();
+        let given = call(&server, "give_output", json!({ "ticket": "t1", "output": { "ok": true } }));
         assert_eq!(given["isError"], false, "{given}");
         assert_eq!(workflow_output::take(&workflows, "r1", "judge").unwrap(), Some(json!({ "ok": true }).as_object().unwrap().clone()));
         std::fs::remove_dir_all(&root).unwrap();

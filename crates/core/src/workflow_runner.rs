@@ -24,7 +24,8 @@ pub const GRACE: Duration = Duration::from_secs(30);
 /// The sessions of the agent blocks.
 pub trait Sessions {
     /// Starts a session on `account` (the project's when None) in `directory`, named `name`, and
-    /// gives it `prompt`. Its session id.
+    /// gives it `prompt`. An id of the session that `tell` and `is_working` understand: the
+    /// output comes back by the ticket in the prompt, never by this id.
     fn start(&self, account: Option<&str>, directory: &str, name: &str, prompt: &str) -> Result<String, String>;
     /// Gives `prompt` to a session that ran the block before: a loop sent the work back.
     fn tell(&self, session: &str, prompt: &str) -> Result<(), String>;
@@ -34,6 +35,8 @@ pub trait Sessions {
 
 struct Agent {
     session: String,
+    /// What the session gives its output with, for this turn only.
+    ticket: String,
     since: Instant,
 }
 
@@ -105,23 +108,21 @@ impl Runner {
     fn take_outputs(&mut self, sessions: &dyn Sessions, problems: &mut Vec<String>) {
         let blocks: Vec<String> = self.running.keys().cloned().collect();
         for block in blocks {
+            let Some(agent) = self.running.get(&block) else {
+                continue;
+            };
             let result = match workflow_output::take(&self.root, &self.id, &block) {
                 Ok(Some(output)) => Ok(output),
-                Ok(None) => {
-                    let Some(agent) = self.running.get(&block) else {
-                        continue;
-                    };
-                    if agent.since.elapsed() < GRACE || sessions.is_working(&agent.session) {
-                        continue;
-                    }
-                    Err(format!("its session stopped without giving its output ({})", agent.session))
-                }
-                Err(error) => {
-                    problems.push(format!("cannot read the output of « {block} »: {error}"));
-                    continue;
-                }
+                Ok(None) if agent.since.elapsed() < GRACE || sessions.is_working(&agent.session) => continue,
+                Ok(None) => Err(format!("its session stopped without giving its output ({})", agent.session)),
+                Err(error) => Err(format!("kindric could not read the output it gave: {error}")),
             };
-            self.running.remove(&block);
+            if let Some(agent) = self.running.remove(&block) {
+                // A late call with this turn's ticket must not count for the next one.
+                if let Err(error) = workflow_output::revoke(&self.root, &agent.ticket) {
+                    problems.push(format!("cannot take back the ticket of « {block} »: {error}"));
+                }
+            }
             if let Err(problem) = self.run.finished(&block, result) {
                 problems.push(problem);
             }
@@ -139,8 +140,13 @@ impl Runner {
             });
             return Ok(());
         };
-        let task = format!("{prompt}\n\n{}", workflow_output::instructions(output));
+        // The ticket exists before the session reads it: a quick answer finds it (decision 749).
+        let ticket = workflow_output::new_ticket();
         let assignment = Assignment { run: self.id.clone(), block: start.block.clone(), fields: output.clone() };
+        if let Err(error) = workflow_output::assign(&self.root, &ticket, &assignment) {
+            return self.run.finished(&start.block, Err(format!("kindric could not write the ticket of this turn: {error}")));
+        }
+        let task = format!("{prompt}\n\n{}", workflow_output::instructions(&ticket, output));
         let told = match self.sessions.get(&start.block) {
             Some(session) => sessions.tell(session, &task).map(|()| session.clone()),
             None => {
@@ -151,16 +157,29 @@ impl Runner {
         let session = match told {
             Ok(session) => session,
             Err(reason) => {
+                // Revoking a ticket nobody was told fails only if its file cannot be removed: it
+                // then names a turn that is over and gives nothing the runner takes.
+                let _ = workflow_output::revoke(&self.root, &ticket);
                 // The engine waits for the user on this block (decision 747).
                 return self.run.finished(&start.block, Err(reason));
             }
         };
-        if let Err(error) = workflow_output::assign(&self.root, &session, &assignment) {
-            return self.run.finished(&start.block, Err(format!("kindric could not note which block {session} runs: {error}")));
-        }
         self.sessions.insert(start.block.clone(), session.clone());
-        self.running.insert(start.block, Agent { session, since: Instant::now() });
+        self.running.insert(start.block, Agent { session, ticket, since: Instant::now() });
         Ok(())
+    }
+
+    /// Stops the pass: the tickets of the agents at work are taken back. The sessions of those
+    /// blocks, for the caller to stop.
+    pub fn stop(&mut self) -> Vec<String> {
+        self.run.stop();
+        let mut stopped = Vec::new();
+        for (block, agent) in std::mem::take(&mut self.running) {
+            let _ = workflow_output::revoke(&self.root, &agent.ticket);
+            let _ = workflow_output::discard(&self.root, &self.id, &block);
+            stopped.push(agent.session);
+        }
+        stopped
     }
 
     /// Writes the pass and its sessions in `runs/<id>.json`, for the page and after a restart.
@@ -230,6 +249,12 @@ mod tests {
         Workflow { name: "repair".into(), blocks: vec![fix, tests], links, max_parallel: DEFAULT_MAX_PARALLEL }
     }
 
+    /// The ticket a task names.
+    fn ticket_in(prompt: &str) -> String {
+        let start = prompt.find("`ticket` \"").unwrap() + "`ticket` \"".len();
+        prompt[start..start + 32].to_string()
+    }
+
     /// Steps until `done` holds, at most 5 s.
     fn step_until(runner: &mut Runner, fake: &Fake, done: impl Fn(&Runner) -> bool) {
         let start = Instant::now();
@@ -254,12 +279,12 @@ mod tests {
         assert_eq!(name, "repair · fix");
         assert!(prompt.starts_with("Fix. Last tests: \n\nThis task is one block of a kindric workflow."), "{prompt}");
         let workflows = root.clone();
-        workflow_output::give(&workflows, "s1", &json!({ "done": true })).unwrap();
+        workflow_output::give(&workflows, &ticket_in(&prompt), &json!({ "done": true })).unwrap();
         step_until(&mut runner, &fake, |_| !fake.told.borrow().is_empty());
         let (session, prompt) = fake.told.borrow()[0].clone();
         assert_eq!(session, "s1", "the loop goes back to the same session");
         assert!(prompt.starts_with("Fix. Last tests: broken\n"), "{prompt}");
-        workflow_output::give(&workflows, "s1", &json!({ "done": true })).unwrap();
+        workflow_output::give(&workflows, &ticket_in(&prompt), &json!({ "done": true })).unwrap();
         step_until(&mut runner, &fake, |runner| runner.run().state() == State::Over);
         assert_eq!(fake.started.borrow().len(), 1);
         assert_eq!(runner.run().block("fix").unwrap().runs, 2);
@@ -282,6 +307,26 @@ mod tests {
         let State::Paused(Pause::Failed { block, reason }) = runner.run().state() else { panic!("{:?}", runner.run().state()) };
         assert_eq!(block, "fix");
         assert_eq!(reason, "its session stopped without giving its output (s1)");
+        let late = workflow_output::give(&root, &ticket_in(&fake.started.borrow()[0].1), &json!({ "done": true }));
+        assert!(late.is_err(), "the ticket of a turn that failed is taken back");
+        runner.run.retry("fix").unwrap();
+        runner.step(&fake);
+        assert_eq!(fake.told.borrow().len(), 1, "told again, with a new ticket");
+        assert!(runner.running.contains_key("fix"));
+        runner.step(&fake);
+        assert!(runner.running.contains_key("fix"), "nothing from the earlier turn is taken");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_pass_takes_back_the_tickets_of_its_agents() {
+        let root = temp_root("stop");
+        let fake = Fake::default();
+        let mut runner = Runner::new("r4", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
+        runner.step(&fake);
+        assert_eq!(runner.stop(), vec!["s1"]);
+        assert!(workflow_output::give(&root, &ticket_in(&fake.started.borrow()[0].1), &json!({ "done": true })).is_err());
+        assert_eq!(runner.run().state(), State::Over);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

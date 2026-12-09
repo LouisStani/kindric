@@ -1,11 +1,16 @@
-//! How the session of an agent block gives its output (decisions 740, 744). The runner writes which
-//! block a session runs; the session calls the `give_output` tool of kindric's MCP server, which
-//! checks the output against what the block declared and leaves it for the runner. The block is
-//! over at that call, not when the session stops.
+//! How the session of an agent block gives its output (decisions 740, 744, 749). Each turn of a
+//! block gets a ticket, written before the session is told its task, which names the ticket: the
+//! session calls the `give_output` tool of kindric's MCP server with it, which checks the output
+//! against what the block declared and leaves it for the runner. The block is over at that call,
+//! not when the session stops. A ticket does not depend on the session's id, which the launcher
+//! gives short, the server long, and `/clear` changes.
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kindric_accounts::files::{create_private_dir, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -21,7 +26,7 @@ pub fn root_in(data_dir: &Path) -> PathBuf {
     data_dir.join("workflows")
 }
 
-/// The block a session runs, with what it must give back.
+/// The block a ticket was given for, with what it must give back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Assignment {
     pub run: String,
@@ -41,20 +46,33 @@ fn checked(name: &str, what: &str) -> io::Result<()> {
     }
 }
 
-fn assignment_file(root: &Path, session: &str) -> PathBuf {
-    root.join("sessions").join(format!("{session}.json"))
+fn ticket_file(root: &Path, ticket: &str) -> PathBuf {
+    root.join("tickets").join(format!("{ticket}.json"))
 }
 
 fn output_file(root: &Path, run: &str, block: &str) -> PathBuf {
     root.join("outputs").join(run).join(format!("{block}.json"))
 }
 
-/// Writes that `session` runs the block; a loop that sends the work back to it writes it again.
-pub fn assign(root: &Path, session: &str, assignment: &Assignment) -> io::Result<()> {
-    checked(session, "session id")?;
+/// A new ticket: 128 random bits in hex, from the standard library's random hasher keys.
+pub fn new_ticket() -> String {
+    let mut ticket = String::new();
+    for _ in 0..2 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos()));
+        ticket.push_str(&format!("{:016x}", hasher.finish()));
+    }
+    ticket
+}
+
+/// Gives `ticket` to a turn of the block, and drops an output left by an earlier turn: only what
+/// this turn gives counts.
+pub fn assign(root: &Path, ticket: &str, assignment: &Assignment) -> io::Result<()> {
+    checked(ticket, "ticket")?;
     checked(&assignment.run, "run id")?;
     checked(&assignment.block, "block id")?;
-    let file = assignment_file(root, session);
+    discard(root, &assignment.run, &assignment.block)?;
+    let file = ticket_file(root, ticket);
     if let Some(folder) = file.parent() {
         create_private_dir(folder)?;
     }
@@ -62,17 +80,36 @@ pub fn assign(root: &Path, session: &str, assignment: &Assignment) -> io::Result
     write_atomic(&file, &text)
 }
 
-/// The block `session` runs, if any.
-pub fn assignment_of(root: &Path, session: &str) -> Option<Assignment> {
-    if !is_safe_name(session) {
-        return None;
+/// Takes the ticket back: a late call with it is refused.
+pub fn revoke(root: &Path, ticket: &str) -> io::Result<()> {
+    checked(ticket, "ticket")?;
+    match fs::remove_file(ticket_file(root, ticket)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
-    let text = fs::read_to_string(assignment_file(root, session)).ok()?;
-    serde_json::from_str(&text).ok()
 }
 
-/// What the agent is told at the end of its task: the fields to give and how.
-pub fn instructions(fields: &[Field]) -> String {
+/// Drops the output a block gave and nobody took.
+pub fn discard(root: &Path, run: &str, block: &str) -> io::Result<()> {
+    checked(run, "run id")?;
+    checked(block, "block id")?;
+    match fs::remove_file(output_file(root, run, block)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn assignment_of(root: &Path, ticket: &str) -> Option<Assignment> {
+    if !is_safe_name(ticket) {
+        return None;
+    }
+    let text = fs::read_to_string(ticket_file(root, ticket)).ok()?;
+    let assignment: Assignment = serde_json::from_str(&text).ok()?;
+    (is_safe_name(&assignment.run) && is_safe_name(&assignment.block)).then_some(assignment)
+}
+
+/// What the agent is told at the end of its task: the ticket, and the fields to give.
+pub fn instructions(ticket: &str, fields: &[Field]) -> String {
     let lines: Vec<String> = fields
         .iter()
         .map(|field| {
@@ -87,19 +124,21 @@ pub fn instructions(fields: &[Field]) -> String {
         .collect();
     format!(
         "This task is one block of a kindric workflow. When it is done, call the kindric MCP tool `{TOOL}` once, \
-with `output` an object holding exactly these fields:\n{}\nThe workflow goes on only after that call.",
+with `ticket` \"{ticket}\" and `output` an object holding exactly these fields:\n{}\nThe workflow goes on only after that call.",
         lines.join("\n")
     )
 }
 
-/// The `give_output` tool: checks the output of the block `session` runs and leaves it for the
-/// runner. The text answers the agent.
-pub fn give(root: &Path, session: &str, given: &Value) -> Result<String, String> {
-    let Some(assignment) = assignment_of(root, session) else {
-        return Err(format!("this session runs no block of a kindric workflow: `{TOOL}` is only for those"));
+/// The `give_output` tool: checks the output given with `ticket` and leaves it for the runner.
+/// The text answers the agent.
+pub fn give(root: &Path, ticket: &str, given: &Value) -> Result<String, String> {
+    let Some(assignment) = assignment_of(root, ticket) else {
+        return Err(format!(
+            "no block of a kindric workflow waits for this ticket: `{TOOL}` is only for a workflow's task, with the ticket it gives, once"
+        ));
     };
     let Some(given) = given.as_object() else {
-        return Err(format!("`output` must be an object with the fields of the block:\n{}", instructions(&assignment.fields)));
+        return Err(format!("`output` must be an object with the fields of the block:\n{}", instructions(ticket, &assignment.fields)));
     };
     let output = check_output(&assignment.fields, given).map_err(|problem| format!("{problem} Call `{TOOL}` again with the right fields."))?;
     let file = output_file(root, &assignment.run, &assignment.block);
@@ -109,12 +148,13 @@ pub fn give(root: &Path, session: &str, given: &Value) -> Result<String, String>
         .and_then(|()| serde_json::to_string(&output).map_err(io::Error::other))
         .and_then(|text| write_atomic(&file, &text));
     written.map_err(|error| format!("kindric could not keep the output ({error}): call `{TOOL}` again"))?;
-    // Given once: a second call is refused until a loop sends the work back here.
-    let _ = fs::remove_file(assignment_file(root, session));
+    // Given once: a second call is refused.
+    let _ = fs::remove_file(ticket_file(root, ticket));
     Ok(format!("Output of « {} » given: the workflow goes on. Your task is done, stop here.", assignment.block))
 }
 
-/// The output a block's session gave, taken once by the runner.
+/// The output a block's session gave, taken once by the runner. Err also for an output that cannot
+/// be read, which is then dropped.
 pub fn take(root: &Path, run: &str, block: &str) -> io::Result<Option<Map<String, Value>>> {
     checked(run, "run id")?;
     checked(block, "block id")?;
@@ -122,11 +162,13 @@ pub fn take(root: &Path, run: &str, block: &str) -> io::Result<Option<Map<String
     let text = match fs::read_to_string(&file) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(error) => {
+            let _ = fs::remove_file(&file);
+            return Err(error);
+        }
     };
-    let output = serde_json::from_str(&text).map_err(io::Error::other)?;
     fs::remove_file(&file)?;
-    Ok(Some(output))
+    serde_json::from_str(&text).map(Some).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -149,34 +191,64 @@ mod tests {
     }
 
     #[test]
-    fn a_session_gives_its_output_once_and_the_runner_takes_it_once() {
+    fn a_ticket_gives_its_output_once_and_the_runner_takes_it_once() {
         let root = temp_root("once");
-        assign(&root, "s-1", &assignment()).unwrap();
-        let wrong = give(&root, "s-1", &json!({ "ok": "yes" })).unwrap_err();
+        let ticket = new_ticket();
+        assert_eq!(ticket.len(), 32);
+        assert_ne!(ticket, new_ticket());
+        assign(&root, &ticket, &assignment()).unwrap();
+        let wrong = give(&root, &ticket, &json!({ "ok": "yes" })).unwrap_err();
         assert!(wrong.starts_with("The output is not the one declared: `ok` must be true or false, `notes` is missing."), "{wrong}");
         assert_eq!(take(&root, "r1", "text").unwrap(), None, "nothing kept from a refused output");
-        let given = give(&root, "s-1", &json!({ "ok": true, "notes": "fine", "more": 1 })).unwrap();
+        let given = give(&root, &ticket, &json!({ "ok": true, "notes": "fine", "more": 1 })).unwrap();
         assert!(given.contains("« text »"), "{given}");
-        assert!(give(&root, "s-1", &json!({ "ok": true, "notes": "again" })).is_err(), "given once");
+        assert!(give(&root, &ticket, &json!({ "ok": true, "notes": "again" })).is_err(), "given once");
         assert_eq!(take(&root, "r1", "text").unwrap(), Some(json!({ "ok": true, "notes": "fine" }).as_object().unwrap().clone()));
         assert_eq!(take(&root, "r1", "text").unwrap(), None);
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn a_session_that_runs_no_block_is_told_so() {
-        let root = temp_root("none");
-        assert!(give(&root, "s-2", &json!({})).unwrap_err().contains("runs no block"));
-        assert!(give(&root, "../x", &json!({})).is_err());
-        assert!(assign(&root, "../x", &assignment()).is_err());
+    fn a_revoked_ticket_and_an_earlier_output_never_count() {
+        let root = temp_root("revoked");
+        let old = new_ticket();
+        assign(&root, &old, &assignment()).unwrap();
+        revoke(&root, &old).unwrap();
+        assert!(give(&root, &old, &json!({ "ok": true, "notes": "late" })).is_err());
+        let first = new_ticket();
+        assign(&root, &first, &assignment()).unwrap();
+        give(&root, &first, &json!({ "ok": true, "notes": "first turn" })).unwrap();
+        assign(&root, &new_ticket(), &assignment()).unwrap();
+        assert_eq!(take(&root, "r1", "text").unwrap(), None, "a new turn drops what the last one left");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn the_agent_is_told_each_field_to_give() {
+    fn an_output_that_cannot_be_read_is_dropped() {
+        let root = temp_root("broken");
+        let file = output_file(&root, "r1", "text");
+        create_private_dir(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{").unwrap();
+        assert!(take(&root, "r1", "text").is_err());
+        assert_eq!(take(&root, "r1", "text").unwrap(), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_call_without_a_ticket_writes_nothing() {
+        let root = temp_root("none");
+        assert!(give(&root, "nope", &json!({})).unwrap_err().contains("no block"));
+        assert!(give(&root, "../x", &json!({})).is_err());
+        assert!(assign(&root, "../x", &assignment()).is_err());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn the_agent_is_told_its_ticket_and_each_field() {
         assert_eq!(
-            instructions(&assignment().fields),
+            instructions("t1", &assignment().fields),
             "This task is one block of a kindric workflow. When it is done, call the kindric MCP tool `give_output` once, \
-with `output` an object holding exactly these fields:\n- `ok` (true or false): the text reads well\n- `notes` (text)\n\
+with `ticket` \"t1\" and `output` an object holding exactly these fields:\n- `ok` (true or false): the text reads well\n- `notes` (text)\n\
 The workflow goes on only after that call."
         );
     }
