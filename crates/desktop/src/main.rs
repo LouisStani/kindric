@@ -1987,15 +1987,22 @@ fn mark_away(view: &mut view::ListView) {
 
 /// Which sessions of `view` wait for an answer, with the requests they left in the overview; a
 /// folder that cannot be found leaves only the questions of Claude Code. A `kindric ask` the user
-/// answered by typing into its session goes first (decision 363).
+/// answered by typing into its session goes first (decision 363), and so does a question taken
+/// from a reply once its session went on or no longer runs under that id (decision 734).
 fn mark_asking(view: &mut view::ListView, implicit_default: bool) {
     let paths = accounts::paths().ok();
     let account_dir = |session: &str| {
         let row = view.sessions.iter().find(|row| row.session_id == session)?;
         Some(accounts::dir_of(paths.as_ref()?, &row.account, implicit_default))
     };
+    let gone = |session: &str| view::no_longer_runs(view, session);
     let requested: HashSet<String> = overview::default_root()
-        .map(|root| overview::pending_after_typed_answers(&root, std::time::SystemTime::now(), account_dir).into_iter().map(|request| request.session_id).collect())
+        .map(|root| {
+            overview::pending_after_typed_answers(&root, std::time::SystemTime::now(), account_dir, gone)
+                .into_iter()
+                .map(|request| request.session_id)
+                .collect()
+        })
         .unwrap_or_default();
     view::mark_asking(view, &requested);
 }

@@ -247,6 +247,16 @@ pub fn propose_images(next: &mut ListView, previous: &ListView, lookup: impl Fn(
     }
 }
 
+/// Whether `session` no longer runs under that id: stopped (no process), or missing from a list
+/// read whole (after `/clear` its session has another id). Never while the list is not read yet
+/// or one of its accounts could not be read: its sessions would look gone.
+pub fn no_longer_runs(view: &ListView, session: &str) -> bool {
+    if !view.loaded || !view.errors.is_empty() {
+        return false;
+    }
+    view.sessions.iter().find(|row| row.session_id == session).is_none_or(|row| row.info.state == SessionState::Paused)
+}
+
 /// Which sessions wait for an answer: a question of Claude Code on their screen, or one of the
 /// `requested` session ids, which have a request in the overview. Before `assign`, which orders.
 pub fn mark_asking(view: &mut ListView, requested: &HashSet<String>) {
@@ -403,6 +413,23 @@ mod tests {
 
     fn titles(rows: &[SessionRow]) -> Vec<&str> {
         rows.iter().map(|row| row.title.as_str()).collect()
+    }
+
+    #[test]
+    fn a_session_no_longer_runs_once_stopped_or_missing_from_a_whole_list() {
+        let mut stopped = session("louis", "stopped", false);
+        stopped.state = SessionState::Paused;
+        let sessions = vec![session("louis", "running", false), stopped];
+        assert!(!no_longer_runs(&ListView::default(), "louis-cleared"), "the list is not read yet");
+        let view = apply(&ListView::default(), Ok((snapshot(sessions.clone()), HashMap::new())), None);
+        assert!(!no_longer_runs(&view, "louis-running"));
+        assert!(no_longer_runs(&view, "louis-stopped"));
+        assert!(no_longer_runs(&view, "louis-cleared"), "after /clear its session has another id");
+        let partial = Snapshot { errors: vec!["pro: agents --json failed".into()], ..snapshot(sessions) };
+        let view = apply(&ListView::default(), Ok((partial, HashMap::new())), None);
+        assert!(!no_longer_runs(&view, "pro-x"), "an account could not be read: its sessions are not gone");
+        let failed = apply(&view, Err("no claude".into()), None);
+        assert!(!no_longer_runs(&failed, "louis-cleared"));
     }
 
     #[test]

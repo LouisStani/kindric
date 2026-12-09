@@ -20,12 +20,11 @@ pub fn folders(home: &Path) -> [PathBuf; 2] {
 }
 
 /// A piece's cells after its name: what it is, its default order ("—" when it keeps its place),
-/// whether it can hide, the widths it takes.
+/// whether it can hide.
 fn row_of(spec: &ui_file::Spec) -> String {
     let order = spec.order.map_or("—".to_string(), |order| order.to_string());
     let can_hide = if spec.protected { "no" } else { "yes" };
-    let width = spec.width.map_or("—".to_string(), |[least, most]| format!("{least} to {most} px"));
-    format!("{} | {order} | {can_hide} | {width}", spec.what)
+    format!("{} | {order} | {can_hide}", spec.what)
 }
 
 /// The table of the pieces of each zone, from `ui/pieces.json`.
@@ -37,7 +36,7 @@ fn tables(zones: &ui_file::Zones) -> String {
                 .into_iter()
                 .map(|(name, spec)| format!("| `{name}` | {} |\n", row_of(spec)))
                 .collect();
-            format!("### `{zone}`\n\n| Piece | What it is | Default order | Can hide | Width |\n| --- | --- | --- | --- | --- |\n{rows}")
+            format!("### `{zone}`\n\n| Piece | What it is | Default order | Can hide |\n| --- | --- | --- | --- |\n{rows}")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -80,7 +79,6 @@ Each piece takes:
 
 - `shown`: `true` or `false`. A hidden piece still works by its keys. A piece with "no" under "Can hide" tells the user that something waits for them or went wrong: it can move, never hide, and kindric refuses a file that hides it.
 - `order`: a whole number from -99 to 99, its place among the pieces of its zone that have a default order. Lower goes first; equal numbers keep the default order. A piece with "—" keeps its place (a column of a row): it can only hide, and an `order` for it is refused.
-- `width`: a whole number of pixels, for the pieces with a width in their table only, within its limits.
 
 The questions and permissions of a session, and the dot of its row, are not pieces: nothing in `{file}` changes them.
 
@@ -163,7 +161,8 @@ mod tests {
         let code = Path::new("/data/kindric/ui.json").with_file_name(ui_code::FILE);
         assert!(text.contains(&format!("`{}`", code.display())), "the skill gives the path of ui.js");
         assert!(text.starts_with(&format!("---\nname: {NAME}\ndescription: ")));
-        assert!(text.contains("| `side` | the left column of the overview page (projects and accounts), 250 px wide by default | — | yes | 160 to 600 px |"));
+        assert!(text.contains("| `hint` | the line of keys at the bottom | 4 | yes |"));
+        assert!(!text.contains("width"), "no piece takes a width any more");
         assert!(text.contains("`/data/kindric/ui.json`"));
         let zones = ui_file::zones().unwrap();
         for (zone, pieces) in &zones {

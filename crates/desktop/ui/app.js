@@ -1402,6 +1402,7 @@ const overview = new Overview(document.getElementById("overview"), {
       .then((state) => panes.render(state))
       .catch(setStatus),
   onSetup: openHelp,
+  onSetAside: (request) => invoke("settle_request", { sessionId: request.session_id, id: request.id }),
 });
 
 // ui.js, the user's additions, run once approved (ui-code.js).
