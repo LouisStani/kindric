@@ -1499,16 +1499,13 @@ fn workflows_root() -> Result<PathBuf, String> {
     Ok(kindric_core::workflow_output::root_in(&mailbox::data_dir().map_err(|error| format!("cannot find kindric's data: {error}"))?))
 }
 
-/// The workflows of the tab `tab` (decision 763), every one when none (the overview), for the
-/// page's list: name, agent and tool blocks, why each cannot run.
+/// The workflows, the same in every tab (decision 764), for the page's list: name, agent and tool
+/// blocks, why each cannot run.
 #[tauri::command(async)]
-fn workflows_list(shared: State<'_, Shared>, tab: Option<PaneId>) -> Result<Vec<serde_json::Value>, String> {
+fn workflows_list() -> Result<Vec<serde_json::Value>, String> {
     let list = kindric_core::workflow_store::list(&workflows_root()?).map_err(|error| format!("cannot list the workflows: {error}"))?;
-    let home = std::env::home_dir().ok_or("HOME is not set")?;
-    let workspace = shared.workspace();
     Ok(list
         .into_iter()
-        .filter(|summary| tab.is_none_or(|tab| workflows::workflow_tabs(&summary.folders, &home, |folder| workspace.tabs.owner_tab(folder)).contains(&tab)))
         .map(|summary| serde_json::json!({ "name": summary.name, "agents": summary.agents, "tools": summary.tools, "problems": summary.problems }))
         .collect())
 }
@@ -1538,11 +1535,12 @@ fn workflow_parts() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "accounts": names, "agents": agents }))
 }
 
-/// Starts a pass of the workflow `name` from `input`: its id.
+/// Starts a pass of the workflow `name` from `input`, from the tab `tab` (none: the overview),
+/// where alone it shows (decision 764): its id.
 #[tauri::command]
-fn workflow_run(app: AppHandle, shared: State<'_, Shared>, name: String, input: String) -> Result<String, String> {
+fn workflow_run(app: AppHandle, shared: State<'_, Shared>, name: String, input: String, tab: Option<PaneId>) -> Result<String, String> {
     let home = std::env::home_dir().ok_or("HOME is not set")?;
-    shared.passes.start(&workflows_root()?, &home, &name, &input, live_sessions(&app)).map_err(|problems| problems.join("\n"))
+    shared.passes.start(&workflows_root()?, &home, tab, &name, &input, live_sessions(&app)).map_err(|problems| problems.join("\n"))
 }
 
 /// The last pass of the workflow `name` started since the window opened.
@@ -1561,7 +1559,7 @@ fn start_scheduled_workflows(app: &AppHandle) {
         if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
             let shared = app.state::<Shared>();
             for (name, input) in workflows::due_now(&root, &shared.passes, workflows::now_millis()) {
-                let _ = shared.passes.start(&root, &home, &name, &input, live_sessions(app));
+                let _ = shared.passes.start(&root, &home, None, &name, &input, live_sessions(app));
             }
         }
         std::thread::sleep(SCHEDULE_EVERY);
@@ -1577,7 +1575,9 @@ fn workflow_passes(shared: State<'_, Shared>) -> Result<serde_json::Value, Strin
     let home = std::env::home_dir().ok_or("HOME is not set")?;
     let workspace = shared.workspace();
     for pass in &mut passes {
-        let tabs = workflows::pass_tabs(pass, &home, |folder| workspace.tabs.owner_tab(folder));
+        let started_from = pass["id"].as_str().and_then(|id| shared.passes.tab_of(id));
+        let of_workflow = || workflows::pass_tabs(pass, &home, |folder| workspace.tabs.owner_tab(folder));
+        let tabs = workflows::shown_tabs(started_from, |tab| workspace.tabs.has_tab(tab), of_workflow);
         pass["tabs"] = serde_json::json!(tabs);
     }
     Ok(serde_json::json!({ "passes": passes, "sessions": shared.passes.sessions(&root) }))

@@ -69,7 +69,7 @@ A workflow is a graph. Each block is an **agent** (it runs in its own session an
 - `{{{{input}}}}` and `{{{{block.field}}}}` go in a prompt, a URL (encoded there) or a body. A block reads only blocks some links lead from to it, loops included, and its own last output.
 - `position`: `[x, y]` on the page's canvas; leave it out, kindric places new blocks and keeps the user's places.
 - `max_runs` per block, `max_parallel` per workflow: optional.
-- `folder`, optional: the project folder the workflow belongs to; the page shows a workflow in the tabs of that project and of the projects its blocks work in. A workflow written again without it keeps the one it had. A new workflow made for a project: give that project's folder.
+- `folder`, optional: the project folder the workflow belongs to: the page starts its new blocks there, and a pass started on its own shows in that project's tab. A workflow written again without it keeps the one it had. A new workflow made for a project: give that project's folder.
 - `schedule`, optional: `{{ "every_minutes": 60, "input": "main" }}` and kindric starts the workflow on its own every 60 minutes (at least {MIN_EVERY_MINUTES}) while the app runs, never twice at once, with that text as `{{{{input}}}}`. A workflow is an automation: no one watches it, its sessions ask no permission.
 
 ## Links, conditions, loops

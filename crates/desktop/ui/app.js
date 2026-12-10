@@ -1507,7 +1507,7 @@ const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts:
 const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), {
   place: () => {
     const tab = panes.state === null || panes.state.overview ? null : panes.activeTab();
-    return { tab: tab?.id ?? null, folder: tab?.project?.directory ?? null, name: tab ? (tab.project?.name ?? "other") : null };
+    return { tab: tab?.id ?? null, folder: tab?.project?.directory ?? null };
   },
   openSession: (key) => {
     const session = lastView.sessions.find((row) => `${row.account}/${row.short_id}` === key);

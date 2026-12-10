@@ -43,8 +43,6 @@ pub struct Summary {
     pub tools: usize,
     /// Why it cannot run; a file that cannot be read says so here.
     pub problems: Vec<String>,
-    /// The folders it works in, which give its projects (Workflow::folders).
-    pub folders: Vec<String>,
 }
 
 /// The workflows kept, by name.
@@ -64,10 +62,9 @@ pub fn list(root: &Path) -> io::Result<Vec<Summary>> {
         list.push(match read_file(&path) {
             Ok(workflow) => {
                 let agents = workflow.blocks.iter().filter(|block| matches!(block.kind, Kind::Agent { .. })).count();
-                let (tools, problems, folders) = (workflow.blocks.len() - agents, workflow::problems(&workflow), workflow.folders());
-                Summary { name: workflow.name, agents, tools, problems, folders }
+                Summary { name: workflow.name.clone(), agents, tools: workflow.blocks.len() - agents, problems: workflow::problems(&workflow) }
             }
-            Err(problem) => Summary { name: stem, agents: 0, tools: 0, problems: vec![problem], folders: Vec::new() },
+            Err(problem) => Summary { name: stem, agents: 0, tools: 0, problems: vec![problem] },
         });
     }
     list.sort_by_key(|summary| summary.name.to_lowercase());
@@ -194,8 +191,7 @@ mod tests {
         assert_eq!(list(&root).unwrap(), Vec::new());
         let kept = write(&root, &review(Some([10.0, 20.0]))).unwrap();
         assert_eq!(read(&root, "review a pr").unwrap(), kept);
-        let folders = vec!["~/p".to_string()];
-        assert_eq!(list(&root).unwrap(), vec![Summary { name: "Review a PR".into(), agents: 1, tools: 1, problems: Vec::new(), folders }]);
+        assert_eq!(list(&root).unwrap(), vec![Summary { name: "Review a PR".into(), agents: 1, tools: 1, problems: Vec::new() }]);
         let again = write(&root, &review(None)).unwrap();
         assert_eq!(again.blocks[0].position, Some([10.0, 20.0]), "written again, it stays where the user put it");
         fs::remove_dir_all(&root).unwrap();
@@ -208,7 +204,6 @@ mod tests {
         made["folder"] = json!("~/web");
         write(&root, &made).unwrap();
         assert_eq!(write(&root, &review(None)).unwrap().folder.as_deref(), Some("~/web"));
-        assert_eq!(list(&root).unwrap()[0].folders, vec!["~/web".to_string(), "~/p".to_string()], "its own folder, then its blocks', each once");
         made["folder"] = json!("~/api");
         assert_eq!(write(&root, &made).unwrap().folder.as_deref(), Some("~/api"), "a folder given replaces it");
         fs::remove_dir_all(&root).unwrap();
