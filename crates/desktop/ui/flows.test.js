@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { OVER_STAYS, STEPS_SHOWN, flowChip, passSessions, shownPasses } from "./flows.js";
+import { OVER_STAYS, STEPS_SHOWN, flowChip, flowChips, markInWorkflow, passesOf, shownPasses, startedOf } from "./flows.js";
+import { inBar } from "./overview-board.js";
 
 const block = (id) => ({ id, title: "", kind: { type: "page", url: "x" }, max_runs: 5 });
 
@@ -41,12 +42,36 @@ test("a block that could not run shows on the chip, whether the pass goes on or 
   assert.equal(flowChip(pass("p-3", "Review", "over", { tests: "done", post: "skipped" })).done, 2);
 });
 
-test("the sessions of a pass go under its chip, not among the sessions", () => {
+test("the sessions a pass started show nowhere among the sessions", () => {
   const one = pass("p-1", "Review", "working", { fix: "running", text: "done" }, { sessions: { fix: "louis/9f2a11c0", text: "lystriq/77b0e1aa" } });
-  const two = pass("p-2", "Docs", "over", { write: "done" }, { sessions: { write: "louis/0000aaaa" } });
-  assert.deepEqual([...passSessions([one, two])].sort(), ["louis/0000aaaa", "louis/9f2a11c0", "lystriq/77b0e1aa"]);
   assert.deepEqual(flowChip(one).sessions, [{ block: "fix", session: "louis/9f2a11c0" }, { block: "text", session: "lystriq/77b0e1aa" }]);
-  assert.deepEqual(passSessions([pass("p-3", "None", "working", { a: "idle" })]).size, 0);
+  const rows = [
+    { account: "louis", short_id: "9f2a11c0", state: "working" },
+    { account: "louis", short_id: "11112222", state: "working" },
+  ];
+  markInWorkflow(rows, new Set(["louis/9f2a11c0", "pro/33334444"]));
+  assert.deepEqual(rows.map((row) => row.in_workflow), [true, false]);
+  assert.deepEqual(rows.filter(inBar).map((row) => row.short_id), ["11112222"], "neither the bar nor the overview shows it");
+});
+
+test("a pass shows in the tabs of its projects, and in the overview while it runs", () => {
+  const both = pass("p-1", "Review", "working", { a: "running" }, { tabs: [2, 5] });
+  const over = pass("p-2", "Docs", "over", { a: "done" }, { tabs: [5] });
+  const none = pass("p-3", "Old", "working", { a: "running" });
+  assert.deepEqual(passesOf([both, over, none], 5, false).map((one) => one.id), ["p-1", "p-2"]);
+  assert.deepEqual(passesOf([both, over, none], 2, false).map((one) => one.id), ["p-1"]);
+  assert.deepEqual(passesOf([both, over, none], 9, false), []);
+  assert.deepEqual(passesOf([both, over, none], 2, true).map((one) => one.id), ["p-1", "p-3"]);
+});
+
+test("two passes of a workflow are told apart by the hour they started", () => {
+  const at = (hours, minutes) => new Date(2026, 11, 10, hours, minutes).getTime();
+  const first = pass(`review-${at(14, 2)}`, "Review", "working", { a: "running" });
+  const second = pass(`review-${at(14, 5)}`, "Review", "working", { a: "running" });
+  const alone = pass(`docs-${at(9, 0)}`, "Docs", "working", { a: "running" });
+  assert.equal(startedOf(first), at(14, 2));
+  assert.equal(startedOf({ id: "nothing" }), null);
+  assert.deepEqual(flowChips([first, second, alone], "fr-FR").map((look) => look.name), ["Review 14:02", "Review 14:05", "Docs"]);
 });
 
 test("a long workflow draws its first blocks and counts the others", () => {

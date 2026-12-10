@@ -815,9 +815,20 @@ export class WorkflowsPage {
         lines.push(line);
       }
     }
+    // Another pass of the workflow, with the same input; this one goes on (decision 760).
+    lines.push(button("run again", () => this.runAgain(), "wf-add"));
     if (look.state !== "working") lines.push(button("back to editing", () => this.backToEdit(), "wf-act wf-back"));
     else lines.push(button("stop the pass", async () => invoke("workflow_stop", { id: this.passId }).catch((error) => (this.status.textContent = String(error))), "wf-add"));
     return lines;
+  }
+
+  async runAgain() {
+    try {
+      const id = await invoke("workflow_run", { name: this.workflow.name, input: this.pass?.run?.input ?? "" });
+      this.watch(id, true);
+    } catch (error) {
+      this.status.textContent = String(error);
+    }
   }
 
   backToEdit() {

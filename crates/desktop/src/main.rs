@@ -1564,10 +1564,19 @@ fn start_scheduled_workflows(app: &AppHandle) {
     }
 }
 
-/// The last pass of each workflow started since the window opened, for the bar.
+/// The passes the bar shows, each with the tabs it shows in, and every session a pass started
+/// (`account/short id`), which show only under their pass.
 #[tauri::command]
-fn workflow_passes(shared: State<'_, Shared>) -> Result<Vec<serde_json::Value>, String> {
-    Ok(workflows::passes_for_bar(&workflows_root()?, &shared.passes.ids()))
+fn workflow_passes(shared: State<'_, Shared>) -> Result<serde_json::Value, String> {
+    let root = workflows_root()?;
+    let mut passes = workflows::passes_for_bar(&root, &shared.passes.ids());
+    let home = std::env::home_dir().ok_or("HOME is not set")?;
+    let workspace = shared.workspace();
+    for pass in &mut passes {
+        let tabs = workflows::pass_tabs(pass, &home, |folder| workspace.tabs.owner_tab(folder));
+        pass["tabs"] = serde_json::json!(tabs);
+    }
+    Ok(serde_json::json!({ "passes": passes, "sessions": shared.passes.sessions(&root) }))
 }
 
 #[tauri::command(async)]

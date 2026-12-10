@@ -14,7 +14,7 @@ import { expiresWithin, inHowLong, shortly, timeLeft } from "./expiry.js";
 import { Overview } from "./overview.js";
 import { inBar, summaryOf } from "./overview-board.js";
 import { chipState, dotSign, stateWords, tabMark } from "./chips.js";
-import { flowChip, flowNode, passSessions, shownPasses } from "./flows.js";
+import { flowChips, flowNode, markInWorkflow, passesOf, shownPasses } from "./flows.js";
 import { pickerItems } from "./picker.js";
 import { HistoryWindow } from "./history.js";
 import { Typing } from "./typing.js";
@@ -93,7 +93,7 @@ function directoryField(formId) {
 function barSessions() {
   if (panes.state === null || panes.state.overview) return [];
   const tab = panes.activeTab();
-  return lastView.sessions.filter((session) => inBar(session) && session.tab === tab.id && !flowSessions.has(`${session.account}/${session.short_id}`));
+  return lastView.sessions.filter((session) => inBar(session) && session.tab === tab.id);
 }
 
 // The dot of a tab: its most urgent session, if that one needs you.
@@ -157,9 +157,9 @@ function chip(session, index) {
   return item;
 }
 
-// A workflow's pass in the bar: its blocks in a row, each by how it is doing, then its name.
-function flowItem(pass) {
-  const look = flowChip(pass);
+// A workflow's pass in the bar (`look`, flowChips): its blocks in a row, each by how it is doing,
+// then its name.
+function flowItem(look) {
   const item = flowNode(look);
   item.addEventListener("click", () => traced("flow click", () => workflowsPage.openPass(look.name, look.id)));
   item.addEventListener("mouseenter", () => showFlowTip(look, item));
@@ -179,17 +179,22 @@ function showFlowTip(look, item) {
   tip.style.top = `${box.bottom + 6}px`;
 }
 
-// Reads the passes of the workflows every 2 s; the bar is drawn again only when what it shows
-// changed.
+// Reads the passes of the workflows every 2 s; the page is drawn again only when what it shows
+// changed: the bar for the passes, everything for the sessions passes started, which no list of
+// sessions shows (decision 762).
 async function readFlows() {
   try {
-    const passes = await invoke("workflow_passes");
+    const { passes, sessions } = await invoke("workflow_passes");
     const shown = shownPasses(passes);
-    const sessions = passSessions(passes);
-    const changed = JSON.stringify(shown.map(flowChip)) !== JSON.stringify(flowPasses.map(flowChip)) || [...sessions].join() !== [...flowSessions].join();
+    const keys = new Set(sessions);
+    const sessionsChanged = [...keys].join() !== [...flowSessions].join();
+    // What the chips draw, and where: not `age`, which changes at every read.
+    const drawn = (list) => JSON.stringify([flowChips(list), list.map((pass) => pass.tabs)]);
+    const passesChanged = drawn(shown) !== drawn(flowPasses);
     flowPasses = shown;
-    flowSessions = sessions;
-    if (changed) renderChips(lastView);
+    flowSessions = keys;
+    if (sessionsChanged) render(lastView);
+    else if (passesChanged) renderChips(lastView);
   } catch {
     // The bar keeps what it shows; the workflows page says what is wrong.
   }
@@ -249,23 +254,26 @@ function renderChips(view) {
   const chips = document.getElementById("chips");
   hideTip();
   const sessions = barSessions();
-  if (panes.state?.overview) {
-    // The overview shows every session itself.
-    chips.replaceChildren();
+  const overview = Boolean(panes.state?.overview);
+  const flows = panes.state ? flowChips(passesOf(flowPasses, overview ? null : panes.activeTab().id, overview)).map(flowItem) : [];
+  if (overview) {
+    // The overview shows every session itself; the bar, the passes that run (decision 761).
+    chips.replaceChildren(...flows);
   } else if (!view.loaded) {
     chips.replaceChildren(element("li", "chip-note", "loading…"));
   } else if (sessions.length === 0) {
-    chips.replaceChildren(...flowPasses.map(flowItem), element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
+    chips.replaceChildren(...flows, element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
   } else {
     const more = element("li", "chip more");
     more.addEventListener("click", openPicker);
-    chips.replaceChildren(...flowPasses.map(flowItem), ...sessions.map(chip), more);
+    chips.replaceChildren(...flows, ...sessions.map(chip), more);
   }
   fitChips();
 }
 
 function render(view) {
   const start = performance.now();
+  markInWorkflow(view.sessions ?? [], flowSessions);
   lastView = view;
   renderChips(view);
   renderStatus();
@@ -1129,7 +1137,8 @@ async function filterPicker() {
   const query = ++picker.query;
   const rows = await invoke("filter_sessions", { tab: panes.state.active, query: document.getElementById("picker-query").value });
   if (query !== picker.query) return;
-  picker.rows = rows;
+  // A session a pass started is found under its pass, not here (decision 762).
+  picker.rows = rows.filter((row) => !flowSessions.has(`${row.account}/${row.short_id}`));
   picker.selected = 0;
   renderPicker();
 }
