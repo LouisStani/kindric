@@ -4656,6 +4656,7 @@ span.groups-blocked {
 .wf-crumb:hover, .wf-crumb:focus-visible { color: var(--text); }
 .wf-name { font-weight: 700; color: var(--text-strong); }
 .wf-status.wf-warn, .wf-warn { color: var(--faint-text); }
+.wf-panel p { overflow-wrap: anywhere; }
 .wf-run { margin-left: auto; display: flex; align-items: center; gap: 14px; }
 .wf-run[hidden] { display: none; }
 .wf-input-label { display: inline-flex; gap: 10px; align-items: baseline; }

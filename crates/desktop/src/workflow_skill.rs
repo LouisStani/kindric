@@ -29,7 +29,7 @@ A workflow is a graph. Each block is an **agent** (it runs in its own session an
 
 ## How to work
 
-1. Ask what the workflow is for, what starts it (by hand, with the text typed at run as `{{{{input}}}}`, or on its own every so often: `schedule`) and what should come out, if the user did not say.
+1. Ask what the workflow is for, what starts it (by hand, with the text typed at run as `{{{{input}}}}`; on its own every so often, or when a session of the project finishes a turn, or when a pull request opens: `schedule`) and what should come out, if the user did not say.
 2. Call `workflow_parts`: the accounts an agent block can run on, the agents a block can hand its task to, what tools give back. Ask the user which account when it matters.
 3. Write the whole workflow with `write_workflow`. If kindric refuses it, every problem comes back in one sentence: mend them all and write it again. Change an existing one with `read_workflow` first: the user may have moved or changed blocks in the page.
 4. Tell the user it is in kindric's workflows page. **Never run it, and never ask to**: running opens sessions and spends the user's usage, the user starts it or gives it a schedule.
@@ -70,7 +70,7 @@ A workflow is a graph. Each block is an **agent** (it runs in its own session an
 - `position`: `[x, y]` on the page's canvas; leave it out, kindric places new blocks and keeps the user's places.
 - `max_runs` per block, `max_parallel` per workflow: optional.
 - `folder`, optional: the project folder the workflow belongs to: the page starts its new blocks there, and a pass started on its own shows in that project's tab. A workflow written again without it keeps the one it had. A new workflow made for a project: give that project's folder.
-- `schedule`, optional: `{{ "every_minutes": 60, "input": "main" }}` and kindric starts the workflow on its own every 60 minutes (at least {MIN_EVERY_MINUTES}) while the app runs, never twice at once, with that text as `{{{{input}}}}`. A workflow is an automation: no one watches it, its sessions ask no permission.
+- `schedule`, optional: `{{ "every_minutes": 60, "input": "main" }}` and kindric starts the workflow on its own every 60 minutes (at least {MIN_EVERY_MINUTES}) while the app runs, never twice at once, with that text as `{{{{input}}}}`. Or `{{ "on": "session_done" }}`: a session of the workflow's project (its `folder` or its blocks') that finishes a turn starts it, `{{{{input}}}}` being the session's name, folder and last reply; the sessions of its passes start nothing. Or `{{ "on": "pr_opened" }}`: each pull request opened in the repository of its first folder starts it (kindric asks `gh` every 5 minutes), `{{{{input}}}}` being its number, title, branch and link. An event needs a folder. A workflow is an automation: no one watches it, its sessions ask no permission.
 
 ## Links, conditions, loops
 

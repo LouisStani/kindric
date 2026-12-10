@@ -181,14 +181,21 @@ pub fn proposed(account_dir: &Path, session_id: &str, cwd: &Path, home: Option<&
 /// The images the last turn of a session of any agent proposed (see `steps::of_agent` for where
 /// each keeps its history).
 pub fn proposed_by(agent: crate::attach::Agent, account_dir: &Path, session_id: &str, cwd: &Path, home: Option<&Path>) -> Vec<String> {
-    let text = match agent {
-        crate::attach::Agent::ClaudeCode => return proposed(account_dir, session_id, cwd, home),
+    if agent == crate::attach::Agent::ClaudeCode {
+        return proposed(account_dir, session_id, cwd, home);
+    }
+    image_paths(&last_reply(agent, account_dir, session_id), cwd, home).into_iter().map(|path| path.to_string_lossy().into_owned()).collect()
+}
+
+/// What a session of any agent said in its last turn; empty when its history cannot be read.
+pub fn last_reply(agent: crate::attach::Agent, account_dir: &Path, session_id: &str) -> String {
+    match agent {
+        crate::attach::Agent::ClaudeCode => transcript_of(account_dir, session_id).and_then(|transcript| tail(&transcript)).map(|text| last_turn_text(&text)).unwrap_or_default(),
         crate::attach::Agent::Codex => crate::codex_history::last_turn_of(account_dir, session_id),
         crate::attach::Agent::OpenCode => crate::opencode_history::messages_of(account_dir, session_id)
             .map(|messages| crate::opencode_history::last_turn_text(&messages))
             .unwrap_or_default(),
-    };
-    image_paths(&text, cwd, home).into_iter().map(|path| path.to_string_lossy().into_owned()).collect()
+    }
 }
 
 #[cfg(test)]

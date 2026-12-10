@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { EVENTS, scheduleChoice, scheduleFrom } from "./workflows-board.js";
 import { INPUT, MIN_SCALE, NODE, addBlock, conditionText, connect, contentBox, frame, freeId, inputPlace, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, renameBlock, startBlocks } from "./workflows-board.js";
 
 const script = (id, command = "cargo test") => ({ id, title: "", kind: { type: "script", command, directory: "~" }, max_runs: 5 });
@@ -141,4 +142,14 @@ test("the block panel scrolls instead of squeezing its fields", async () => {
   const { readFile } = await import("node:fs/promises");
   const css = await readFile(new URL("./style.css", import.meta.url), "utf8");
   assert.match(css, /^\.wf-panel > \* \{[^}]*flex-shrink: 0;[^}]*\}/m);
+});
+
+test("the « starts on its own » menu reads and writes intervals and events", () => {
+  assert.equal(scheduleChoice(undefined), "");
+  assert.equal(scheduleChoice({ every_minutes: 60, input: "main" }), "60");
+  assert.equal(scheduleChoice({ on: "pr_opened" }), "on:pr_opened");
+  assert.equal(scheduleFrom("", { every_minutes: 60 }), undefined);
+  assert.deepEqual(scheduleFrom("15", { every_minutes: 60, input: "main" }), { every_minutes: 15, input: "main" }, "an interval keeps its input");
+  assert.deepEqual(scheduleFrom("on:session_done", { every_minutes: 60, input: "main" }), { on: "session_done" });
+  assert.deepEqual(EVENTS.map(([, event]) => scheduleChoice(scheduleFrom(`on:${event}`))), ["on:session_done", "on:pr_opened"]);
 });

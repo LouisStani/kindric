@@ -190,14 +190,19 @@ fn kept_at_rest(previous: &ListView, session: &SessionInfo) -> SessionInfo {
     session.clone()
 }
 
-/// The OpenCode sessions whose turn ended between `before` and `after`: working, or waiting for an
-/// answer, then at rest. OpenCode has no Stop hook, so kindric itself keeps them working while the
-/// user is away.
+/// The OpenCode sessions whose turn ended between `before` and `after` (turns_ended). OpenCode has
+/// no Stop hook, so kindric itself keeps them working while the user is away.
 pub fn came_to_rest(before: &ListView, after: &ListView) -> Vec<SessionInfo> {
+    turns_ended(before, after).into_iter().filter(|session| session.agent == Agent::OpenCode).collect()
+}
+
+/// The sessions of any agent whose turn ended between `before` and `after`: working, or waiting for
+/// an answer, then at rest. Each turn once; a workflow may start on it (decision 766).
+pub fn turns_ended(before: &ListView, after: &ListView) -> Vec<SessionInfo> {
     after
         .sessions
         .iter()
-        .filter(|row| row.info.agent == Agent::OpenCode && row.info.state != SessionState::Working && row.info.waiting_for.is_none())
+        .filter(|row| row.info.state != SessionState::Working && row.info.waiting_for.is_none())
         .filter(|row| {
             before.sessions.iter().any(|old| {
                 old.info.session_id == row.info.session_id && (old.info.state == SessionState::Working || old.info.waiting_for.is_some())
@@ -636,6 +641,19 @@ mod tests {
         let asking = refresh(&ListView::default(), vec![SessionInfo { waiting_for: Some("permission prompt".into()), ..opencode("b", SessionState::Waiting) }], None);
         let answered = refresh(&asking, vec![opencode("b", SessionState::Paused)], None);
         assert_eq!(came_to_rest(&asking, &answered).len(), 1, "answered, then done before the next refresh");
+    }
+
+    #[test]
+    fn a_turn_of_any_agent_ends_once() {
+        let working = refresh(&ListView::default(), vec![opencode("a", SessionState::Working), in_state("louis", "c", SessionState::Working)], None);
+        let done = refresh(&working, vec![opencode("a", SessionState::Paused), in_state("louis", "c", SessionState::Waiting)], None);
+        let mut ids: Vec<_> = turns_ended(&working, &done).into_iter().map(|session| session.session_id).collect();
+        ids.sort();
+        assert_eq!(ids.len(), 2, "Claude Code and OpenCode: {ids:?}");
+        assert!(turns_ended(&done, &done).is_empty(), "once");
+        let asking = refresh(&working, vec![asking("louis", "c", SessionState::Waiting)], None);
+        assert!(turns_ended(&working, &asking).is_empty(), "a question is not the end of a turn");
+        assert!(turns_ended(&ListView::default(), &done).is_empty(), "a session first seen at rest ended no turn here");
     }
 
     #[test]

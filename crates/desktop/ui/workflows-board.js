@@ -178,6 +178,27 @@ export function conditionText(link, fromBlock) {
   return `if ${condition.field} ${op} ${condition.value}`;
 }
 
+// The events that start a workflow on their own (decision 766), as the page offers them.
+export const EVENTS = [
+  ["when a session here finishes a turn", "session_done"],
+  ["when a PR opens", "pr_opened"],
+];
+
+// The choice of the « starts on its own » menu for `schedule`: "" (only by run), the minutes, or
+// `on:<event>`.
+export function scheduleChoice(schedule) {
+  if (!schedule) return "";
+  if (schedule.on) return `on:${schedule.on}`;
+  return `${schedule.every_minutes}`;
+}
+
+// The schedule of the menu's `choice`; an interval keeps the input of `previous`.
+export function scheduleFrom(choice, previous) {
+  if (!choice) return undefined;
+  if (choice.startsWith("on:")) return { on: choice.slice(3) };
+  return { every_minutes: Number(choice), input: previous?.input ?? "" };
+}
+
 // A new block works in `folder`, the workflow's project (decision 763).
 const DEFAULTS = {
   agent: (folder) => ({ type: "agent", directory: folder, prompt: "", output: [{ name: "done", kind: "yes_no", description: "" }] }),
