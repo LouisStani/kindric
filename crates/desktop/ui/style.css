@@ -4712,6 +4712,8 @@ span.groups-blocked {
 .wf-look-skipped, .wf-look-idle { opacity: .5; }
 
 .wf-panel { width: 360px; flex-shrink: 0; border-left: 1px solid var(--line); padding: 16px 20px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+/* A long panel scrolls; without this its textareas, which have no minimum height, shrink to a line. */
+.wf-panel > * { flex-shrink: 0; }
 .wf-panel-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
 .wf-panel-head b { color: var(--text-strong); font-size: 15px; }
 .wf-row { display: grid; grid-template-columns: 140px 1fr; gap: 10px; align-items: baseline; }

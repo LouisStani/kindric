@@ -133,3 +133,9 @@ test("a pass shows done, running, and why a block failed; nothing waits for the 
   assert.deepEqual(look.blocks.get("judge"), { look: "failed", runs: 5, reason: "no account (tried 5 times)" });
   assert.equal(look.state, "working");
 });
+
+test("the block panel scrolls instead of squeezing its fields", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("./style.css", import.meta.url), "utf8");
+  assert.match(css, /^\.wf-panel > \* \{[^}]*flex-shrink: 0;[^}]*\}/m);
+});
