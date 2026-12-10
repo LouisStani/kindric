@@ -5,14 +5,18 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kindric_core::workflow::State;
 use kindric_core::workflow_runner::{Runner, Sessions};
+use kindric_core::launcher::resolve_directory;
 use kindric_core::workflow_store;
+
+use crate::layout::PaneId;
 
 /// How often a pass looks at its tools and sessions.
 const STEP: Duration = Duration::from_secs(1);
@@ -58,15 +62,33 @@ impl Sessions for Live {
     }
 }
 
-/// The passes started since the app opened: the last one of each workflow, and how to stop it.
+/// The passes started since the app opened that still run, and the last one of each workflow
+/// (decision 760: a workflow may run several times at once).
 #[derive(Default)]
 pub struct Passes {
-    by_workflow: Mutex<HashMap<String, (String, mpsc::Sender<()>)>>,
+    started: Mutex<Vec<Started>>,
+    /// The sessions named in each pass's file, with when the file last changed: a file is read
+    /// again only once it changed.
+    sessions: Mutex<HashMap<PathBuf, (SystemTime, Vec<String>)>>,
 }
 
-fn new_id(name: &str) -> String {
-    let slug = workflow_store::slug(name).unwrap_or_else(|| "workflow".to_string());
-    format!("{slug}-{}", now_millis())
+/// A pass started since the app opened.
+struct Started {
+    id: String,
+    slug: String,
+    stop: mpsc::Sender<()>,
+    /// Set by its thread once the pass is over.
+    over: Arc<AtomicBool>,
+}
+
+/// A new pass's id, `<slug>-<milliseconds>`: the next millisecond when a pass of the same workflow
+/// started in the same one, so that two passes never share a file.
+fn new_id(root: &Path, slug: &str) -> String {
+    let mut millis = now_millis();
+    while root.join("runs").join(format!("{slug}-{millis}.json")).exists() {
+        millis += 1;
+    }
+    format!("{slug}-{millis}")
 }
 
 impl Passes {
@@ -74,41 +96,100 @@ impl Passes {
     /// run, with its problems.
     pub fn start(&self, root: &Path, home: &Path, name: &str, input: &str, live: Live) -> Result<String, Vec<String>> {
         let workflow = workflow_store::read(root, name).map_err(|problem| vec![problem])?;
-        let id = new_id(&workflow.name);
+        let slug = workflow_store::slug(&workflow.name).unwrap_or_else(|| "workflow".to_string());
+        let mut started = self.started();
+        let id = new_id(root, &slug);
         let runner = Runner::new(&id, workflow, input, root, home)?;
         runner.save().map_err(|error| vec![format!("cannot save the pass: {error}")])?;
-        let (send, stops) = mpsc::channel();
-        thread::spawn(move || drive(runner, &live, &stops));
-        let slug = workflow_store::slug(name).unwrap_or_default();
-        self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner).insert(slug, (id.clone(), send));
+        let (stop, stops) = mpsc::channel();
+        let over = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&over);
+        thread::spawn(move || {
+            drive(runner, &live, &stops);
+            done.store(true, Ordering::SeqCst);
+        });
+        started.push(Started { id: id.clone(), slug, stop, over });
+        // What is over goes, but for the last pass of each workflow, which the bar and the page show.
+        let kept: Vec<bool> = (0..started.len()).map(|at| !started[at].over.load(Ordering::SeqCst) || is_last(&started, at)).collect();
+        let mut kept = kept.into_iter();
+        started.retain(|_| kept.next().unwrap_or(true));
         Ok(id)
+    }
+
+    fn started(&self) -> std::sync::MutexGuard<'_, Vec<Started>> {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The last pass started of the workflow `name`, if any since the app opened.
     pub fn last(&self, name: &str) -> Option<String> {
         let slug = workflow_store::slug(name)?;
-        self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner).get(&slug).map(|(id, _)| id.clone())
+        self.started().iter().rev().find(|pass| pass.slug == slug).map(|pass| pass.id.clone())
     }
 
-    /// The last pass of each workflow started since the app opened, for the bar.
+    /// The passes the bar shows: every one that runs, and the last of each workflow.
     pub fn ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner).values().map(|(id, _)| id.clone()).collect();
+        let started = self.started();
+        let mut ids: Vec<String> = started.iter().enumerate().filter(|(at, pass)| !pass.over.load(Ordering::SeqCst) || is_last(&started, *at)).map(|(_, pass)| pass.id.clone()).collect();
         ids.sort();
         ids
     }
 
-    /// Whether the last pass started of the workflow `name` still runs.
-    pub fn running(&self, root: &Path, name: &str) -> bool {
-        self.last(name).and_then(|id| pass_state(root, &id).ok()).is_some_and(|state| state["state"] != "over")
+    /// Whether a pass of the workflow `name` still runs.
+    pub fn running(&self, name: &str) -> bool {
+        let Some(slug) = workflow_store::slug(name) else {
+            return false;
+        };
+        self.started().iter().any(|pass| pass.slug == slug && !pass.over.load(Ordering::SeqCst))
+    }
+
+    /// Every session a pass started, of every pass kept under `root` (decision 762: they show only
+    /// under their pass), as `account/short id`, sorted.
+    pub fn sessions(&self, root: &Path) -> Vec<String> {
+        let mut known = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let files: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(root.join("runs"))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| {
+                        let path = entry.ok()?.path();
+                        let changed = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
+                        (path.extension()? == "json").then_some((path, changed))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        known.retain(|path, _| files.iter().any(|(file, _)| file == path));
+        for (path, changed) in files {
+            if known.get(&path).is_some_and(|(seen, _)| *seen == changed) {
+                continue;
+            }
+            known.insert(path.clone(), (changed, sessions_of(&path)));
+        }
+        let mut all: Vec<String> = known.values().flat_map(|(_, sessions)| sessions.iter().cloned()).collect();
+        all.sort();
+        all.dedup();
+        all
     }
 
     /// Stops the pass `id`.
     pub fn stop(&self, id: &str) -> Result<(), String> {
-        let passes = self.by_workflow.lock().unwrap_or_else(PoisonError::into_inner);
-        let sender = passes.values().find(|(pass, _)| pass == id).map(|(_, sender)| sender);
+        let started = self.started();
         let gone = || format!("the pass {id} is over already");
-        sender.ok_or_else(gone)?.send(()).map_err(|_| gone())
+        let pass = started.iter().find(|pass| pass.id == id).ok_or_else(gone)?;
+        pass.stop.send(()).map_err(|_| gone())
     }
+}
+
+/// The sessions a pass's file names; none when it cannot be read.
+fn sessions_of(file: &Path) -> Vec<String> {
+    let Some(pass) = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
+        return Vec::new();
+    };
+    pass["sessions"].as_object().map(|sessions| sessions.values().filter_map(|session| session.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Whether the pass at `at` is the last started of its workflow.
+fn is_last(started: &[Started], at: usize) -> bool {
+    started[at + 1..].iter().all(|later| later.slug != started[at].slug)
 }
 
 /// Steps the pass until it is over or stopped.
@@ -190,7 +271,7 @@ pub fn due_now(root: &Path, passes: &Passes, now: u128) -> Vec<(String, String)>
             let workflow = workflow_store::read(root, &summary.name).ok()?;
             let schedule = workflow.schedule?;
             let slug = workflow_store::slug(&workflow.name)?;
-            let due = schedule.due(last_start(root, &slug), now) && !passes.running(root, &workflow.name);
+            let due = schedule.due(last_start(root, &slug), now) && !passes.running(&workflow.name);
             due.then_some((workflow.name, schedule.input))
         })
         .collect()
@@ -213,6 +294,24 @@ pub fn passes_for_bar(root: &Path, ids: &[String]) -> Vec<serde_json::Value> {
             Some(state)
         })
         .collect()
+}
+
+/// The tabs a pass shows in (decision 761): those of the projects its blocks work in, by
+/// `owner_of`, the tab a folder belongs to; a pass whose blocks name no folder that exists, the tab
+/// of the home folder. Each tab once, in the blocks' order.
+pub fn pass_tabs(pass: &serde_json::Value, home: &Path, owner_of: impl Fn(&Path) -> PaneId) -> Vec<PaneId> {
+    let blocks = pass["run"]["workflow"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let folders = blocks.iter().filter_map(|block| block["kind"]["directory"].as_str()).filter_map(|text| resolve_directory(text, home).ok());
+    let mut tabs: Vec<PaneId> = Vec::new();
+    for tab in folders.map(|folder| owner_of(&folder)) {
+        if !tabs.contains(&tab) {
+            tabs.push(tab);
+        }
+    }
+    if tabs.is_empty() {
+        tabs.push(owner_of(home));
+    }
+    tabs
 }
 
 #[cfg(test)]
@@ -338,6 +437,87 @@ mod tests {
         wait_for(&root, &id, |state| state["state"] == "over");
         thread::sleep(Duration::from_millis(1200));
         assert!(passes.stop(&id).is_err(), "the thread is gone");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_workflow_runs_twice_at_once_and_each_pass_stops_on_its_own() {
+        let root = temp_root("twice");
+        save(&root);
+        let passes = Passes::default();
+        let first = passes.start(&root, &std::env::temp_dir(), "Review", "#1", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        let second = passes.start(&root, &std::env::temp_dir(), "Review", "#2", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(passes.last("Review").as_deref(), Some(second.as_str()));
+        let mut both = vec![first.clone(), second.clone()];
+        both.sort();
+        assert_eq!(passes.ids(), both, "the bar shows both");
+        wait_for(&root, &first, |state| state["sessions"]["judge"] == "louis/abcd1234");
+        wait_for(&root, &second, |state| state["sessions"]["judge"] == "louis/abcd1234");
+        assert!(passes.running("Review"));
+        passes.stop(&first).unwrap();
+        wait_for(&root, &first, |state| state["state"] == "over");
+        thread::sleep(Duration::from_millis(1200));
+        assert_eq!(pass_state(&root, &second).unwrap()["state"], "working", "the other pass goes on");
+        assert!(passes.running("Review"));
+        assert_eq!(passes.ids(), vec![second.clone()], "an earlier pass that is over leaves the bar");
+        passes.stop(&second).unwrap();
+        wait_for(&root, &second, |state| state["state"] == "over");
+        thread::sleep(Duration::from_millis(1200));
+        assert!(!passes.running("Review"));
+        assert_eq!(passes.ids(), vec![second.clone()], "the last one stays, as before");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn two_passes_started_in_the_same_millisecond_get_their_own_file() {
+        let root = temp_root("same-millisecond");
+        std::fs::create_dir_all(root.join("runs")).unwrap();
+        let now = now_millis();
+        for millis in now..now + 1000 {
+            std::fs::write(root.join("runs").join(format!("review-{millis}.json")), "{}").unwrap();
+        }
+        let id = new_id(&root, "review");
+        let millis: u128 = id.strip_prefix("review-").unwrap().parse().unwrap();
+        assert!(millis >= now + 1000, "{id}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pass_shows_in_the_tabs_of_its_blocks_folders() {
+        let home = temp_root("tabs");
+        for folder in ["api/src", "web"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        // Tab 1 holds the project ~/api, tab 2 ~/web; anything else belongs to tab 0, "other".
+        let owner_of = |folder: &Path| if folder.starts_with(home.join("api")) { 1 } else if folder.starts_with(home.join("web")) { 2 } else { 0 };
+        let pass = |folders: &[&str]| {
+            let blocks: Vec<_> = folders.iter().map(|folder| json!({ "id": "b", "kind": { "type": "script", "command": "true", "directory": folder } })).collect();
+            json!({ "run": { "workflow": { "name": "w", "blocks": blocks } } })
+        };
+        assert_eq!(pass_tabs(&pass(&["~/web", "~/api/src", "~/web"]), &home, owner_of), vec![2, 1], "each tab once, in the blocks' order");
+        assert_eq!(pass_tabs(&pass(&["~/gone"]), &home, owner_of), vec![0], "no folder that exists: the home folder's tab");
+        let page = json!({ "run": { "workflow": { "name": "w", "blocks": [ { "id": "p", "kind": { "type": "page", "url": "https://x" } } ] } } });
+        assert_eq!(pass_tabs(&page, &home, owner_of), vec![0]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_sessions_of_every_pass_kept_are_known_even_after_a_restart() {
+        let root = temp_root("sessions");
+        std::fs::create_dir_all(root.join("runs")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join("runs").join(name), text).unwrap();
+        write("review-1.json", r#"{ "sessions": { "judge": "louis/aaaa1111", "fix": "pro/bbbb2222" } }"#);
+        write("docs-2.json", r#"{ "sessions": { "write": "louis/aaaa1111" } }"#);
+        write("broken-3.json", "not json");
+        write("notes.txt", r#"{ "sessions": { "x": "louis/cccc3333" } }"#);
+        let passes = Passes::default();
+        assert_eq!(passes.sessions(&root), vec!["louis/aaaa1111", "pro/bbbb2222"]);
+        thread::sleep(Duration::from_millis(20));
+        write("docs-2.json", r#"{ "sessions": { "write": "louis/dddd4444" } }"#);
+        std::fs::remove_file(root.join("runs").join("review-1.json")).unwrap();
+        assert_eq!(passes.sessions(&root), vec!["louis/dddd4444"], "a changed file is read again, a removed one forgotten");
+        assert!(Passes::default().sessions(&root.join("nothing")).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

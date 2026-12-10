@@ -19,10 +19,38 @@ export function shownPasses(passes) {
     .sort((a, b) => rank(a) - rank(b) || nameOf(a).localeCompare(nameOf(b)));
 }
 
-// The sessions of the passes, as `account/short id`: the bar shows them under their workflow's
-// chip rather than among the sessions.
-export function passSessions(passes) {
-  return new Set(passes.flatMap((pass) => Object.values(pass.sessions ?? {})));
+// The passes of a place (decision 761): in a tab, those whose blocks work in its project (`tabs`,
+// given by Rust); in the overview, those still going.
+export function passesOf(passes, tabId, overview) {
+  if (overview) return passes.filter((pass) => pass.state !== "over");
+  return passes.filter((pass) => (pass.tabs ?? []).includes(tabId));
+}
+
+// When the pass started, in milliseconds, read from its id `<slug>-<milliseconds>`; null if not.
+export function startedOf(pass) {
+  const millis = Number(/-(\d+)$/.exec(pass.id ?? "")?.[1]);
+  return Number.isFinite(millis) && millis > 0 ? millis : null;
+}
+
+// The chips of `passes` (flowChip): two passes of the same workflow are told apart by the hour
+// they started (decision 761).
+export function flowChips(passes, locale = []) {
+  const count = new Map();
+  for (const pass of passes) count.set(nameOf(pass), (count.get(nameOf(pass)) ?? 0) + 1);
+  return passes.map((pass) => {
+    const look = flowChip(pass);
+    const started = startedOf(pass);
+    if (count.get(look.name) > 1 && started !== null) {
+      look.name = `${look.name} ${new Date(started).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}`;
+    }
+    return look;
+  });
+}
+
+// Marks the sessions a pass started (`keys`, `account/short id`): they show only under their pass
+// (decision 762), nowhere among the sessions.
+export function markInWorkflow(sessions, keys) {
+  for (const session of sessions) session.in_workflow = keys.has(`${session.account}/${session.short_id}`);
 }
 
 export function nameOf(pass) {
