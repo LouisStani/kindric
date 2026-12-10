@@ -43,6 +43,8 @@ pub struct Summary {
     pub tools: usize,
     /// Why it cannot run; a file that cannot be read says so here.
     pub problems: Vec<String>,
+    /// The folders it works in, which give its projects (Workflow::folders).
+    pub folders: Vec<String>,
 }
 
 /// The workflows kept, by name.
@@ -62,9 +64,10 @@ pub fn list(root: &Path) -> io::Result<Vec<Summary>> {
         list.push(match read_file(&path) {
             Ok(workflow) => {
                 let agents = workflow.blocks.iter().filter(|block| matches!(block.kind, Kind::Agent { .. })).count();
-                Summary { name: workflow.name.clone(), agents, tools: workflow.blocks.len() - agents, problems: workflow::problems(&workflow) }
+                let (tools, problems, folders) = (workflow.blocks.len() - agents, workflow::problems(&workflow), workflow.folders());
+                Summary { name: workflow.name, agents, tools, problems, folders }
             }
-            Err(problem) => Summary { name: stem, agents: 0, tools: 0, problems: vec![problem] },
+            Err(problem) => Summary { name: stem, agents: 0, tools: 0, problems: vec![problem], folders: Vec::new() },
         });
     }
     list.sort_by_key(|summary| summary.name.to_lowercase());
@@ -86,7 +89,8 @@ pub fn read(root: &Path, name: &str) -> Result<Workflow, String> {
 }
 
 /// Checks `given` and keeps it, in place of the workflow of the same name. A block given without a
-/// position keeps the one it had, so that a workflow written again stays where the user put it.
+/// position keeps the one it had, so that a workflow written again stays where the user put it;
+/// a workflow given without a folder keeps its own, so that it stays in its project.
 /// Err: every problem, one sentence each; nothing is written then.
 pub fn write(root: &Path, given: &Value) -> Result<Workflow, Vec<String>> {
     let mut workflow: Workflow = serde_json::from_value(given.clone()).map_err(|error| vec![format!("this is not a workflow: {error}")])?;
@@ -96,6 +100,9 @@ pub fn write(root: &Path, given: &Value) -> Result<Workflow, Vec<String>> {
         return Err(problems);
     }
     if let Ok(before) = read_file(&path) {
+        if workflow.folder.is_none() {
+            workflow.folder = before.folder;
+        }
         for block in workflow.blocks.iter_mut().filter(|block| block.position.is_none()) {
             block.position = before.blocks.iter().find(|old| old.id == block.id).and_then(|old| old.position);
         }
@@ -187,9 +194,23 @@ mod tests {
         assert_eq!(list(&root).unwrap(), Vec::new());
         let kept = write(&root, &review(Some([10.0, 20.0]))).unwrap();
         assert_eq!(read(&root, "review a pr").unwrap(), kept);
-        assert_eq!(list(&root).unwrap(), vec![Summary { name: "Review a PR".into(), agents: 1, tools: 1, problems: Vec::new() }]);
+        let folders = vec!["~/p".to_string()];
+        assert_eq!(list(&root).unwrap(), vec![Summary { name: "Review a PR".into(), agents: 1, tools: 1, problems: Vec::new(), folders }]);
         let again = write(&root, &review(None)).unwrap();
         assert_eq!(again.blocks[0].position, Some([10.0, 20.0]), "written again, it stays where the user put it");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_workflow_written_again_without_its_folder_stays_in_its_project() {
+        let root = temp_root("folder");
+        let mut made = review(None);
+        made["folder"] = json!("~/web");
+        write(&root, &made).unwrap();
+        assert_eq!(write(&root, &review(None)).unwrap().folder.as_deref(), Some("~/web"));
+        assert_eq!(list(&root).unwrap()[0].folders, vec!["~/web".to_string(), "~/p".to_string()], "its own folder, then its blocks', each once");
+        made["folder"] = json!("~/api");
+        assert_eq!(write(&root, &made).unwrap().folder.as_deref(), Some("~/api"), "a folder given replaces it");
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -80,6 +80,8 @@ function select(choices, value, onChange) {
 
 export class WorkflowsPage {
   // `hooks.openSession(key)` opens a session of a pass by `account/short id`; why it cannot, or null.
+  // `hooks.place()`, where the page opens (decision 763): `tab`, the visible tab's id, null in the
+  // overview; `folder` and `name`, its project's, null in « other » and the overview.
   constructor(dialog, hooks = {}) {
     this.dialog = dialog;
     this.hooks = hooks;
@@ -122,6 +124,7 @@ export class WorkflowsPage {
   }
 
   async open() {
+    this.place = this.hooks.place?.() ?? { tab: null, folder: null, name: null };
     this.dialog.showModal();
     this.dialog.focus();
     try {
@@ -135,6 +138,7 @@ export class WorkflowsPage {
   // The pass `id` of the workflow `name`, from the bar.
   async openPass(name, id) {
     if (!this.dialog.open) {
+      this.place = this.hooks.place?.() ?? { tab: null, folder: null, name: null };
       this.dialog.showModal();
       this.dialog.focus();
       try {
@@ -165,7 +169,7 @@ export class WorkflowsPage {
     this.hint.textContent = "⏎ open · esc close · a session can build one too: it knows the kindric-workflows skill";
     let list = [];
     try {
-      list = await invoke("workflows_list");
+      list = await invoke("workflows_list", { tab: this.place?.tab ?? null });
     } catch (error) {
       this.listBox.replaceChildren(element("p", "wf-problem", String(error)));
       return;
@@ -177,7 +181,8 @@ export class WorkflowsPage {
       return line;
     });
     const fresh = button("+ new workflow", () => this.create(list), "wf-new");
-    this.listBox.replaceChildren(...lines, fresh);
+    const none = lines.length ? [] : [element("p", "muted", `no workflow in ${this.place?.name ?? "this tab"} yet`)];
+    this.listBox.replaceChildren(...none, ...lines, fresh);
     (lines[0] ?? fresh).focus();
   }
 
@@ -186,6 +191,7 @@ export class WorkflowsPage {
     let name = "new workflow";
     for (let n = 2; taken.has(name); n += 1) name = `new workflow ${n}`;
     this.workflow = { name, blocks: [], links: [], max_parallel: 3 };
+    if (this.place?.folder) this.workflow.folder = this.place.folder;
     this.savedName = null;
     await this.saveNow();
     this.showEditor();

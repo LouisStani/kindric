@@ -259,7 +259,7 @@ mod tests {
         let tests = Block { id: "tests".into(), title: String::new(), kind: Kind::Script { command: command.into(), directory: home }, max_runs: 5, position: None };
         let again = Condition { field: "ok".into(), op: Op::Is, value: "false".into() };
         let links = vec![Link { from: "fix".into(), to: "tests".into(), condition: None }, Link { from: "tests".into(), to: "fix".into(), condition: Some(again) }];
-        Workflow { name: "repair".into(), blocks: vec![fix, tests], links, max_parallel: DEFAULT_MAX_PARALLEL, schedule: None }
+        Workflow { name: "repair".into(), blocks: vec![fix, tests], links, max_parallel: DEFAULT_MAX_PARALLEL, schedule: None, folder: None }
     }
 
     /// The ticket a task names.

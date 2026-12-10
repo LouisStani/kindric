@@ -93,6 +93,9 @@ test("a block added gets a free id, a place and its kind's defaults", () => {
   assert.deepEqual(block.position, [10, 20]);
   assert.equal(freeId(workflow, "reviewer"), "reviewer-2");
   assert.equal(addBlock(workflow, "script", [0, 0]).id, "script");
+  assert.equal(addBlock(workflow, "script", [0, 0]).workflow.blocks.at(-1).kind.directory, "~", "no folder: home");
+  const made = addBlock({ ...workflow, folder: "/home/u/web" }, "agent", [0, 0]).workflow;
+  assert.equal(made.blocks.at(-1).kind.directory, "/home/u/web", "a new block works in the workflow's project");
 });
 
 test("linking twice is refused; removing a block takes its links", () => {

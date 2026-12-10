@@ -38,6 +38,28 @@ pub struct Workflow {
     /// When kindric starts it on its own (decision 754); none: only by « run ».
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
+    /// The folder of the project it was made in (decision 763); none: it belongs to the projects
+    /// its blocks work in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+impl Workflow {
+    /// The folders it works in, which give the projects it belongs to (decision 763): its own
+    /// folder, then those its blocks name, each once.
+    pub fn folders(&self) -> Vec<String> {
+        let blocks = self.blocks.iter().filter_map(|block| match &block.kind {
+            Kind::Agent { directory, .. } | Kind::Script { directory, .. } => Some(directory),
+            _ => None,
+        });
+        let mut folders: Vec<String> = Vec::new();
+        for folder in self.folder.iter().chain(blocks).map(|folder| folder.trim()).filter(|folder| !folder.is_empty()) {
+            if !folders.iter().any(|known| known == folder) {
+                folders.push(folder.to_string());
+            }
+        }
+        folders
+    }
 }
 
 /// The shortest time between two passes kindric starts on its own: each agent block opens a session.
@@ -877,7 +899,7 @@ mod tests {
     }
 
     fn flow(blocks: Vec<Block>, links: Vec<Link>) -> Workflow {
-        Workflow { name: "review".into(), blocks, links, max_parallel: DEFAULT_MAX_PARALLEL, schedule: None }
+        Workflow { name: "review".into(), blocks, links, max_parallel: DEFAULT_MAX_PARALLEL, schedule: None, folder: None }
     }
 
     fn out(value: Value) -> Map<String, Value> {
@@ -890,6 +912,16 @@ mod tests {
 
     fn tests_ran(ok: bool) -> Map<String, Value> {
         out(json!({ "ok": ok, "code": if ok { 0 } else { 1 }, "output": if ok { "all pass" } else { "1 failed" } }))
+    }
+
+    #[test]
+    fn a_workflow_works_in_its_folder_then_its_blocks_folders() {
+        let blocks = vec![script("tests", "cargo test"), agent("judge", "j", &[("ok", FieldKind::YesNo)])];
+        let mut workflow = flow(blocks, Vec::new());
+        assert_eq!(workflow.folders(), vec!["~/p".to_string()], "two blocks in one folder: it once");
+        workflow.folder = Some("~/web".into());
+        assert_eq!(workflow.folders(), vec!["~/web".to_string(), "~/p".to_string()]);
+        assert_eq!(flow(Vec::new(), Vec::new()).folders(), Vec::<String>::new(), "no block, no folder: no project");
     }
 
     #[test]

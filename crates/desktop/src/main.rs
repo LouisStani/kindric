@@ -1499,12 +1499,16 @@ fn workflows_root() -> Result<PathBuf, String> {
     Ok(kindric_core::workflow_output::root_in(&mailbox::data_dir().map_err(|error| format!("cannot find kindric's data: {error}"))?))
 }
 
-/// The workflows, for the page's list: name, agent and tool blocks, why each cannot run.
+/// The workflows of the tab `tab` (decision 763), every one when none (the overview), for the
+/// page's list: name, agent and tool blocks, why each cannot run.
 #[tauri::command(async)]
-fn workflows_list() -> Result<Vec<serde_json::Value>, String> {
+fn workflows_list(shared: State<'_, Shared>, tab: Option<PaneId>) -> Result<Vec<serde_json::Value>, String> {
     let list = kindric_core::workflow_store::list(&workflows_root()?).map_err(|error| format!("cannot list the workflows: {error}"))?;
+    let home = std::env::home_dir().ok_or("HOME is not set")?;
+    let workspace = shared.workspace();
     Ok(list
         .into_iter()
+        .filter(|summary| tab.is_none_or(|tab| workflows::workflow_tabs(&summary.folders, &home, |folder| workspace.tabs.owner_tab(folder)).contains(&tab)))
         .map(|summary| serde_json::json!({ "name": summary.name, "agents": summary.agents, "tools": summary.tools, "problems": summary.problems }))
         .collect())
 }
