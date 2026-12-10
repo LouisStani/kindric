@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kindric_core::workflow::State;
+use kindric_core::workflow::{Event, State, Workflow};
+use kindric_core::workflow_triggers::{self, PullRequest};
 use kindric_core::workflow_runner::{Runner, Sessions};
 use kindric_core::launcher::resolve_directory;
 use kindric_core::workflow_store;
@@ -272,10 +273,56 @@ pub fn due_now(root: &Path, passes: &Passes, now: u128) -> Vec<(String, String)>
             let workflow = workflow_store::read(root, &summary.name).ok()?;
             let schedule = workflow.schedule?;
             let slug = workflow_store::slug(&workflow.name)?;
+            let kindric_core::workflow::Schedule::Every { input, .. } = &schedule else {
+                return None;
+            };
             let due = schedule.due(last_start(root, &slug), now) && !passes.running(&workflow.name);
-            due.then_some((workflow.name, schedule.input))
+            due.then(|| (workflow.name, input.clone()))
         })
         .collect()
+}
+
+/// The workflows that can run and start on `event` (decision 766).
+pub fn listening(root: &Path, event: Event) -> Vec<Workflow> {
+    let Ok(list) = workflow_store::list(root) else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter(|summary| summary.problems.is_empty())
+        .filter_map(|summary| workflow_store::read(root, &summary.name).ok())
+        .filter(|workflow| workflow.schedule.as_ref().and_then(|schedule| schedule.event()) == Some(event))
+        .collect()
+}
+
+/// The names of the workflows of `listening` that a session of the tab `tab` starts when it
+/// finishes a turn: those whose tabs (workflow_tabs) hold it.
+pub fn started_by_turn(listening: &[Workflow], tab: PaneId, home: &Path, owner_of: impl Fn(&Path) -> PaneId) -> Vec<String> {
+    listening.iter().filter(|workflow| workflow_tabs(&workflow.folders(), home, &owner_of).contains(&tab)).map(|workflow| workflow.name.clone()).collect()
+}
+
+/// The passes pull requests start now (decision 766): for each workflow started by one and due a
+/// look, the pull requests `look` finds open in its folder (the first it works in) and it has not
+/// seen; each with the workflow's name, the pass's input and the folder.
+pub fn pull_request_starts(root: &Path, home: &Path, now: u128, look: impl Fn(&Path) -> Result<Vec<PullRequest>, String>) -> Vec<(String, String, PathBuf)> {
+    let mut starts = Vec::new();
+    for workflow in listening(root, Event::PrOpened) {
+        let Some(slug) = workflow_store::slug(&workflow.name) else {
+            continue;
+        };
+        if !workflow_triggers::pr_look_due(root, &slug, now) {
+            continue;
+        }
+        let first = workflow.folders().into_iter().next().unwrap_or_default();
+        let folder = resolve_directory(&first, home).map_err(|error| format!("the folder « {first} » of this workflow: {error}"));
+        let open = folder.as_ref().map_err(String::clone).and_then(|folder| look(folder));
+        let Ok(fresh) = workflow_triggers::new_pull_requests(root, &slug, open, now) else {
+            continue;
+        };
+        if let Ok(folder) = folder {
+            starts.extend(fresh.iter().map(|pr| (workflow.name.clone(), workflow_triggers::pr_input(pr), folder.clone())));
+        }
+    }
+    starts
 }
 
 /// Milliseconds since the epoch.
@@ -417,6 +464,57 @@ mod tests {
         let over = wait_for_long(&root, &id, |state| state["state"] == "over");
         assert_eq!(over["run"]["blocks"]["judge"]["status"], json!({ "state": "failed", "reason": "no account (tried 5 times)" }));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn listener(root: &Path, name: &str, on: &str, folder: &str) {
+        let workflow = json!({ "name": name, "folder": folder, "schedule": { "on": on }, "blocks": [
+            { "id": "s", "kind": { "type": "script", "command": "true", "directory": folder } } ] });
+        workflow_store::write(root, &workflow).unwrap();
+    }
+
+    #[test]
+    fn a_turn_that_ends_starts_the_workflows_of_its_project_only() {
+        let root = temp_root("turn");
+        let home = temp_root("turn-home");
+        for folder in ["web", "api"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        listener(&root, "Web check", "session_done", "~/web");
+        listener(&root, "Api check", "session_done", "~/api");
+        listener(&root, "Web PRs", "pr_opened", "~/web");
+        save(&root);
+        let listening = listening(&root, Event::SessionDone);
+        let mut names: Vec<_> = listening.iter().map(|workflow| workflow.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Api check", "Web check"], "neither a PR workflow nor one with no schedule");
+        let owner_of = |folder: &Path| if folder.starts_with(home.join("web")) { 2 } else if folder.starts_with(home.join("api")) { 1 } else { 0 };
+        assert_eq!(started_by_turn(&listening, 2, &home, owner_of), ["Web check"]);
+        assert_eq!(started_by_turn(&listening, 0, &home, owner_of), Vec::<String>::new(), "a session of no project starts neither");
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_new_pull_request_starts_a_pass_in_the_workflow_folder() {
+        let root = temp_root("prs");
+        let home = temp_root("prs-home");
+        std::fs::create_dir_all(home.join("web")).unwrap();
+        listener(&root, "Web PRs", "pr_opened", "~/web");
+        let pr = |number: u64| PullRequest { number, title: "t".into(), branch: "b".into(), url: "u".into() };
+        let asked = std::sync::Mutex::new(Vec::new());
+        let look = |folder: &Path| {
+            asked.lock().unwrap().push(folder.to_path_buf());
+            Ok(vec![pr(1), pr(2)])
+        };
+        assert!(pull_request_starts(&root, &home, 1_000, look).is_empty(), "the first look starts nothing");
+        assert_eq!(asked.lock().unwrap().clone(), vec![home.join("web")], "gh is asked in the workflow's folder");
+        assert!(pull_request_starts(&root, &home, 2_000, look).is_empty(), "not due yet: gh is not asked");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let later = 1_000 + 5 * 60_000;
+        let starts = pull_request_starts(&root, &home, later, |_: &Path| Ok(vec![pr(1), pr(2), pr(3)]));
+        assert_eq!(starts, vec![("Web PRs".to_string(), workflow_triggers::pr_input(&pr(3)), home.join("web"))]);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

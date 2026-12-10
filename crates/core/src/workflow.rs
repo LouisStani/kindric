@@ -35,7 +35,7 @@ pub struct Workflow {
     pub links: Vec<Link>,
     #[serde(default = "default_max_parallel")]
     pub max_parallel: usize,
-    /// When kindric starts it on its own (decision 754); none: only by « run ».
+    /// When kindric starts it on its own (decisions 754, 766); none: only by « run ».
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<Schedule>,
     /// The folder of the project it was made in (decision 763); none: it belongs to the projects
@@ -65,19 +65,51 @@ impl Workflow {
 /// The shortest time between two passes kindric starts on its own: each agent block opens a session.
 pub const MIN_EVERY_MINUTES: u32 = 5;
 
-/// A workflow started on its own every `every_minutes`, from `input`.
+/// How a workflow starts on its own: every `every_minutes`, from `input`; or on an event (decision
+/// 766), from what the event says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Schedule {
-    pub every_minutes: u32,
-    #[serde(default)]
-    pub input: String,
+#[serde(
+    untagged,
+    expecting = "a schedule: { \"every_minutes\": 60, \"input\": \"…\" }, { \"on\": \"session_done\" } or { \"on\": \"pr_opened\" }"
+)]
+pub enum Schedule {
+    Every {
+        every_minutes: u32,
+        #[serde(default)]
+        input: String,
+    },
+    On {
+        on: Event,
+    },
+}
+
+/// What starts a workflow on its own (decision 766).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    /// A session of the workflow's project finished a turn; one a pass started does not count.
+    SessionDone,
+    /// A pull request opened in the repository of the workflow's folder.
+    PrOpened,
 }
 
 impl Schedule {
     /// Whether a pass is due at `now`, the last one having started at `last` (milliseconds since
-    /// the epoch): never started yet, or `every_minutes` ago at least.
+    /// the epoch): never started yet, or `every_minutes` ago at least. An event is never due by
+    /// the clock.
     pub fn due(&self, last: Option<u128>, now: u128) -> bool {
-        last.is_none_or(|last| now.saturating_sub(last) >= u128::from(self.every_minutes) * 60_000)
+        match self {
+            Schedule::Every { every_minutes, .. } => last.is_none_or(|last| now.saturating_sub(last) >= u128::from(*every_minutes) * 60_000),
+            Schedule::On { .. } => false,
+        }
+    }
+
+    /// The event that starts it, if it starts on one.
+    pub fn event(&self) -> Option<Event> {
+        match self {
+            Schedule::On { on } => Some(*on),
+            Schedule::Every { .. } => None,
+        }
     }
 }
 
@@ -235,10 +267,14 @@ fn check(workflow: &Workflow) -> Result<Vec<bool>, Vec<String>> {
     if workflow.max_parallel == 0 {
         problems.push("At least one session must be allowed at a time.".to_string());
     }
-    if let Some(schedule) = &workflow.schedule
-        && schedule.every_minutes < MIN_EVERY_MINUTES
-    {
-        problems.push(format!("A workflow started on its own waits at least {MIN_EVERY_MINUTES} minutes between two passes."));
+    match &workflow.schedule {
+        Some(Schedule::Every { every_minutes, .. }) if *every_minutes < MIN_EVERY_MINUTES => {
+            problems.push(format!("A workflow started on its own waits at least {MIN_EVERY_MINUTES} minutes between two passes."));
+        }
+        Some(Schedule::On { .. }) if workflow.folders().is_empty() => {
+            problems.push("A workflow started by an event needs a project: give it a folder, or a block that works in one.".to_string());
+        }
+        _ => {}
     }
     let mut fields: BTreeMap<&str, Vec<Field>> = BTreeMap::new();
     for block in &workflow.blocks {
@@ -1085,17 +1121,34 @@ mod tests {
 
     #[test]
     fn a_schedule_is_due_at_first_then_every_so_many_minutes_and_not_too_often() {
-        let every = Schedule { every_minutes: 15, input: "nightly".into() };
+        let every = Schedule::Every { every_minutes: 15, input: "nightly".into() };
         assert!(every.due(None, 1_000), "never started: now");
         assert!(!every.due(Some(1_000), 1_000 + 14 * 60_000));
         assert!(every.due(Some(1_000), 1_000 + 15 * 60_000));
         let mut workflow = flow(vec![script("a", "a")], vec![]);
-        workflow.schedule = Some(Schedule { every_minutes: 1, input: String::new() });
+        workflow.schedule = Some(Schedule::Every { every_minutes: 1, input: String::new() });
         assert_eq!(problems(&workflow), vec!["A workflow started on its own waits at least 5 minutes between two passes."]);
         let text = r#"{ "name": "n", "blocks": [ { "id": "a", "kind": { "type": "page", "url": "https://x" } } ], "schedule": { "every_minutes": 60 } }"#;
         let read: Workflow = serde_json::from_str(text).unwrap();
-        assert_eq!(read.schedule, Some(Schedule { every_minutes: 60, input: String::new() }));
+        assert_eq!(read.schedule, Some(Schedule::Every { every_minutes: 60, input: String::new() }));
         assert!(!serde_json::to_string(&flow(vec![script("a", "a")], vec![])).unwrap().contains("schedule"), "none: not written");
+    }
+
+    #[test]
+    fn an_event_starts_a_workflow_of_a_project_and_never_by_the_clock() {
+        let text = r#"{ "name": "n", "blocks": [ { "id": "a", "kind": { "type": "page", "url": "https://x" } } ], "schedule": { "on": "pr_opened" } }"#;
+        let mut read: Workflow = serde_json::from_str(text).unwrap();
+        let schedule = read.schedule.clone().unwrap();
+        assert_eq!(schedule, Schedule::On { on: Event::PrOpened });
+        assert_eq!(schedule.event(), Some(Event::PrOpened));
+        assert!(!schedule.due(None, 1_000), "an event is never due by the clock");
+        assert_eq!(serde_json::to_value(&schedule).unwrap(), json!({ "on": "pr_opened" }));
+        assert_eq!(problems(&read), vec!["A workflow started by an event needs a project: give it a folder, or a block that works in one."]);
+        read.folder = Some("~/web".into());
+        assert_eq!(problems(&read), Vec::<String>::new());
+        let wrong = r#"{ "name": "n", "blocks": [], "schedule": { "on": "tuesday" } }"#;
+        let error = serde_json::from_str::<Workflow>(wrong).unwrap_err().to_string();
+        assert!(error.contains("{ \"on\": \"session_done\" }"), "the error says what a schedule looks like: {error}");
     }
 
     #[test]

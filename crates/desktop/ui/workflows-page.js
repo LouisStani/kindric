@@ -4,6 +4,7 @@
 // is changed on the right. Every change is kept at once, even while the workflow cannot run, with
 // its problems shown. « run » starts a pass, which the same canvas then shows.
 
+import { EVENTS, scheduleChoice, scheduleFrom } from "./workflows-board.js";
 import { GLYPHS, INPUT, NODE, addBlock, conditionText, connect, contentBox, fieldsOf, frame, inputPlace, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, removeLink, renameBlock, startBlocks } from "./workflows-board.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -101,6 +102,7 @@ export class WorkflowsPage {
     this.parts = { accounts: [], agents: [] };
     this.workflow = null;
     this.problems = [];
+    this.triggerProblem = null;
     this.selected = null;
     this.mode = "list";
     this.pass = null;
@@ -191,6 +193,7 @@ export class WorkflowsPage {
     let name = "new workflow";
     for (let n = 2; taken.has(name); n += 1) name = `new workflow ${n}`;
     this.workflow = { name, blocks: [], links: [], max_parallel: 3 };
+    this.triggerProblem = null;
     if (this.place?.folder) this.workflow.folder = this.place.folder;
     this.savedName = null;
     await this.saveNow();
@@ -203,6 +206,7 @@ export class WorkflowsPage {
       const read = await invoke("workflow_read", { name });
       this.workflow = read.workflow;
       this.problems = read.problems;
+      this.triggerProblem = read.trigger_problem ?? null;
       this.savedName = read.workflow.name;
     } catch (error) {
       this.status.textContent = String(error);
@@ -506,20 +510,25 @@ export class WorkflowsPage {
     return lines;
   }
 
-  // When kindric starts the workflow on its own (decision 754): never (« run » only), or every so
-  // many minutes, from the input given here.
+  // When kindric starts the workflow on its own (decisions 754, 766): never (« run » only), every
+  // so many minutes from the input given here, or on an event, from what the event says.
   scheduleRows() {
     const schedule = this.workflow.schedule ?? null;
-    const choices = [["only by run", ""], ...EVERY.map(([label, minutes]) => [label, `${minutes}`])];
-    const known = EVERY.some(([, minutes]) => minutes === schedule?.every_minutes);
-    if (schedule && !known) choices.push([`every ${schedule.every_minutes} min`, `${schedule.every_minutes}`]);
-    const when = select(choices, schedule ? `${schedule.every_minutes}` : "", (value) =>
+    const choices = [["only by run", ""], ...EVERY.map(([label, minutes]) => [label, `${minutes}`]), ...EVENTS.map(([label, event]) => [label, `on:${event}`])];
+    const known = !schedule || schedule.on || EVERY.some(([, minutes]) => minutes === schedule.every_minutes);
+    if (!known) choices.push([`every ${schedule.every_minutes} min`, `${schedule.every_minutes}`]);
+    const when = select(choices, scheduleChoice(schedule), (value) =>
       this.change((workflow) => {
-        workflow.schedule = value ? { every_minutes: Number(value), input: workflow.schedule?.input ?? "" } : undefined;
+        workflow.schedule = scheduleFrom(value, workflow.schedule);
       }, true),
     );
     const lines = [row("starts on its own", when)];
-    if (schedule) {
+    if (schedule?.on === "session_done") {
+      lines.push(element("p", "muted", "{{input}}: the session's name, folder and last reply. Only sessions of this workflow's project start it, never those of its passes."));
+    } else if (schedule?.on === "pr_opened") {
+      lines.push(element("p", "muted", "{{input}}: the pull request's number, title, branch and link. kindric asks gh every 5 minutes in the workflow's folder; those open before start nothing."));
+      if (this.triggerProblem) lines.push(element("p", "wf-warn", this.triggerProblem));
+    } else if (schedule) {
       lines.push(row("with input", input(schedule.input, (value) => this.change((workflow) => (workflow.schedule.input = value)), "typed as {{input}}")));
       lines.push(element("p", "muted", "kindric starts it while the app runs, never twice at once; its sessions ask no permission."));
     }
@@ -562,6 +571,7 @@ export class WorkflowsPage {
       if (this.mode === "edit" && !this.drag && !this.saveTimer && !this.saving && this.workflow) {
         try {
           const read = await invoke("workflow_read", { name: this.workflow.name });
+          this.triggerProblem = read.trigger_problem ?? null;
           const changed = JSON.stringify(read.workflow) !== JSON.stringify(this.workflow);
           if (changed && this.mode === "edit" && !this.drag && !this.saveTimer) {
             this.workflow = read.workflow;

@@ -56,4 +56,5 @@ pub mod workflow_output;
 pub mod workflow_runner;
 pub mod workflow_store;
 pub mod workflow_tools;
+pub mod workflow_triggers;
 pub mod worktrees;

@@ -1512,9 +1512,14 @@ fn workflows_list() -> Result<Vec<serde_json::Value>, String> {
 
 #[tauri::command(async)]
 fn workflow_read(name: String) -> Result<serde_json::Value, String> {
-    let workflow = kindric_core::workflow_store::read(&workflows_root()?, &name)?;
+    let root = workflows_root()?;
+    let workflow = kindric_core::workflow_store::read(&root, &name)?;
     let problems = kindric_core::workflow::problems(&workflow);
-    Ok(serde_json::json!({ "workflow": workflow, "problems": problems }))
+    // Why kindric could not list its pull requests the last time it looked (decision 766).
+    let listening = workflow.schedule.as_ref().and_then(|schedule| schedule.event()) == Some(kindric_core::workflow::Event::PrOpened);
+    let slug = kindric_core::workflow_store::slug(&workflow.name);
+    let trigger_problem = slug.filter(|_| listening).and_then(|slug| kindric_core::workflow_triggers::seen(&root, &slug)).and_then(|seen| seen.problem);
+    Ok(serde_json::json!({ "workflow": workflow, "problems": problems, "trigger_problem": trigger_problem }))
 }
 
 /// Keeps the workflow drawn in the page, even one that cannot run yet: its problems.
@@ -1552,17 +1557,63 @@ fn workflow_last(shared: State<'_, Shared>, name: String) -> Option<String> {
 /// How often kindric looks for workflows due to start on their own.
 const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
 
-/// Starts the workflows that are due (decision 754), while the app runs; a start refused is tried
-/// again at the next look.
+/// Starts the workflows that are due (decision 754), and those a new pull request starts
+/// (decision 766), in the tab of its folder, while the app runs; a start refused by the clock is
+/// tried again at the next look.
 fn start_scheduled_workflows(app: &AppHandle) {
     loop {
         if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
             let shared = app.state::<Shared>();
-            for (name, input) in workflows::due_now(&root, &shared.passes, workflows::now_millis()) {
+            let now = workflows::now_millis();
+            for (name, input) in workflows::due_now(&root, &shared.passes, now) {
                 let _ = shared.passes.start(&root, &home, None, &name, &input, live_sessions(app));
+            }
+            for (name, input, folder) in workflows::pull_request_starts(&root, &home, now, |folder| kindric_core::workflow_triggers::open_pull_requests("gh", folder)) {
+                let tab = shared.workspace().tabs.owner_tab(&folder);
+                let _ = shared.passes.start(&root, &home, Some(tab), &name, &input, live_sessions(app));
             }
         }
         std::thread::sleep(SCHEDULE_EVERY);
+    }
+}
+
+/// Starts the workflows a session's turn that ended starts (decision 766), in the session's tab,
+/// each with what the session said; a session a pass started starts none.
+fn start_workflows_on_turns(app: &AppHandle, ended: &[SessionInfo], implicit_default: bool) {
+    let (Ok(root), Some(home), Ok(paths)) = (workflows_root(), std::env::home_dir(), accounts::paths()) else {
+        return;
+    };
+    let listening = workflows::listening(&root, kindric_core::workflow::Event::SessionDone);
+    if listening.is_empty() {
+        return;
+    }
+    let shared = app.state::<Shared>();
+    let of_passes = shared.passes.sessions(&root);
+    for session in ended {
+        let Some(short_id) = &session.short_id else {
+            continue;
+        };
+        let key = format!("{}/{short_id}", session.account);
+        if of_passes.contains(&key) {
+            continue;
+        }
+        let Ok(folder) = resolve_directory(&session.cwd, &home) else {
+            continue;
+        };
+        let names = {
+            let workspace = shared.workspace();
+            let tab = workspace.tabs.owner_tab(&folder);
+            workflows::started_by_turn(&listening, tab, &home, |folder| workspace.tabs.owner_tab(folder)).into_iter().map(|name| (name, tab)).collect::<Vec<_>>()
+        };
+        if names.is_empty() {
+            continue;
+        }
+        let account_dir = accounts::dir_of(&paths, &session.account, implicit_default);
+        let reply = images::last_reply(session.agent, &account_dir, &session.session_id);
+        let input = kindric_core::workflow_triggers::session_input(&session.name, &key, &session.cwd, &reply);
+        for (name, tab) in names {
+            let _ = shared.passes.start(&root, &home, Some(tab), &name, &input, live_sessions(app));
+        }
     }
 }
 
@@ -1954,10 +2005,11 @@ fn publish(app: &AppHandle, update: refresher::Update) -> bool {
     }
     let tabs = shared.workspace().tabs.clone();
     let prefs = shared.prefs();
-    let (view, to_count, resting) = {
+    let (view, to_count, resting, ended) = {
         let mut current = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = view::apply(&current, update, tabs.watched());
         let resting = view::came_to_rest(&current, &next);
+        let ended = view::turns_ended(&current, &next);
         view::propose_images(&mut next, &current, |session| proposed_images(session, implicit_default));
         let to_count = view::to_count(&next, &current);
         view::carry_changed(&mut next, &current, &HashMap::new());
@@ -1968,14 +2020,18 @@ fn publish(app: &AppHandle, update: refresher::Update) -> bool {
         next.errors.splice(0..0, shared.startup_errors.iter().cloned());
         // The same list again (the 30-second refresh, mostly): the page has nothing to draw.
         if next == *current {
-            (None, to_count, resting)
+            (None, to_count, resting, ended)
         } else {
             *current = next.clone();
-            (Some(next), to_count, resting)
+            (Some(next), to_count, resting, ended)
         }
     };
     for session in resting {
         std::thread::spawn(move || relaunch_away_opencode(&session));
+    }
+    if !ended.is_empty() {
+        let app = app.clone();
+        std::thread::spawn(move || start_workflows_on_turns(&app, &ended, implicit_default));
     }
     let emitted = match view {
         Some(view) => {
