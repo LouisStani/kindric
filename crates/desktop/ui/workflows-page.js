@@ -80,8 +80,9 @@ function select(choices, value, onChange) {
 
 export class WorkflowsPage {
   // `hooks.openSession(key)` opens a session of a pass by `account/short id`; why it cannot, or null.
-  // `hooks.place()`, where the page opens (decision 763): `tab`, the visible tab's id, null in the
-  // overview; `folder` and `name`, its project's, null in « other » and the overview.
+  // `hooks.place()`, where the page opens: `tab`, the visible tab's id, null in the overview, where
+  // alone a pass run from here shows (decision 764); `folder`, its project's, null in « other » and
+  // the overview, where a new workflow's blocks work (decision 763).
   constructor(dialog, hooks = {}) {
     this.dialog = dialog;
     this.hooks = hooks;
@@ -124,7 +125,7 @@ export class WorkflowsPage {
   }
 
   async open() {
-    this.place = this.hooks.place?.() ?? { tab: null, folder: null, name: null };
+    this.place = this.hooks.place?.() ?? { tab: null, folder: null };
     this.dialog.showModal();
     this.dialog.focus();
     try {
@@ -138,7 +139,7 @@ export class WorkflowsPage {
   // The pass `id` of the workflow `name`, from the bar.
   async openPass(name, id) {
     if (!this.dialog.open) {
-      this.place = this.hooks.place?.() ?? { tab: null, folder: null, name: null };
+      this.place = this.hooks.place?.() ?? { tab: null, folder: null };
       this.dialog.showModal();
       this.dialog.focus();
       try {
@@ -169,7 +170,7 @@ export class WorkflowsPage {
     this.hint.textContent = "⏎ open · esc close · a session can build one too: it knows the kindric-workflows skill";
     let list = [];
     try {
-      list = await invoke("workflows_list", { tab: this.place?.tab ?? null });
+      list = await invoke("workflows_list");
     } catch (error) {
       this.listBox.replaceChildren(element("p", "wf-problem", String(error)));
       return;
@@ -181,8 +182,7 @@ export class WorkflowsPage {
       return line;
     });
     const fresh = button("+ new workflow", () => this.create(list), "wf-new");
-    const none = lines.length ? [] : [element("p", "muted", `no workflow in ${this.place?.name ?? "this tab"} yet`)];
-    this.listBox.replaceChildren(...none, ...lines, fresh);
+    this.listBox.replaceChildren(...lines, fresh);
     (lines[0] ?? fresh).focus();
   }
 
@@ -762,7 +762,7 @@ export class WorkflowsPage {
     await this.flush();
     if (this.problems.length) return;
     try {
-      const id = await invoke("workflow_run", { name: this.workflow.name, input: this.inputField.value });
+      const id = await invoke("workflow_run", { name: this.workflow.name, input: this.inputField.value, tab: this.place?.tab ?? null });
       this.watch(id, true);
     } catch (error) {
       this.status.textContent = String(error);
@@ -830,7 +830,7 @@ export class WorkflowsPage {
 
   async runAgain() {
     try {
-      const id = await invoke("workflow_run", { name: this.workflow.name, input: this.pass?.run?.input ?? "" });
+      const id = await invoke("workflow_run", { name: this.workflow.name, input: this.pass?.run?.input ?? "", tab: this.place?.tab ?? null });
       this.watch(id, true);
     } catch (error) {
       this.status.textContent = String(error);

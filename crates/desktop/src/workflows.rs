@@ -79,6 +79,8 @@ struct Started {
     stop: mpsc::Sender<()>,
     /// Set by its thread once the pass is over.
     over: Arc<AtomicBool>,
+    /// The tab it was started from (decision 764); none: on its own, or from the overview.
+    tab: Option<PaneId>,
 }
 
 /// A new pass's id, `<slug>-<milliseconds>`: the next millisecond when a pass of the same workflow
@@ -92,9 +94,9 @@ fn new_id(root: &Path, slug: &str) -> String {
 }
 
 impl Passes {
-    /// Starts a pass of the workflow `name` from `input`; its id. Refused while a workflow cannot
-    /// run, with its problems.
-    pub fn start(&self, root: &Path, home: &Path, name: &str, input: &str, live: Live) -> Result<String, Vec<String>> {
+    /// Starts a pass of the workflow `name` from `input`, from the tab `tab` (none: on its own, or
+    /// from the overview); its id. Refused while a workflow cannot run, with its problems.
+    pub fn start(&self, root: &Path, home: &Path, tab: Option<PaneId>, name: &str, input: &str, live: Live) -> Result<String, Vec<String>> {
         let workflow = workflow_store::read(root, name).map_err(|problem| vec![problem])?;
         let slug = workflow_store::slug(&workflow.name).unwrap_or_else(|| "workflow".to_string());
         let mut started = self.started();
@@ -108,7 +110,7 @@ impl Passes {
             drive(runner, &live, &stops);
             done.store(true, Ordering::SeqCst);
         });
-        started.push(Started { id: id.clone(), slug, stop, over });
+        started.push(Started { id: id.clone(), slug, stop, over, tab });
         // What is over goes, but for the last pass of each workflow, which the bar and the page show.
         let kept: Vec<bool> = (0..started.len()).map(|at| !started[at].over.load(Ordering::SeqCst) || is_last(&started, at)).collect();
         let mut kept = kept.into_iter();
@@ -124,6 +126,12 @@ impl Passes {
     pub fn last(&self, name: &str) -> Option<String> {
         let slug = workflow_store::slug(name)?;
         self.started().iter().rev().find(|pass| pass.slug == slug).map(|pass| pass.id.clone())
+    }
+
+    /// The tab the pass `id` was started from; none when it started on its own, from the overview,
+    /// or before the app opened.
+    pub fn tab_of(&self, id: &str) -> Option<PaneId> {
+        self.started().iter().find(|pass| pass.id == id).and_then(|pass| pass.tab)
     }
 
     /// The passes the bar shows: every one that runs, and the last of each workflow.
@@ -289,7 +297,8 @@ pub fn passes_for_bar(root: &Path, ids: &[String]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The tabs a pass shows in (decision 761): those of its workflow (workflow_tabs).
+/// The tabs a pass started on its own or from the overview shows in (decision 761): those of its
+/// workflow (workflow_tabs). One started from a tab shows only there (decision 764, shown_tabs).
 pub fn pass_tabs(pass: &serde_json::Value, home: &Path, owner_of: impl Fn(&Path) -> PaneId) -> Vec<PaneId> {
     let workflow = serde_json::from_value::<kindric_core::workflow::Workflow>(pass["run"]["workflow"].clone());
     workflow_tabs(&workflow.map(|workflow| workflow.folders()).unwrap_or_default(), home, owner_of)
@@ -310,6 +319,15 @@ pub fn workflow_tabs(folders: &[String], home: &Path, owner_of: impl Fn(&Path) -
         tabs.push(owner_of(home));
     }
     tabs
+}
+
+/// The tabs the bar shows a pass in (decision 764): the tab it was started from while that tab is
+/// open (`open`), else `of_workflow` (pass_tabs).
+pub fn shown_tabs(started_from: Option<PaneId>, open: impl Fn(PaneId) -> bool, of_workflow: impl FnOnce() -> Vec<PaneId>) -> Vec<PaneId> {
+    match started_from.filter(|tab| open(*tab)) {
+        Some(tab) => vec![tab],
+        None => of_workflow(),
+    }
 }
 
 #[cfg(test)]
@@ -371,7 +389,7 @@ mod tests {
         save(&root);
         let typed = Arc::new(AtomicUsize::new(0));
         let passes = Passes::default();
-        let id = passes.start(&root, &std::env::temp_dir(), "review", "#118", fake(typed.clone(), false)).unwrap();
+        let id = passes.start(&root, &std::env::temp_dir(), None, "review", "#118", fake(typed.clone(), false)).unwrap();
         assert_eq!(passes.last("Review").as_deref(), Some(id.as_str()));
         assert_eq!(passes.ids(), vec![id.clone()], "the bar knows the pass");
         let state = wait_for(&root, &id, |state| state["sessions"]["judge"] == "louis/abcd1234");
@@ -394,7 +412,7 @@ mod tests {
         let root = temp_root("refused-pass");
         save(&root);
         let passes = Passes::default();
-        let id = passes.start(&root, &std::env::temp_dir(), "Review", "", fake(Arc::new(AtomicUsize::new(0)), true)).unwrap();
+        let id = passes.start(&root, &std::env::temp_dir(), None, "Review", "", fake(Arc::new(AtomicUsize::new(0)), true)).unwrap();
         // Five tries, a second apart.
         let over = wait_for_long(&root, &id, |state| state["state"] == "over");
         assert_eq!(over["run"]["blocks"]["judge"]["status"], json!({ "state": "failed", "reason": "no account (tried 5 times)" }));
@@ -411,7 +429,7 @@ mod tests {
         save(&root);
         let passes = Passes::default();
         assert_eq!(due_now(&root, &passes, 10_000_000), vec![("Nightly".to_string(), "main".to_string())], "never started: now; Review has no schedule");
-        let id = passes.start(&root, &std::env::temp_dir(), "Nightly", "main", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        let id = passes.start(&root, &std::env::temp_dir(), None, "Nightly", "main", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
         let started = last_start(&root, "nightly").unwrap();
         assert_eq!(id, format!("nightly-{started}"));
         assert!(due_now(&root, &passes, started + 61 * 60_000).is_empty(), "still running: not twice at once");
@@ -429,7 +447,7 @@ mod tests {
         let root = temp_root("stop");
         save(&root);
         let passes = Passes::default();
-        let id = passes.start(&root, &std::env::temp_dir(), "Review", "", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        let id = passes.start(&root, &std::env::temp_dir(), None, "Review", "", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
         wait_for(&root, &id, |state| state["sessions"]["judge"] == "louis/abcd1234");
         passes.stop(&id).unwrap();
         wait_for(&root, &id, |state| state["state"] == "over");
@@ -443,9 +461,10 @@ mod tests {
         let root = temp_root("twice");
         save(&root);
         let passes = Passes::default();
-        let first = passes.start(&root, &std::env::temp_dir(), "Review", "#1", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
-        let second = passes.start(&root, &std::env::temp_dir(), "Review", "#2", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        let first = passes.start(&root, &std::env::temp_dir(), Some(4), "Review", "#1", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
+        let second = passes.start(&root, &std::env::temp_dir(), None, "Review", "#2", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap();
         assert_ne!(first, second);
+        assert_eq!((passes.tab_of(&first), passes.tab_of(&second)), (Some(4), None), "each pass knows the tab it was started from");
         assert_eq!(passes.last("Review").as_deref(), Some(second.as_str()));
         let mut both = vec![first.clone(), second.clone()];
         both.sort();
@@ -504,6 +523,14 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_shows_only_in_the_tab_it_was_started_from_while_that_tab_is_open() {
+        let of_workflow = || vec![2, 0];
+        assert_eq!(shown_tabs(Some(3), |_| true, of_workflow), vec![3]);
+        assert_eq!(shown_tabs(Some(3), |_| false, of_workflow), vec![2, 0], "its tab closed: the tabs of its workflow");
+        assert_eq!(shown_tabs(None, |_| true, of_workflow), vec![2, 0], "started on its own or from the overview");
+    }
+
+    #[test]
     fn a_workflow_belongs_to_the_tabs_of_its_folders() {
         let home = temp_root("workflow-tabs");
         std::fs::create_dir_all(home.join("web")).unwrap();
@@ -552,7 +579,7 @@ mod tests {
     fn a_workflow_that_cannot_run_is_not_started() {
         let root = temp_root("refused");
         let passes = Passes::default();
-        let refused = passes.start(&root, &std::env::temp_dir(), "nothing", "", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap_err();
+        let refused = passes.start(&root, &std::env::temp_dir(), None, "nothing", "", fake(Arc::new(AtomicUsize::new(0)), false)).unwrap_err();
         assert!(refused[0].starts_with("no workflow is named « nothing »"));
         assert!(pass_state(&root, "../x").is_err());
     }

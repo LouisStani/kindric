@@ -164,6 +164,11 @@ impl Tabs {
         Ok(())
     }
 
+    /// Whether the tab `id` is still open.
+    pub fn has_tab(&self, id: PaneId) -> bool {
+        self.tabs.iter().any(|tab| tab.id == id)
+    }
+
     /// The tab a session working in `directory` belongs to: its project's, else "other".
     pub fn owner_tab(&self, directory: &Path) -> PaneId {
         let projects = self.tabs.iter().filter_map(|tab| tab.project.as_ref().map(|project| (tab.id, project)));
@@ -324,6 +329,16 @@ mod tests {
         assert_eq!(layout.leaves().len(), 1);
         assert_eq!(layout.leaves(), [layout.active()]);
         assert_eq!(layout.shown_in(&key("aaa")), None);
+    }
+
+    #[test]
+    fn a_closed_tab_is_no_longer_open() {
+        let mut tabs = Tabs::default();
+        add(&mut tabs);
+        let project = active_tab(&tabs).id;
+        assert!(tabs.has_tab(project));
+        tabs.close_tab().unwrap();
+        assert!(!tabs.has_tab(project));
     }
 
     #[test]
