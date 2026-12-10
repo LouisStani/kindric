@@ -178,9 +178,10 @@ export function conditionText(link, fromBlock) {
   return `if ${condition.field} ${op} ${condition.value}`;
 }
 
+// A new block works in `folder`, the workflow's project (decision 763).
 const DEFAULTS = {
-  agent: () => ({ type: "agent", directory: "~", prompt: "", output: [{ name: "done", kind: "yes_no", description: "" }] }),
-  script: () => ({ type: "script", command: "", directory: "~" }),
+  agent: (folder) => ({ type: "agent", directory: folder, prompt: "", output: [{ name: "done", kind: "yes_no", description: "" }] }),
+  script: (folder) => ({ type: "script", command: "", directory: folder }),
   http: () => ({ type: "http", method: "GET", url: "", body: "" }),
   page: () => ({ type: "page", url: "" }),
 };
@@ -193,9 +194,9 @@ export function freeId(workflow, name) {
 }
 
 // The workflow with a new block of `type` (an agent may come with the agent it hands its task to),
-// drawn at `at`.
+// drawn at `at`, in the workflow's folder, else home.
 export function addBlock(workflow, type, at, agent) {
-  const kind = DEFAULTS[type]();
+  const kind = DEFAULTS[type](workflow.folder || "~");
   if (agent) kind.agent = agent;
   const id = freeId(workflow, agent ?? type);
   const block = { id, title: "", kind, max_runs: 5, position: at };

@@ -219,17 +219,10 @@ The user may move or change blocks meanwhile, so read it again before each write
     )
 }
 
-/// The folder the helping session starts in: the first folder the workflow's blocks name, else home.
+/// The folder the helping session starts in: the workflow's own folder, else the first folder its
+/// blocks name, else home.
 pub fn ask_folder(workflow: &kindric_core::workflow::Workflow) -> String {
-    use kindric_core::workflow::Kind;
-    workflow
-        .blocks
-        .iter()
-        .find_map(|block| match &block.kind {
-            Kind::Agent { directory, .. } | Kind::Script { directory, .. } if !directory.trim().is_empty() => Some(directory.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| "~".to_string())
+    workflow.folders().into_iter().next().unwrap_or_else(|| "~".to_string())
 }
 
 /// The state of the pass `id`, as its file keeps it, for the page.
@@ -296,12 +289,17 @@ pub fn passes_for_bar(root: &Path, ids: &[String]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The tabs a pass shows in (decision 761): those of the projects its blocks work in, by
-/// `owner_of`, the tab a folder belongs to; a pass whose blocks name no folder that exists, the tab
-/// of the home folder. Each tab once, in the blocks' order.
+/// The tabs a pass shows in (decision 761): those of its workflow (workflow_tabs).
 pub fn pass_tabs(pass: &serde_json::Value, home: &Path, owner_of: impl Fn(&Path) -> PaneId) -> Vec<PaneId> {
-    let blocks = pass["run"]["workflow"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let folders = blocks.iter().filter_map(|block| block["kind"]["directory"].as_str()).filter_map(|text| resolve_directory(text, home).ok());
+    let workflow = serde_json::from_value::<kindric_core::workflow::Workflow>(pass["run"]["workflow"].clone());
+    workflow_tabs(&workflow.map(|workflow| workflow.folders()).unwrap_or_default(), home, owner_of)
+}
+
+/// The tabs a workflow belongs to (decisions 761, 763), from its `folders` (Workflow::folders):
+/// those of the projects they are in, by `owner_of`, the tab a folder belongs to; when none of them
+/// exists, the tab of the home folder. Each tab once, in the folders' order.
+pub fn workflow_tabs(folders: &[String], home: &Path, owner_of: impl Fn(&Path) -> PaneId) -> Vec<PaneId> {
+    let folders = folders.iter().filter_map(|text| resolve_directory(text, home).ok());
     let mut tabs: Vec<PaneId> = Vec::new();
     for tab in folders.map(|folder| owner_of(&folder)) {
         if !tabs.contains(&tab) {
@@ -499,6 +497,21 @@ mod tests {
         assert_eq!(pass_tabs(&pass(&["~/gone"]), &home, owner_of), vec![0], "no folder that exists: the home folder's tab");
         let page = json!({ "run": { "workflow": { "name": "w", "blocks": [ { "id": "p", "kind": { "type": "page", "url": "https://x" } } ] } } });
         assert_eq!(pass_tabs(&page, &home, owner_of), vec![0]);
+        let mut made_in_api = pass(&["~/web"]);
+        made_in_api["run"]["workflow"]["folder"] = json!("~/api");
+        assert_eq!(pass_tabs(&made_in_api, &home, owner_of), vec![1, 2], "the project it was made in first");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_workflow_belongs_to_the_tabs_of_its_folders() {
+        let home = temp_root("workflow-tabs");
+        std::fs::create_dir_all(home.join("web")).unwrap();
+        let owner_of = |folder: &Path| if folder.starts_with(home.join("web")) { 2 } else { 0 };
+        let folders = |list: &[&str]| list.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        assert_eq!(workflow_tabs(&folders(&["~/web", "~"]), &home, owner_of), vec![2, 0]);
+        assert_eq!(workflow_tabs(&folders(&["~/web"]), &home, owner_of), vec![2], "not in « other »");
+        assert_eq!(workflow_tabs(&[], &home, owner_of), vec![0], "no folder: « other »");
         std::fs::remove_dir_all(&home).unwrap();
     }
 
