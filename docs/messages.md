@@ -54,6 +54,7 @@ An isolated account, that is a member of a closed group of kindric-accounts (a w
 - its sessions never appear in `list_sessions`
 - they cannot receive messages
 - the MCP server gives them only `keep_artifact`, `give_output` and `list_artifacts` (no `search` nor `add`), for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
+- it also gives them the workflow tools, held to their group's workflows: those where every agent block names an account of the group and no block works in a folder the account may not read. They see and write no other workflow, cannot take the name of one, and `workflow_parts` lists their group's accounts alone, with the agents of the projects they may read
 
 They can still be shown in a pane. Putting `default` in a closed group does the same for plain `~/.claude`.
 

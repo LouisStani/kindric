@@ -154,7 +154,7 @@ kindric reads the folders in the session's transcript, a file Claude Code does n
 
 ## Artifacts
 
-Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else. Their server offers them these two tools only, no messages.
+Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else. Their server offers them these two tools and their group's workflows, no messages.
 
 `Ctrl+Shift+A` opens the artifacts of the visible tab's project, those of its closed group when the active pane's account is in one (the title names the group): every file in one list, the newest first, each with its group (or « unsorted »). Above the list, a bar of the groups: **all**, **unsorted**, then each group with its count, empty ones included; the one chosen keeps its files in the list, still the newest first. The files new since the last opening are marked **new**; the control center counts them too.
 
