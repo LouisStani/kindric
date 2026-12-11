@@ -4692,6 +4692,12 @@ span.groups-blocked {
 .wf-list-row { display: grid; grid-template-columns: minmax(200px, 1fr) 180px 200px; gap: 16px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 6px; font: inherit; color: var(--text); }
 .wf-list-row b { color: var(--text-strong); }
 .wf-list-row:hover, .wf-list-row:focus-visible { background: var(--surface); outline: none; }
+.wf-running { display: contents; }
+.wf-section { margin: 14px 6px 4px; font-size: 0.85em; font-weight: 600; text-transform: lowercase; color: var(--muted); }
+.wf-section:first-child { margin-top: 0; }
+.wf-running-words { color: var(--muted); }
+.wf-running-asking .wf-running-words { color: var(--waiting); font-weight: 600; }
+.wf-running-failed .wf-running-words { color: var(--error); }
 .wf-new { align-self: flex-start; margin-top: 14px; background: none; border: 0; color: var(--muted); font: inherit; padding: 6px 0; }
 
 .wf-body { flex: 1; display: flex; min-height: 0; }

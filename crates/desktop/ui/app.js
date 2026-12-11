@@ -1512,6 +1512,7 @@ const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () 
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
 // A session of a pass, opened from the workflows page: its own chip is under the workflow's.
 const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), {
+  asking: () => askingKeys(lastView.sessions ?? []),
   place: () => {
     const tab = panes.state === null || panes.state.overview ? null : panes.activeTab();
     return { tab: tab?.id ?? null, folder: tab?.project?.directory ?? null };

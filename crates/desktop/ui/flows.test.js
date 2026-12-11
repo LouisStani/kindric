@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { OVER_STAYS, STEPS_SHOWN, askingBlocks, askingKeys, flowChip, flowChips, markInWorkflow, passesOf, shownPasses, startedOf } from "./flows.js";
+import { OVER_STAYS, STEPS_SHOWN, askingBlocks, askingKeys, flowChip, flowChips, markInWorkflow, passesOf, runningPasses, shownPasses, startedOf } from "./flows.js";
 import { inBar } from "./overview-board.js";
 
 const block = (id) => ({ id, title: "", kind: { type: "page", url: "x" }, max_runs: 5 });
@@ -121,4 +121,20 @@ test("a session of a pass that asks the user shows in the bar and the overview w
   assert.deepEqual(rows.filter(inBar).map((row) => row.short_id), ["9f2a11c0"]);
   rows[0].asks = false;
   assert.deepEqual(rows.filter(inBar), [], "answered, it goes back under its pass");
+});
+
+test("the workflows page lists the passes that run, those that ask first, then the newest", () => {
+  const sessions = { plan: "pro/9f2a11c0" };
+  const passes = [
+    pass("pro-1000", "Pro", "working", { tests: "done", plan: "pending" }),
+    pass("review-3000", "Review", "over", { a: "done" }),
+    pass("pro-2000", "Pro", "working", { tests: "done", plan: "running" }, { sessions }),
+    pass("nightly-4000", "Nightly", "working", { a: "running" }),
+  ];
+  const rows = runningPasses(passes, [], new Set(["pro/9f2a11c0"]));
+  assert.deepEqual(rows.map((row) => [row.id, row.state, row.workflow]), [["pro-2000", "asking", "Pro"], ["nightly-4000", "working", "Nightly"], ["pro-1000", "working", "Pro"]]);
+  assert.equal(rows[0].words, "plan waits for your answer");
+  assert.match(rows[0].name, /^Pro \d\d/, "two passes of one workflow are told apart by the hour");
+  assert.deepEqual([rows[0].done, rows[0].total, rows[0].started], [1, 2, 2000]);
+  assert.deepEqual(runningPasses([passes[1]]), [], "a pass over is not running");
 });

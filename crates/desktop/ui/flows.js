@@ -73,6 +73,16 @@ export function nameOf(pass) {
   return pass.run?.workflow?.name ?? pass.id;
 }
 
+// The passes that run, for « running » at the top of the workflows page (decision 787): those
+// that wait for the user first, then the newest; each its chip (flowChips), the name of its
+// workflow (`workflow`) and when it started (`started`, milliseconds, null if unknown).
+export function runningPasses(passes, locale = [], asking = new Set()) {
+  const going = passes.filter((pass) => pass.state !== "over");
+  return flowChips(going, locale, asking)
+    .map((look, at) => ({ ...look, workflow: nameOf(going[at]), started: startedOf(going[at]) }))
+    .sort((a, b) => (b.state === "asking") - (a.state === "asking") || (b.started ?? 0) - (a.started ?? 0));
+}
+
 // A chip of the bar: its state (`asking` when a block waits for the user, before `failed` when a
 // block could not run, `done`, `working`), the blocks in the workflow's order with their look, how
 // many are done, the words of its tooltip, and the sessions that ask (`asks`, block and key).

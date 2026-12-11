@@ -5,6 +5,8 @@
 // its problems shown. « run » starts a pass, which the same canvas then shows.
 
 import { EVENTS, scheduleChoice, scheduleFrom } from "./workflows-board.js";
+import { runningPasses } from "./flows.js";
+import { durationText } from "./stats-board.js";
 import { GLYPHS, INPUT, NODE, addBlock, conditionText, connect, contentBox, fieldsOf, frame, inputPlace, linkPath, loopLinks, passLook, placeAll, problemsOf, readable, removeBlock, removeLink, renameBlock, startBlocks } from "./workflows-board.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -81,6 +83,7 @@ function select(choices, value, onChange) {
 
 export class WorkflowsPage {
   // `hooks.openSession(key)` opens a session of a pass by `account/short id`; why it cannot, or null.
+  // `hooks.asking()`, the keys `account/short id` of the sessions that wait for the user (askingKeys).
   // `hooks.place()`, where the page opens: `tab`, the visible tab's id, null in the overview, where
   // alone a pass run from here shows (decision 764); `folder`, its project's, null in « other » and
   // the overview, where a new workflow's blocks work (decision 763).
@@ -184,8 +187,33 @@ export class WorkflowsPage {
       return line;
     });
     const fresh = button("+ new workflow", () => this.create(list), "wf-new");
-    this.listBox.replaceChildren(...lines, fresh);
+    this.runningBox = element("div", "wf-running");
+    this.listBox.replaceChildren(this.runningBox, ...lines, fresh);
     (lines[0] ?? fresh).focus();
+    await this.showRunning();
+  }
+
+  // « running » above the workflows (decision 787): every pass that runs, those that wait for the
+  // user first; a click opens it. Looked at again every 2 s while the list shows.
+  async showRunning() {
+    clearTimeout(this.watching);
+    if (this.mode !== "list" || !this.dialog.open) return;
+    let passes = [];
+    try {
+      passes = (await invoke("workflow_passes")).passes ?? [];
+    } catch {
+      passes = [];
+    }
+    if (this.mode !== "list") return;
+    const rows = runningPasses(passes, [], this.hooks.asking?.() ?? new Set()).map((look) => {
+      const line = button("", () => this.openPass(look.workflow, look.id), `wf-list-row wf-running-row wf-running-${look.state}`);
+      const since = look.started === null ? "" : ` · ${durationText(Math.max(0, Date.now() - look.started))}`;
+      line.append(element("b", "", look.name), element("span", "muted", `${look.done}/${look.total} blocks${since}`), element("span", "wf-running-words", look.words));
+      return line;
+    });
+    const titles = rows.length ? [element("h3", "wf-section", "running"), ...rows, element("h3", "wf-section", "workflows")] : [];
+    this.runningBox.replaceChildren(...titles);
+    this.watching = setTimeout(() => this.showRunning(), 2000);
   }
 
   async create(list) {
