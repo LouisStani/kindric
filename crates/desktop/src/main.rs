@@ -786,6 +786,22 @@ fn agents_list(shared: State<'_, Shared>) -> Result<Vec<accounts::AgentView>, St
     accounts::agents().map_err(|error| error.to_string())
 }
 
+/// The agents the places get that kindric does not keep: in the folders of the projects, and of
+/// the mods (page of the agents).
+#[tauri::command(async)]
+fn agents_found(shared: State<'_, Shared>) -> Result<Vec<accounts::FoundAgent>, String> {
+    let _span = shared.trace.span("agents_found");
+    accounts::found_agents().map_err(|error| error.to_string())
+}
+
+/// Moves the agent of the file `path`, in a folder of the project `zone`, into kindric's agents of
+/// that project.
+#[tauri::command(async)]
+fn agent_take(shared: State<'_, Shared>, zone: String, path: PathBuf) -> Result<(), String> {
+    let _span = shared.trace.span("agent_take");
+    accounts::take_agent(&zone, &path).map_err(|error| error.to_string())
+}
+
 /// Writes an agent of the project `zone`, or of every session when it is none, in place of
 /// `previous` (its place and file) when one is changed or moved.
 #[tauri::command(async)]
@@ -2663,6 +2679,8 @@ fn main() -> ExitCode {
             session_effective,
             projects_overview,
             agents_list,
+            agents_found,
+            agent_take,
             agent_save,
             agent_remove,
             agent_try,

@@ -22,7 +22,7 @@ export class AgentsPage {
     this.viewName = "manage";
     this.write = new AgentsView(this.writeBox, { accounts, onChange: () => this.manage.draw() });
     this.manage = new AgentsManage(this.manageBox, {
-      data: () => ({ agents: this.write.agents, zones: this.write.zones, folders: this.write.folders }),
+      data: () => ({ agents: this.write.agents, found: this.write.found, zones: this.write.zones, folders: this.write.folders }),
       onOpen: (zone, file) => {
         this.write.open(zone, file);
         this.switchTo("write");

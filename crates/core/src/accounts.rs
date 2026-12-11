@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub use kindric_accounts::agents::{AgentInput, AgentView, Previous};
+pub use kindric_accounts::agents::{AgentInput, AgentView, FoundAgent, Previous};
 pub use kindric_accounts::registry::DEFAULT_ACCOUNT;
 pub use kindric_accounts::status::AccountStatus;
 use kindric_accounts::agent::{self, Agent};
@@ -728,6 +728,20 @@ pub fn agent_of(name: &str) -> Agent {
 pub fn agents() -> io::Result<Vec<AgentView>> {
     let paths = Paths::from_env().map_err(library_error)?;
     kindric_accounts::agents::list(&paths).map_err(library_error)
+}
+
+/// The agents the places get that kindric does not keep: in the folders of the projects, and of
+/// the mods.
+pub fn found_agents() -> io::Result<Vec<FoundAgent>> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::agents::found(&paths).map_err(library_error)
+}
+
+/// Moves the agent of the file `path`, in a folder of the project `zone`, into kindric's agents of
+/// that project.
+pub fn take_agent(zone: &str, path: &Path) -> io::Result<()> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::agents::take(&paths, zone, path).map(|_| ()).map_err(library_error)
 }
 
 /// Writes an agent of the project `zone`, or of every session, in place of `previous` when one is
