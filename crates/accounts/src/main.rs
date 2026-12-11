@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use kindric_accounts::agent::{self, Agent};
 use kindric_accounts::provider::{self, Kind, Provider};
-use kindric_accounts::{Error, Paths, Result, account, groups, injection, launch, mcp, registry, status, usage};
+use kindric_accounts::{Error, Paths, Result, account, groups, injection, launch, mcp, registry, secrets, status, usage};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -37,6 +37,8 @@ Usage:
   kindric-accounts group close|open <group>
                                      close a group (members share nothing with the others) or open it
   kindric-accounts statusline        status line of the sessions it starts (reads Claude Code's input)
+  kindric-accounts mcp-token <server> [--project <zone>]
+                                     header with the token of an MCP server kindric signed in to
   kindric-accounts --version         print the version
 ";
 
@@ -437,6 +439,23 @@ fn cmd_run(paths: &Paths, name: &str, claude_args: &[OsString]) -> Result<Exit> 
     start(prepared)
 }
 
+/// Run by Claude Code, as the `headersHelper` of a server kindric signed in to, each time it
+/// connects to it: prints the header with its token, renewed first when it is about to end.
+fn cmd_mcp_token(args: &[String]) -> Result<Exit> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (name, zone) = match words.as_slice() {
+        [name] => (*name, None),
+        [name, "--project", zone] => (*name, Some(*zone)),
+        _ => return Ok(Exit::Usage),
+    };
+    let header = secrets::token_header(&secrets::SystemVault, zone, name, MCP_TOKEN_TIMEOUT)?;
+    println!("{header}");
+    Ok(Exit::Success)
+}
+
+/// How long `mcp-token` waits for the server that renews a token.
+const MCP_TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Run by Claude Code for the status line of a session kindric-accounts started: writes down how
 /// much of its limits the account used, then shows the user's own status line. Writing down
 /// fails without hiding the status line.
@@ -496,6 +515,7 @@ fn dispatch(args: &[String], raw_args: &[OsString]) -> Result<Exit> {
         ("groups", _) => cmd_groups(&paths, &args[1..]),
         ("group", _) => cmd_group(&paths, &args[1..]),
         (usage::SUBCOMMAND, _) => cmd_statusline(&paths),
+        ("mcp-token", _) => cmd_mcp_token(&args[1..]),
         _ => Ok(Exit::Usage),
     }
 }

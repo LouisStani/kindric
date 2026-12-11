@@ -21,6 +21,7 @@ use crate::memory::Memory;
 use crate::paths::Paths;
 use crate::projects;
 use crate::scan::{self, Rules};
+use crate::secrets::{self, SystemVault, Vault};
 
 /// The file kindric writes in a project's folder for the servers it added.
 pub const FILE: &str = ".kindric-mcp.json";
@@ -200,12 +201,28 @@ fn write_file(file: &Path, place: &str, added: &Added) -> Result<()> {
     files::write_atomic(file, &format!("{text}\n")).map_err(failed)
 }
 
-/// The servers kindric added in the folder `dir`, of `place` (`the project <zone>`, `all
-/// sessions`), that answer as when they were reviewed: asked again now, all together. One that
-/// answers otherwise is marked changed in the file and given to no session until it is reviewed
-/// again; one that does not answer is held back this time only. What was held back, and why, goes
-/// to `warnings`.
-pub fn as_reviewed(place: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<String, Value> {
+/// What kindric needs to give a server it signed in to: the keychain that keeps the sign-in, and
+/// kindric-accounts, which Claude Code runs to get the token (none when it cannot be found).
+pub struct SignIns<'a> {
+    pub vault: &'a dyn Vault,
+    pub program: Option<PathBuf>,
+}
+
+impl SignIns<'static> {
+    /// The keychain of the system, and this kindric-accounts or the one in `PATH`.
+    pub fn system() -> Self {
+        SignIns { vault: &SystemVault, program: crate::usage::program() }
+    }
+}
+
+/// The servers kindric added in the folder `dir`, of the project `zone` or of all sessions, that
+/// answer as when they were reviewed: asked again now, all together, with their sign-in when
+/// kindric signed in to them. One that answers otherwise is marked changed in the file and given to
+/// no session until it is reviewed again; one that does not answer is held back this time only. A
+/// server kindric signed in to is given with `kindric-accounts mcp-token` as the command that gives
+/// its header. What was held back, and why, goes to `warnings`.
+pub fn as_reviewed(zone: Option<&str>, dir: &Path, sign_ins: &SignIns, warnings: &mut Vec<String>) -> Map<String, Value> {
+    let place = &place(zone);
     let file = dir.join(FILE);
     if !file.exists() {
         return Map::new();
@@ -231,22 +248,49 @@ pub fn as_reviewed(place: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<S
                 },
                 Some(missing) => warnings.push(format!("MCP server {name} of {place} not given: {missing} is gone; add it again from the marketplace")),
             },
-            (Some(origin), Some(url)) if !origin.listed.is_empty() => asked.push((name.clone(), url.to_string(), origin.listed.clone())),
+            (Some(origin), Some(url)) if !origin.listed.is_empty() => {
+                if !secrets::is_signed_in(config, name) {
+                    asked.push((name.clone(), url.to_string(), origin.listed.clone(), None));
+                    continue;
+                }
+                match secrets::kept_grant(sign_ins.vault, zone, name, START_TIMEOUT) {
+                    Ok(Some(grant)) => asked.push((name.clone(), url.to_string(), origin.listed.clone(), Some(grant.access_token))),
+                    Ok(None) => warnings.push(format!("MCP server {name} of {place} not given: kindric has no sign-in to it; sign in to it again from kindric's window")),
+                    Err(error) => warnings.push(format!("MCP server {name} of {place} not given this time: {error}")),
+                }
+            },
             _ => warnings.push(format!("MCP server {name} of {place} not given: kindric has no review of what it answers; add it again from the marketplace")),
         }
     }
-    let answers: Vec<(String, String, io::Result<mcp_http::Listing>)> = std::thread::scope(|scope| {
-        let running: Vec<_> = asked.into_iter().map(|(name, url, listed)| (name, listed, scope.spawn(move || mcp_http::listing(&url, None, START_TIMEOUT)))).collect();
-        running.into_iter().map(|(name, listed, thread)| (name, listed, thread.join().unwrap_or_else(|_| Err(io::Error::other("the reading stopped"))))).collect()
+    let answers: Vec<(String, String, String, io::Result<mcp_http::Listing>)> = std::thread::scope(|scope| {
+        let running: Vec<_> = asked
+            .into_iter()
+            .map(|(name, url, listed, bearer)| {
+                let reading = scope.spawn({
+                    let url = url.clone();
+                    move || mcp_http::listing(&url, bearer.as_deref(), START_TIMEOUT)
+                });
+                (name, url, listed, reading)
+            })
+            .collect();
+        running.into_iter().map(|(name, url, listed, thread)| (name, url, listed, thread.join().unwrap_or_else(|_| Err(io::Error::other("the reading stopped"))))).collect()
     });
     let mut given = ready;
     let mut marked = false;
-    for (name, listed, answer) in answers {
+    for (name, url, listed, answer) in answers {
         match answer {
             Ok(listing) if mcp_http::listing_fingerprint(&listing) == listed => {
-                if let Some(config) = added.servers.get(&name) {
+                let Some(config) = added.servers.get(&name) else { continue };
+                if !secrets::is_signed_in(config, &name) {
                     given.insert(name, config.clone());
+                } else if let Some(program) = &sign_ins.program {
+                    given.insert(name.clone(), secrets::helper_config(&url, zone, &name, program));
+                } else {
+                    warnings.push(format!("MCP server {name} of {place} not given: the session gets its sign-in from kindric-accounts, which is not in PATH"));
                 }
+            },
+            Err(error) if mcp_http::sign_in_needed(&error).is_some() && added.servers.get(&name).is_some_and(|config| secrets::is_signed_in(config, &name)) => {
+                warnings.push(format!("MCP server {name} of {place} not given: it refused kindric's sign-in; sign in to it again from kindric's window"));
             },
             Ok(listing) => {
                 if let Some(origin) = added.added.get_mut(&name) {
@@ -365,6 +409,78 @@ mod tests {
     /// A closed port of this machine: nothing answers there.
     const NOBODY: &str = "http://127.0.0.1:9/mcp";
 
+    /// No sign-in kept, and no kindric-accounts to give one.
+    fn none_signed_in() -> SignIns<'static> {
+        SignIns { vault: Box::leak(Box::new(secrets::MemoryVault::default())), program: None }
+    }
+
+    fn refusing(_: &Value) -> (u16, &'static str, String) {
+        (401, "text/plain", String::new())
+    }
+
+    fn signed_in(vault: &secrets::MemoryVault) {
+        let grant = crate::mcp_oauth::Grant {
+            client_id: "c-1".into(),
+            client_secret: None,
+            token_endpoint: "https://a.example/token".into(),
+            resource: "https://a.example/mcp".into(),
+            access_token: "a-1".into(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        secrets::save_grant(vault, Some("game"), "weather", &grant).unwrap();
+    }
+
+    #[test]
+    fn a_server_kindric_signed_in_to_is_read_with_its_token_and_given_with_kindric_as_helper() {
+        let (root, paths) = setup("signed-in");
+        let listed = reviewed_fingerprint();
+        let (url, server) = serve(3, as_reviewed_server);
+        add(&paths, Some("game"), "weather", secrets::signed_in_config(&url, "weather"), reviewed(&listed)).unwrap();
+        let vault = secrets::MemoryVault::default();
+        signed_in(&vault);
+        let program = PathBuf::from("/bin/kindric-accounts");
+        let sign_ins = SignIns { vault: &vault, program: Some(program.clone()) };
+        let mut warnings = Vec::new();
+        let given = as_reviewed(Some("game"), &projects::project_dir(&paths, "game"), &sign_ins, &mut warnings);
+        let seen = server.join().unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(given.get("weather"), Some(&secrets::helper_config(&url, Some("game"), "weather", &program)), "no token in the session's files");
+        assert!(seen.iter().all(|(_, headers)| headers.contains("authorization: bearer a-1")), "{seen:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_server_signed_in_to_is_held_back_without_its_sign_in_or_kindric_accounts_or_when_it_refuses_it() {
+        let (root, paths) = setup("signed-out");
+        let dir = projects::project_dir(&paths, "game");
+        add(&paths, Some("game"), "weather", secrets::signed_in_config(NOBODY, "weather"), reviewed("l")).unwrap();
+        let mut warnings = Vec::new();
+        let program = Some(PathBuf::from("/bin/kindric-accounts"));
+        let empty = secrets::MemoryVault::default();
+        assert!(as_reviewed(Some("game"), &dir, &SignIns { vault: &empty, program: program.clone() }, &mut warnings).is_empty());
+        assert_eq!(warnings, ["MCP server weather of the project game not given: kindric has no sign-in to it; sign in to it again from kindric's window"]);
+
+        let listed = reviewed_fingerprint();
+        let (url, server) = serve(3, as_reviewed_server);
+        add(&paths, Some("game"), "weather", secrets::signed_in_config(&url, "weather"), reviewed(&listed)).unwrap();
+        let vault = secrets::MemoryVault::default();
+        signed_in(&vault);
+        let mut warnings = Vec::new();
+        assert!(as_reviewed(Some("game"), &dir, &SignIns { vault: &vault, program: None }, &mut warnings).is_empty());
+        server.join().unwrap();
+        assert_eq!(warnings, ["MCP server weather of the project game not given: the session gets its sign-in from kindric-accounts, which is not in PATH"]);
+
+        let (url, server) = serve(1, refusing);
+        add(&paths, Some("game"), "weather", secrets::signed_in_config(&url, "weather"), reviewed(&listed)).unwrap();
+        let mut warnings = Vec::new();
+        assert!(as_reviewed(Some("game"), &dir, &SignIns { vault: &vault, program }, &mut warnings).is_empty());
+        server.join().unwrap();
+        assert_eq!(warnings, ["MCP server weather of the project game not given: it refused kindric's sign-in; sign in to it again from kindric's window"]);
+        assert!(changed_of(&paths).is_none(), "a refused sign-in is not a change of the server");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn reviewed(listed: &str) -> Origin {
         Origin { listed: listed.into(), ..origin("1.0.0") }
     }
@@ -478,7 +594,7 @@ mod tests {
         let (url, server) = serve(3, reordered);
         add(&paths, Some("game"), "weather", remote(&url), reviewed(&listed)).unwrap();
         let mut warnings = Vec::new();
-        let given = as_reviewed("the project game", &projects::project_dir(&paths, "game"), &mut warnings);
+        let given = as_reviewed(Some("game"), &projects::project_dir(&paths, "game"), &none_signed_in(), &mut warnings);
         server.join().unwrap();
         assert_eq!(given.get("weather"), Some(&remote(&url)), "{warnings:?}");
         assert!(changed_of(&paths).is_none());
@@ -527,7 +643,7 @@ mod tests {
         add(&paths, Some("game"), "old", remote(NOBODY), reviewed("l")).unwrap();
         let before = fs::read_to_string(file_of(&paths, Some("game"))).unwrap();
         let mut warnings = Vec::new();
-        let given = as_reviewed("the project game", &projects::project_dir(&paths, "game"), &mut warnings);
+        let given = as_reviewed(Some("game"), &projects::project_dir(&paths, "game"), &none_signed_in(), &mut warnings);
         assert!(given.is_empty());
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[1].starts_with("MCP server weather of the project game not given this time: cannot reach the server"), "{warnings:?}");
@@ -537,7 +653,7 @@ mod tests {
         file["added"]["old"]["listed"] = json!("");
         fs::write(file_of(&paths, Some("game")), file.to_string()).unwrap();
         let mut warnings = Vec::new();
-        as_reviewed("the project game", &projects::project_dir(&paths, "game"), &mut warnings);
+        as_reviewed(Some("game"), &projects::project_dir(&paths, "game"), &none_signed_in(), &mut warnings);
         assert!(warnings.iter().any(|warning| warning.starts_with("MCP server old of the project game not given: kindric has no review")), "{warnings:?}");
         fs::remove_dir_all(root).unwrap();
     }

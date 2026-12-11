@@ -18,8 +18,8 @@ pub use kindric_accounts::added_servers::AddedServer;
 use kindric_accounts::added_servers::{self, Origin};
 use kindric_accounts::marketplace::{self, Safety, Verdict};
 use kindric_accounts::mcp_http::{ANSWER_LIMIT, Listing, fingerprint, listing, listing_fingerprint, sign_in_needed};
-use kindric_accounts::mcp_oauth::{self, Grant};
-use kindric_accounts::secrets::{self, SystemVault, Vault};
+use kindric_accounts::mcp_oauth;
+use kindric_accounts::secrets::{self, SystemVault};
 use kindric_accounts::scan::{self, Rules};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -192,7 +192,7 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
     let key = server_key(name);
     added_servers::check(paths, zone, &key, name).map_err(library)?;
     let vault = SystemVault;
-    let (grant, kept_error) = match kept_grant(&vault, zone, &key) {
+    let (grant, kept_error) = match secrets::kept_grant(&vault, zone, &key, TIMEOUT) {
         Ok(grant) => (grant, None),
         Err(error) => (None, Some(error)),
     };
@@ -239,14 +239,6 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
     })
 }
 
-/// The sign-in kept for the server `key` of `zone`, its access token renewed when it ends soon.
-fn kept_grant(vault: &dyn Vault, zone: Option<&str>, key: &str) -> io::Result<Option<Grant>> {
-    let Some(mut grant) = secrets::load_grant(vault, zone, key)? else { return Ok(None) };
-    if grant.fresh(TIMEOUT).map_err(|error| other(format!("{key}: {error}")))? {
-        secrets::save_grant(vault, zone, key, &grant)?;
-    }
-    Ok(Some(grant))
-}
 
 /// What to tell when the server `name` could not be read: a server that wants an account says
 /// where to sign in, or that its sign-in was refused, or why the keychain could not give it.
@@ -299,6 +291,8 @@ pub fn added(paths: &Paths) -> io::Result<Vec<AddedServer>> {
 
 #[cfg(test)]
 mod tests {
+    use kindric_accounts::mcp_oauth::Grant;
+
     use super::*;
     use crate::registry::{Namespace, Setting};
 
@@ -345,7 +339,7 @@ mod tests {
     #[test]
     fn a_kept_sign_in_is_renewed_and_kept_again() {
         let vault = secrets::MemoryVault::default();
-        assert!(kept_grant(&vault, Some("game"), "buffer").unwrap().is_none());
+        assert!(secrets::kept_grant(&vault, Some("game"), "buffer", TIMEOUT).unwrap().is_none());
         let lasting = Grant {
             client_id: "c".into(),
             client_secret: None,
@@ -356,10 +350,10 @@ mod tests {
             expires_at: None,
         };
         secrets::save_grant(&vault, Some("game"), "buffer", &lasting).unwrap();
-        assert_eq!(kept_grant(&vault, Some("game"), "buffer").unwrap(), Some(lasting.clone()));
+        assert_eq!(secrets::kept_grant(&vault, Some("game"), "buffer", TIMEOUT).unwrap(), Some(lasting.clone()));
         let ended = Grant { expires_at: Some(1), ..lasting };
         secrets::save_grant(&vault, Some("game"), "buffer", &ended).unwrap();
-        assert_eq!(kept_grant(&vault, Some("game"), "buffer").unwrap_err().to_string(), "buffer: its sign-in ended: sign in again");
+        assert_eq!(secrets::kept_grant(&vault, Some("game"), "buffer", TIMEOUT).unwrap_err().to_string(), "buffer: its sign-in ended: sign in again");
     }
 
     #[test]

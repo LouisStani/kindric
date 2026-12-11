@@ -366,10 +366,16 @@ fn toml_of(servers: &Map<String, Value>) -> (String, Vec<String>) {
     (text, warnings)
 }
 
+/// Why a server kindric signed in to is not given: its sign-in reaches Claude Code only.
+const SIGNED_IN: &str = "it needs the sign-in kindric keeps, which only Claude Code gets for now";
+
 pub(crate) fn server_toml(name: &str, config: &Value) -> Result<(String, Vec<String>), String> {
     let config = config.as_object().ok_or("its settings are not an object")?;
     if let Some(kind) = config.get("type").and_then(Value::as_str).filter(|kind| !matches!(*kind, "stdio" | "http")) {
         return Err(format!("type {kind} is not one Codex runs"));
+    }
+    if config.contains_key("headersHelper") {
+        return Err(SIGNED_IN.into());
     }
     let header = format!("[mcp_servers.{}]", key(name));
     let mut lines = vec![header.clone()];
@@ -454,6 +460,14 @@ mod tests {
         let (text, warnings) = toml_of(&servers);
         assert_eq!(text, "[mcp_servers.\"db.local\"]\nargs = [\"a\", \"b\"]\ncommand = \"run \\\"it\\\"\"\n\n[mcp_servers.\"db.local\".env]\nKEY = \"v\"\n\n");
         assert_eq!(warnings, ["field cwd of the MCP server db.local left out for Codex"]);
+    }
+
+    #[test]
+    fn a_server_kindric_signed_in_to_is_left_out() {
+        let servers: Map<String, Value> = serde_json::from_str(r#"{"buffer": {"type": "http", "url": "https://a", "headersHelper": "k mcp-token buffer"}}"#).unwrap();
+        let (text, warnings) = toml_of(&servers);
+        assert_eq!(text, "");
+        assert_eq!(warnings, [format!("MCP server buffer left out for Codex: {SIGNED_IN}")]);
     }
 
     #[test]
