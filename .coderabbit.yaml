@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+
+reviews:
+  profile: chill
+  in_progress_fortune: false
+  poem: false
+  path_filters:
+    - "!Cargo.lock"
+    - "!target/**"
+    - "!crates/desktop/gen/**"
+    - "!crates/desktop/icons/**"
+    - "!assets/**"
+  path_instructions:
+    - path: "**/*.rs"
+      instructions: |
+        - Linux, macOS and Windows must all keep working. Code for one system goes behind `#[cfg(...)]`; flag anything specific to one desktop environment.
+        - No `unwrap` outside tests.
+        - Error messages must be actionable: say what failed and what the user can do.
+        - No global state.
+        - Never overwrite a file or directory the tools did not create.
+    - path: "crates/accounts/**"
+      instructions: |
+        kindric-accounts' commands, JSON output and exit codes are a contract documented in crates/accounts/README.md.
+        Flag any change to them that the README and tests do not cover, and any change that breaks existing callers.
+    - path: "crates/tui/**"
+      instructions: |
+        The terminal interface is frozen: no new feature. Flag any change that adds behaviour rather than fixing a bug.
+    - path: "crates/desktop/ui/**"
+      instructions: |
+        The page runs in a Tauri webview with a strict CSP: inline `style=` attributes are ignored. Flag code that relies on them.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CLAUDE.md"
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
