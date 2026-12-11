@@ -752,6 +752,52 @@ fn registry_remove(shared: State<'_, Shared>, zone: Option<String>, name: String
     kindric_core::registry_add::remove(&paths, zone.as_deref(), &name).map_err(|error| error.to_string())
 }
 
+/// Signs in to the server `name` at `version` of the MCP Registry for the project `zone`, or for
+/// all sessions without one: the browser opens its sign-in page, and kindric waits up to ten
+/// minutes for the user to finish there, then keeps the sign-in in the keychain of the system.
+#[tauri::command(async)]
+fn registry_sign_in(shared: State<'_, Shared>, zone: Option<String>, name: String, version: String) -> Result<(), String> {
+    let _span = shared.trace.span("registry_sign_in");
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    kindric_core::registry_add::sign_in(&paths, zone.as_deref(), &name, &version, open_link).map_err(|error| error.to_string())
+}
+
+/// Opens the web page `url` in the browser the system gives links to, without waiting for it.
+/// Only https pages: a server's sign-in page is never a file or a program.
+fn open_link(url: &str) -> std::io::Result<()> {
+    if !url.starts_with("https://") {
+        return Err(std::io::Error::other(format!("kindric opens only https pages, not {url}")));
+    }
+    let mut command = link_opener(url);
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = command.spawn().map_err(|error| std::io::Error::other(format!("the browser did not open: {error}; open {url} yourself")))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// The program that hands a link to the browser, on each system. No shell between: a link holds
+/// `&`, which `cmd` would read as a second command.
+fn link_opener(url: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("rundll32.exe");
+        command.args(["url.dll,FileProtocolHandler", url]);
+        command
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    }
+}
+
 /// The servers kindric added from the registry, project by project, then to all sessions.
 #[tauri::command(async)]
 fn registry_added(shared: State<'_, Shared>) -> Result<Vec<kindric_core::registry_add::AddedServer>, String> {
@@ -2677,6 +2723,7 @@ fn main() -> ExitCode {
             registry_search,
             registry_add,
             registry_remove,
+            registry_sign_in,
             registry_added,
             additions_pending,
             addition_answer,

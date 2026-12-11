@@ -121,6 +121,7 @@ fn result(name: String, verdict: Verdict, account: &str, review: Option<&Package
         cached: review.is_some_and(|review| review.cached == review.parts),
         cost_usd: review.and_then(|review| review.cost_usd),
         patterns,
+        signed_in: false,
     }
 }
 

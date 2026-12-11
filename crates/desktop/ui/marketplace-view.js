@@ -12,7 +12,9 @@ import {
   PACKAGE_NOTE,
   addedAsInstalled,
   answerLines,
+  busy,
   changedText,
+  needsSignIn,
   commandText,
   namespaceText,
   registryKind,
@@ -255,7 +257,7 @@ export class MarketplaceView {
     card.append(head, element("p", "market-summary", plugin.summary), chips);
     card.addEventListener("click", () => {
       this.picked = index;
-      if (this.adding?.stage !== "running") this.adding = null;
+      if (!busy(this.adding)) this.adding = null;
       this.render();
     });
     return card;
@@ -287,7 +289,8 @@ export class MarketplaceView {
     const reading = item.server ? (item.server.kind === "remote" ? "reading what it answers" : "installing and checking it") : "fetching it";
     if (adding?.stage === "confirm") lines.push(this.confirm(item, adding));
     if (adding?.stage === "running") lines.push(element("p", "groups-note", `${reading}, then ${reviewOn(adding.account, this.usages)}: a minute or two`));
-    if (adding?.stage === "done") lines.push(...this.outcome(adding));
+    if (adding?.stage === "signing") lines.push(element("p", "groups-note", "finish signing in on the page your browser opened: kindric waits ten minutes, then reads it again and has it reviewed"));
+    if (adding?.stage === "done") lines.push(...this.outcome(adding, item));
     if (!adding && item.server && item.server.kind !== "remote") lines.push(element("p", "groups-note", PACKAGE_NOTE));
     if (!adding && item.server?.kind === "remote") lines.push(element("p", "groups-note", "Before it goes into a project, kindric asks it for its tools, prompts and resources without calling any, and a session of Claude with no tool reads them with its entry in the registry, looking for prompt injection and tools that do not match what it says it does. Nothing is added unless it finds none. At each start of a session kindric asks it again and holds it back if its answer changed. A server can still show kindric one answer and a session another, or change during a session."));
     if (!adding && !item.server) lines.push(element("p", "groups-note", "Before it is added, a session of Claude with no tool reads every file of it, looking for prompt injection and suspicious code. Nothing is added unless it finds none."));
@@ -366,7 +369,7 @@ export class MarketplaceView {
     const open = this.picking?.id === plugin.id;
     const button = element("button", "groups-from-button market-pick-button", "add to a project…");
     button.type = "button";
-    button.disabled = this.adding?.stage === "running" || choices.every((choice) => choice.holds);
+    button.disabled = busy(this.adding) || choices.every((choice) => choice.holds);
     button.setAttribute("aria-haspopup", "listbox");
     button.setAttribute("aria-expanded", String(open));
     button.addEventListener("click", () => {
@@ -394,7 +397,7 @@ export class MarketplaceView {
       const line = element("p", "groups-project-warning", `${placeName(entry.zone)}: ${changedText(entry.changed)} `);
       const again = element("button", "groups-create market-again", "review again");
       again.type = "button";
-      again.disabled = this.adding?.stage === "running";
+      again.disabled = busy(this.adding);
       const choice = choices.find((found) => found.zone === entry.zone);
       again.addEventListener("click", () => choice && this.choose(plugin, choice));
       line.append(again);
@@ -533,6 +536,8 @@ export class MarketplaceView {
 
   async add(plugin, adding) {
     adding.stage = "running";
+    adding.error = null;
+    adding.result = null;
     this.render();
     try {
       adding.result = plugin.server
@@ -544,6 +549,21 @@ export class MarketplaceView {
     adding.stage = "done";
     await this.reloadAdded();
     this.render();
+  }
+
+  // The server wants an account: kindric signs in to it in the browser, then adds it again.
+  async signIn(plugin, adding) {
+    adding.stage = "signing";
+    this.render();
+    try {
+      await invoke("registry_sign_in", { zone: adding.zone, name: plugin.server.name, version: plugin.server.version });
+    } catch (error) {
+      adding.error = `the sign-in did not finish: ${error}`;
+      adding.stage = "done";
+      this.render();
+      return;
+    }
+    await this.add(plugin, adding);
   }
 
   async takeOut(plugin, zone) {
@@ -567,13 +587,24 @@ export class MarketplaceView {
   }
 
   // What adding did: added or not and why, then what kindric found in it itself.
-  outcome(adding) {
-    if (adding.error) return [element("p", "groups-project-warning", `not added: ${adding.error}`)];
-    const { verdict, inside, installed, account, cached, costUsd } = adding.result;
+  outcome(adding, item) {
+    if (adding.error) {
+      const line = element("p", "groups-project-warning", `not added: ${adding.error} `);
+      if (item?.server && needsSignIn(adding.error)) {
+        const go = element("button", "groups-create market-again", "sign in");
+        go.type = "button";
+        go.addEventListener("click", () => this.signIn(item, adding));
+        line.append(go);
+        return [line, element("p", "muted", "kindric opens its sign-in page in your browser and keeps the sign-in in the keychain of the system. Only Claude Code sessions get it: Codex and OpenCode do not, for now.")];
+      }
+      return [line];
+    }
+    const { verdict, inside, installed, account, cached, costUsd, signedIn } = adding.result;
     const blocks = [];
     if (installed) {
       const cost = costUsd ? ` · ${costUsd.toFixed(2)} $` : "";
       blocks.push(element("p", "market-safe", `added to ${placeName(adding.zone)} · reviewed safe on ${account}${cached ? " (reviewed before)" : cost}`));
+      if (signedIn) blocks.push(element("p", "muted", "signed in: Claude Code sessions get it, Codex and OpenCode do not for now"));
       const open = projectChoices(this.projects, { installed: [], slug: "", sessions: this.context().sessions, global: true }).find((choice) => choice.zone === adding.zone)?.open ?? 0;
       if (open) blocks.push(element("p", "muted", `applies when its ${open} open session${open === 1 ? "" : "s"} start again`));
     } else {
@@ -673,7 +704,7 @@ export class MarketplaceView {
     card.append(head, element("p", "market-summary", server.description), chips);
     card.addEventListener("click", () => {
       this.registry.picked = index;
-      if (this.adding?.stage !== "running") this.adding = null;
+      if (!busy(this.adding)) this.adding = null;
       this.render();
     });
     return card;

@@ -4,7 +4,7 @@
 // oldest first.
 
 import { addedNote, facts, firstChoice, ordered, outcomeOf, reviewSteps, whoLine } from "./addition-board.js";
-import { addedAsInstalled, choiceNote, findingText, matchingChoices, patternLines, placeName, projectChoices, reviewAccounts, reviewOn } from "./marketplace-board.js";
+import { addedAsInstalled, choiceNote, findingText, matchingChoices, needsSignIn, patternLines, placeName, projectChoices, reviewAccounts, reviewOn } from "./marketplace-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -32,7 +32,8 @@ export class AdditionWindow {
     this.dialog = dialog;
     this.context = context;
     // The request shown: its places, the one picked, the search, the account of the review, and
-    // how far it went (« choose », « running », « done »).
+    // how far it went (« choose », « running », « signin » and « signing » for a server that wants
+    // an account, « done »).
     this.current = null;
     // Requests already answered whose files are not gone yet: not shown again.
     this.answered = new Set();
@@ -99,6 +100,8 @@ export class AdditionWindow {
     box.append(who);
     if (stage === "choose") box.append(...this.choosing());
     if (stage === "running") box.append(...this.running());
+    if (stage === "signin") box.append(...this.offerSignIn());
+    if (stage === "signing") box.append(...this.signing());
     if (stage === "done") box.append(...this.done());
     this.dialog.classList.toggle("add-wide", stage === "choose");
     this.dialog.replaceChildren(box);
@@ -186,7 +189,7 @@ export class AdditionWindow {
     if (outcome.kind === "added") {
       blocks.push(element("h2", "add-title", `${request.title} is in ${placeName(picked.zone)}`));
       const box = element("div", "add-result add-good");
-      box.append(element("strong", "", "safe"), element("span", "", addedNote(request, picked.zone)));
+      box.append(element("strong", "", "safe"), element("span", "", addedNote(request, picked.zone, result?.signedIn)));
       blocks.push(box, element("p", "add-review", `This session started before: it gets ${request.title} once restarted.`));
     } else {
       blocks.push(element("h2", "add-title", `${request.title} was not added`));
@@ -227,6 +230,7 @@ export class AdditionWindow {
     const current = this.current;
     if (!current.picked || !current.account) return;
     current.stage = "running";
+    current.error = null;
     this.render();
     const { request, picked, account } = current;
     const zone = picked.zone;
@@ -244,9 +248,69 @@ export class AdditionWindow {
       await this.takeBack(current);
       return;
     }
+    // A server that wants an account: the session waits while the user signs in, or gives up.
+    if (request.kind === "server" && needsSignIn(current.error)) {
+      current.stage = "signin";
+      if (this.current === current) this.render();
+      return;
+    }
     current.told = await this.tell(current.outcome);
     current.stage = "done";
     if (this.current === current) this.render();
+  }
+
+  // The server wants an account: kindric signs in to it in the browser, then reviews it again.
+  offerSignIn() {
+    const { request, error } = this.current;
+    const box = element("div", "add-result add-bad");
+    box.append(element("strong", "", "account"), element("span", "", error));
+    const note = element("p", "add-review", `kindric opens its sign-in page in your browser and keeps the sign-in in the keychain of the system, then reads ${request.title} again and has it reviewed. Only Claude Code sessions get it: Codex and OpenCode do not, for now.`);
+    const actions = element("div", "add-actions");
+    const later = button("not now", "esc");
+    later.addEventListener("click", () => this.giveUp());
+    const go = button("sign in", "enter", true);
+    go.classList.add("add-focus");
+    go.addEventListener("click", () => this.signIn());
+    actions.append(element("span", "add-hint", "the session waits"), later, go);
+    return [element("h2", "add-title", `${request.title} needs an account`), box, note, actions];
+  }
+
+  // The browser shows the sign-in page; closing the window refuses it for the session.
+  signing() {
+    const { request } = this.current;
+    const progress = element("div", "add-progress");
+    progress.append(element("i"));
+    const actions = element("div", "add-actions");
+    const cancel = button("cancel", "esc");
+    cancel.classList.add("add-focus");
+    cancel.addEventListener("click", () => this.cancelRunning());
+    actions.append(element("span", "add-hint", "finish on the page your browser opened · kindric waits ten minutes"), cancel);
+    return [element("h2", "add-title", `Signing in to ${request.title}`), progress, actions];
+  }
+
+  async signIn() {
+    const current = this.current;
+    const { request, picked } = current;
+    current.stage = "signing";
+    this.render();
+    try {
+      await invoke("registry_sign_in", { zone: picked.zone, name: request.entry.name, version: request.entry.version });
+    } catch (error) {
+      if (current.cancelled) return;
+      current.error = `the sign-in did not finish: ${error}`;
+      current.outcome = { kind: "failed", error: current.error };
+      current.stage = "signin";
+      if (this.current === current) this.render();
+      return;
+    }
+    if (current.cancelled) return;
+    await this.review();
+  }
+
+  // No sign-in: the session hears why it was not added.
+  async giveUp() {
+    await this.tell(this.current.outcome);
+    this.close();
   }
 
   // The user closed the window during the review: the session hears « refused » now, and what the
@@ -279,13 +343,15 @@ export class AdditionWindow {
         current.query = "";
         this.render();
       } else if (current.stage === "choose") this.refuse();
-      else if (current.stage === "running") this.cancelRunning();
+      else if (current.stage === "running" || current.stage === "signing") this.cancelRunning();
+      else if (current.stage === "signin") this.giveUp();
       else this.close();
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
       if (current.stage === "choose" && Date.now() - this.openedAt >= ENTER_AFTER_MS) this.review();
+      else if (current.stage === "signin") this.signIn();
       else if (current.stage === "done") this.close();
       return;
     }
