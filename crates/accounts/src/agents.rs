@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::codex_project::quoted;
+use crate::agent::Agent;
+use crate::codex_project::{is_ours, quoted};
 use crate::error::{Error, Result, fail};
 use crate::files;
 use crate::memory::Memory;
 use crate::paths::Paths;
-use crate::project_agents::{AgentFile, parse};
-use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, project_dir};
+use crate::project_agents::{AgentFile, agent_spot, parse};
+use crate::projects::{AGENTS, agent_name, agents_in, global_agents_dir, global_mods_dir, mods_dir, project_dir};
+use crate::shared;
 
 /// The fields of the header the settings write; any other is kept as it is.
 const WRITTEN: [&str; 4] = ["name", "description", "tools", "model"];
@@ -173,6 +175,162 @@ pub fn remove(paths: &Paths, zone: Option<&str>, file: &str) -> Result<()> {
     fs::remove_file(&path).map_err(|error| Error(format!("cannot remove {}: {error}", path.display())))
 }
 
+/// Where an agent kindric does not keep comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// A file in a folder of the project, which only `tool` reads: `claude`, `codex` or `opencode`.
+    Folder { tool: String },
+    /// A mod kindric gives the place, by its folder's name.
+    Mod { name: String },
+}
+
+/// An agent a place gets that kindric does not keep in `agents/`: one put in a folder of a
+/// project by hand or by a session, or one of a mod.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FoundAgent {
+    pub name: String,
+    pub description: String,
+    /// The project whose folder or mod gives it; none for a mod of every session.
+    pub zone: Option<String>,
+    pub source: Source,
+    pub path: PathBuf,
+}
+
+/// Where Claude Code, Codex and OpenCode read the agents of a folder: `(tool, folder under it,
+/// folder of the agents, extension)`.
+const FOLDER_SPOTS: [(Agent, &str, &str, &str, &str); 3] =
+    [(Agent::ClaudeCode, "claude", ".claude", "agents", "md"), (Agent::Codex, "codex", ".codex", "agents", "toml"), (Agent::OpenCode, "opencode", ".opencode", "agent", "md")];
+
+/// The agents the places get beside those of `list`: those in the folders of each project, but
+/// the links kindric lays there itself, then those of the mods of every session and of each
+/// project.
+pub fn found(paths: &Paths) -> Result<Vec<FoundAgent>> {
+    let mut found = mod_agents(&global_mods_dir(paths), None);
+    let memory = Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists);
+    for zone in zones(paths)? {
+        if let (Some(memory), Some(home)) = (&memory, paths.home()) {
+            for folder in memory.folders_of(&zone, home).unwrap_or_default() {
+                found.extend(folder_agents(paths, &zone, &folder));
+            }
+        }
+        found.extend(mod_agents(&mods_dir(paths, &zone), Some(&zone)));
+    }
+    Ok(found)
+}
+
+/// The agents in `folder`, a folder of the project `zone`, that kindric did not lay there.
+fn folder_agents(paths: &Paths, zone: &str, folder: &Path) -> Vec<FoundAgent> {
+    let mut found = Vec::new();
+    for (agent, tool, outer, inner, extension) in FOLDER_SPOTS {
+        let Ok(entries) = fs::read_dir(folder.join(outer).join(inner)) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> =
+            entries.filter_map(|entry| entry.ok().map(|entry| entry.path())).filter(|path| path.is_file() && path.extension().is_some_and(|found| found == extension)).collect();
+        files.sort();
+        for file in files {
+            let stem = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let laid = agent_spot(paths, folder, zone, agent, &stem).is_some_and(|(_, built)| is_ours(&file, &built));
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            if laid {
+                continue;
+            }
+            let parsed = if agent == Agent::Codex { codex_agent(&stem, &text) } else { parse(&stem, &text) };
+            found.push(FoundAgent { name: parsed.name, description: parsed.description, zone: Some(zone.to_string()), source: Source::Folder { tool: tool.into() }, path: file });
+        }
+    }
+    found
+}
+
+/// The agents of the mods in `mods`, one folder each.
+fn mod_agents(mods: &Path, zone: Option<&str>) -> Vec<FoundAgent> {
+    let mut found = Vec::new();
+    for plugin in shared::skills_in(mods) {
+        let name = plugin.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        for file in agents_in(&plugin.join(AGENTS)) {
+            let stem = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let parsed = parse(&stem, &text);
+            found.push(FoundAgent { name: parsed.name, description: parsed.description, zone: zone.map(String::from), source: Source::Mod { name: name.clone() }, path: file });
+        }
+    }
+    found
+}
+
+/// An agent of Codex, a TOML file with `name`, `description` and `developer_instructions`; a
+/// `sandbox_mode` of `read-only` reads as the tools that only read.
+fn codex_agent(stem: &str, text: &str) -> AgentFile {
+    let table: toml::Table = toml::from_str(text).unwrap_or_default();
+    let field = |key: &str| table.get(key).and_then(toml::Value::as_str).map(String::from);
+    let read_only = field("sandbox_mode").as_deref() == Some("read-only");
+    AgentFile {
+        name: field("name").filter(|name| valid_name(name)).unwrap_or_else(|| stem.to_string()),
+        description: field("description").unwrap_or_default(),
+        tools: read_only.then(|| READ_ONLY.iter().map(|tool| tool.to_string()).collect()),
+        model: None,
+        dropped: Vec::new(),
+        instructions: field("developer_instructions").unwrap_or_default(),
+    }
+}
+
+/// The tools of an agent that only reads, as the role « read » of the settings gives them.
+const READ_ONLY: [&str; 3] = ["Read", "Grep", "Glob"];
+
+/// Moves the agent of the file `path`, one in a folder of the project `zone` (as `found` gives
+/// it), into the agents kindric keeps for `zone`, which then gives it to Claude Code, Codex and
+/// OpenCode. An agent of Claude Code keeps its file as it is; one of Codex or OpenCode is written
+/// in Claude Code's format. The file in the folder goes once kindric's is written. Refused when
+/// kindric already has an agent of that name there.
+pub fn take(paths: &Paths, zone: &str, path: &Path) -> Result<PathBuf> {
+    let Some(agent) = found(paths)?.into_iter().find(|agent| agent.zone.as_deref() == Some(zone) && agent.path == path && matches!(agent.source, Source::Folder { .. })) else {
+        return fail(format!("{} is not an agent in a folder of {zone}: read the list again", path.display()));
+    };
+    let Source::Folder { tool } = &agent.source else {
+        return fail("only an agent in a folder can be taken");
+    };
+    let text = fs::read_to_string(path).map_err(|error| Error(format!("cannot read {}: {error}", path.display())))?;
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let target = if tool == "claude" {
+        if !valid_name(&agent.name) {
+            return fail(format!("{:?} cannot name an agent: letters, digits, - _ and . only, up to 64", agent.name));
+        }
+        let dir = agents_dir(paths, Some(zone))?;
+        if agents_in(&dir).iter().any(|file| agent_name(file) == agent.name) {
+            return fail(format!("{zone} already has an agent named {}: rename one first", agent.name));
+        }
+        let target = dir.join(format!("{}.md", agent.name));
+        if target.exists() {
+            return fail(format!("{} exists and is not the agent {}: left as it is", target.display(), agent.name));
+        }
+        files::create_private_dir(&dir).map_err(|error| Error(format!("cannot create {}: {error}", dir.display())))?;
+        files::write_atomic(&target, &text).map_err(|error| Error(format!("cannot write {}: {error}", target.display())))?;
+        target
+    } else {
+        let parsed = if tool == "codex" { codex_agent(&stem, &text) } else { opencode_agent(&stem, &text) };
+        let description = if parsed.description.trim().is_empty() { first_line(&parsed.instructions) } else { parsed.description };
+        let input = AgentInput { name: parsed.name, description, tools: parsed.tools, model: None, instructions: parsed.instructions };
+        save(paths, Some(zone), None, &input)?
+    };
+    fs::remove_file(path).map_err(|error| Error(format!("{} written, but {} could not be removed: remove it, or sessions get the agent twice: {error}", target.display(), path.display())))?;
+    Ok(target)
+}
+
+/// An agent of OpenCode: its description and instructions; `tools:` there is a table of tools
+/// turned on or off, not a list Claude Code reads, so it is left out (every tool).
+fn opencode_agent(stem: &str, text: &str) -> AgentFile {
+    AgentFile { tools: None, model: None, ..parse(stem, text) }
+}
+
+/// The first line of `text` that says something, as a description.
+fn first_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_string()
+}
+
 /// The agent in Claude Code's format: `name`, `description`, `tools` when it has a list, `model`
 /// when it has one, the fields `kept` as they were, then the instructions.
 fn text_of(input: &AgentInput, kept: &str) -> String {
@@ -221,7 +379,7 @@ fn other_fields(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::test_dir;
+    use crate::files::{self, test_dir};
 
     fn setup(label: &str) -> (PathBuf, Paths) {
         let root = test_dir::fresh(&format!("agents-{label}"));
@@ -328,6 +486,112 @@ mod tests {
         assert!(global.join("a.md").exists() && !global.join("twin.md").exists(), "the file picked goes, not the first of the name");
         assert!(remove(&paths, None, "../api/agents/rev").is_err(), "a file name only");
         assert!(save(&paths, None, Some(&previous(None, "gone")), &input("x", "d")).unwrap_err().to_string().contains("no longer there"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `setup` with the zone `api` at `~/repo`, and a Codex account so that kindric lays its links.
+    fn with_folder(label: &str) -> (PathBuf, Paths, PathBuf) {
+        let (root, paths) = setup(label);
+        fs::write(root.join("home/.kindric/memory/projets/api/claude.md"), "---\ndirectory: ~/repo\n---\n").unwrap();
+        let folder = root.join("home/repo");
+        fs::create_dir_all(folder.join(".git/info")).unwrap();
+        files::create_private_dir(&paths.config_dir).unwrap();
+        fs::create_dir_all(paths.account_dir("cx")).unwrap();
+        crate::agent::write(&paths.account_dir("cx"), Agent::Codex).unwrap();
+        files::append_line(&paths.registry_file(), "cx").unwrap();
+        (root, paths, folder)
+    }
+
+    fn put(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn names(found: &[FoundAgent]) -> Vec<(String, Option<String>, Source)> {
+        found.iter().map(|agent| (agent.name.clone(), agent.zone.clone(), agent.source.clone())).collect()
+    }
+
+    fn folder(tool: &str) -> Source {
+        Source::Folder { tool: tool.into() }
+    }
+
+    #[test]
+    fn the_agents_of_a_projects_folder_and_of_the_mods_are_found_but_not_kindrics_links() {
+        let (root, paths, repo) = with_folder("found");
+        put(&repo.join(".claude/agents/worker.md"), "---\nname: worker\ndescription: Codes\n---\nCode.\n");
+        put(&repo.join(".claude/agents/notes.txt"), "not an agent");
+        put(&repo.join(".codex/agents/scout.toml"), "name = \"scout\"\ndescription = \"Looks around\"\ndeveloper_instructions = \"Look.\"\n");
+        put(&repo.join(".opencode/agent/writer.md"), "---\ndescription: Writes\nmode: subagent\n---\nWrite.\n");
+        put(&mods_dir(&paths, "api").join("lint/agents/linter.md"), "---\ndescription: Lints\n---\nLint.\n");
+        put(&global_mods_dir(&paths).join("kit/agents/helper.md"), "---\ndescription: Helps\n---\nHelp.\n");
+        save(&paths, Some("api"), None, &input("reviewer", "Reviews")).unwrap();
+        crate::project_agents::links(&paths, &repo);
+        assert!(repo.join(".codex/agents/reviewer.toml").exists(), "kindric laid its link");
+        let found = found(&paths).unwrap();
+        let api = Some("api".to_string());
+        assert_eq!(
+            names(&found),
+            [
+                ("helper".into(), None, Source::Mod { name: "kit".into() }),
+                ("worker".into(), api.clone(), folder("claude")),
+                ("scout".into(), api.clone(), folder("codex")),
+                ("writer".into(), api.clone(), folder("opencode")),
+                ("linter".into(), api, Source::Mod { name: "lint".into() }),
+            ]
+        );
+        assert_eq!(found[2].description, "Looks around");
+        assert_eq!(found[1].path, repo.join(".claude/agents/worker.md"));
+        assert_eq!(list(&paths).unwrap().len(), 1, "only kindric's own in the list");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_of_claude_code_taken_into_kindric_keeps_its_file_and_leaves_the_folder() {
+        let (root, paths, repo) = with_folder("take-claude");
+        let text = "---\nname: worker\ndescription: Codes\ncolor: blue\nmodel: sonnet\n---\nCode.\n";
+        let file = repo.join(".claude/agents/worker.md");
+        put(&file, text);
+        let target = take(&paths, "api", &file).unwrap();
+        assert_eq!(target, project_dir(&paths, "api").join("agents/worker.md"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), text, "the file as it was");
+        assert!(!file.exists(), "no longer in the folder");
+        assert!(repo.join(".claude/agents").is_dir(), "its folder stays");
+        assert_eq!(list(&paths).unwrap()[0].model.as_deref(), Some("sonnet"));
+        assert!(found(&paths).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_agent_of_codex_or_opencode_taken_into_kindric_is_written_for_claude_code() {
+        let (root, paths, repo) = with_folder("take-other");
+        let scout = repo.join(".codex/agents/scout.toml");
+        put(&scout, "name = \"scout\"\ndescription = \"Looks around\"\ndeveloper_instructions = \"Look.\"\nsandbox_mode = \"read-only\"\n");
+        let writer = repo.join(".opencode/agent/writer.md");
+        put(&writer, "---\nmode: subagent\ntools:\n  bash: false\n---\nWrite the docs.\n");
+        take(&paths, "api", &scout).unwrap();
+        take(&paths, "api", &writer).unwrap();
+        let listed = list(&paths).unwrap();
+        assert_eq!((listed[0].name.as_str(), listed[0].description.as_str(), listed[0].instructions.as_str()), ("scout", "Looks around", "Look.\n"));
+        assert_eq!(listed[0].tools, Some(READ_ONLY.iter().map(|tool| tool.to_string()).collect()), "read-only reads as the tools that read");
+        assert_eq!((listed[1].name.as_str(), listed[1].description.as_str(), listed[1].tools.clone()), ("writer", "Write the docs.", None), "no description: its first line");
+        assert!(!scout.exists() && !writer.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn taking_is_refused_for_a_name_kindric_has_and_for_a_file_not_found() {
+        let (root, paths, repo) = with_folder("take-refused");
+        save(&paths, Some("api"), None, &input("worker", "Codes")).unwrap();
+        let file = repo.join(".claude/agents/worker.md");
+        put(&file, "---\nname: worker\ndescription: Codes too\n---\nCode.\n");
+        assert!(take(&paths, "api", &file).unwrap_err().to_string().contains("already has an agent named worker"));
+        assert!(file.exists(), "left where it was");
+        let elsewhere = root.join("home/other.md");
+        put(&elsewhere, "---\ndescription: d\n---\n");
+        assert!(take(&paths, "api", &elsewhere).unwrap_err().to_string().contains("not an agent in a folder of api"));
+        assert!(elsewhere.exists());
+        put(&mods_dir(&paths, "api").join("lint/agents/linter.md"), "---\ndescription: Lints\n---\n");
+        assert!(take(&paths, "api", &mods_dir(&paths, "api").join("lint/agents/linter.md")).is_err(), "a mod's agent stays in its mod");
         fs::remove_dir_all(root).unwrap();
     }
 }

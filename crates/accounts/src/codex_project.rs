@@ -252,7 +252,7 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// A link of kindric into the folder of `built_file`, or a copy of it that nobody changed.
-fn is_ours(link: &Path, built_file: &Path) -> bool {
+pub(crate) fn is_ours(link: &Path, built_file: &Path) -> bool {
     if is_link(link) {
         let built = built_file.parent().unwrap_or(built_file);
         return fs::read_link(link).is_ok_and(|target| target.starts_with(built));

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ROLES, changed, checks, codexReadOnly, givesOwnInstead, inheritedIn, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, codexReadOnly, folderAgentsIn, folderLine, folderReach, givesOwnInstead, modAgentsIn, modsLine, inheritedIn, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const agents = [
   { name: "explainer", file: "explainer", zone: null, description: "Explains code to a beginner, one idea at a time.", tools: null, others: [], instructions: "" },
@@ -139,4 +139,22 @@ test("who gets an agent, in words, with the tone of each letter", () => {
 test("the search finds an agent by its name, place and description", () => {
   assert.ok(searchText(agents[0]).includes("all sessions"));
   assert.ok(searchText(agents[1]).includes("reviews a diff"));
+});
+
+test("an agent in a folder goes to its tool only, and the mods' agents are named with their mod", () => {
+  const found = [
+    { name: "worker", description: "Codes", zone: "Pro", source: { folder: { tool: "claude" } }, path: "/home/me/Pro/.claude/agents/worker.md" },
+    { name: "scout", description: "Looks", zone: "Pro", source: { folder: { tool: "codex" } }, path: "/home/me/Pro/.codex/agents/scout.toml" },
+    { name: "linter", description: "Lints", zone: "Pro", source: { mod: { name: "lint" } }, path: "/x/lint/agents/linter.md" },
+    { name: "helper", description: "Helps", zone: null, source: { mod: { name: "kit" } }, path: "/x/kit/agents/helper.md" },
+  ];
+  assert.deepEqual(folderAgentsIn(found, "Pro").map((agent) => agent.name), ["worker", "scout"]);
+  assert.deepEqual(folderAgentsIn(found, null), []);
+  assert.deepEqual(modAgentsIn(found, null).map((agent) => agent.name), ["helper"]);
+  assert.deepEqual(folderReach("claude"), { claude: "given", codex: "none", opencode: "none" });
+  assert.deepEqual(folderReach("codex"), { claude: "none", codex: "trust", opencode: "none" });
+  assert.equal(folderLine(found[0], (path) => path.replace("/home/me", "~")), "~/Pro/.claude/agents · only Claude Code gets it");
+  assert.equal(folderLine(found[1]), "/home/me/Pro/.codex/agents · only Codex gets it");
+  assert.equal(modsLine(modAgentsIn(found, "Pro")), "also from mods: linter (lint)");
+  assert.equal(modsLine([]), "");
 });

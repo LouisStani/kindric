@@ -61,6 +61,8 @@ export class AgentsView {
     this.tried = null;
     this.trying = false;
     this.agents = [];
+    // The agents kindric does not keep, in the folders of the projects and in the mods (agents_found).
+    this.found = [];
     this.zones = [];
     // zone → its folders, from projects_overview.
     this.folders = new Map();
@@ -79,8 +81,9 @@ export class AgentsView {
   // Reads the agents and the projects again; keeps the agent picked when it is still there.
   async load() {
     try {
-      const [agents, projects] = await Promise.all([invoke("agents_list"), invoke("projects_overview").catch(() => [])]);
+      const [agents, projects, found] = await Promise.all([invoke("agents_list"), invoke("projects_overview").catch(() => []), invoke("agents_found").catch(() => [])]);
       this.agents = agents;
+      this.found = found;
       this.zones = projects.map((project) => project.zone);
       this.folders = new Map(projects.map((project) => [project.zone, project.folders]));
       this.error = "";

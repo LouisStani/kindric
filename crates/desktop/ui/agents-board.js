@@ -165,3 +165,34 @@ export function tryAccount(accounts, usages) {
 export function searchText(agent) {
   return `agents subagents ${agent.name} ${placeName(agent.zone)} ${agent.description}`.toLowerCase();
 }
+
+// The agents put in a folder of the project `zone` (agents_found), which only the tool reading
+// that folder gets.
+export function folderAgentsIn(found, zone) {
+  return found.filter((agent) => agent.zone === zone && agent.source.folder);
+}
+
+// The agents the mods of `zone` give it, null for those of all sessions.
+export function modAgentsIn(found, zone) {
+  return found.filter((agent) => agent.zone === zone && agent.source.mod);
+}
+
+const TOOL_NAMES = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+
+// The letters C X O of an agent in a folder: only its tool gets it, Codex once it trusts the folder.
+export function folderReach(tool) {
+  const reach = { claude: "none", codex: "none", opencode: "none" };
+  reach[tool] = tool === "codex" ? "trust" : "given";
+  return reach;
+}
+
+// Where an agent in a folder is, `~/Pro/.claude/agents`, and who gets it.
+export function folderLine(agent, short = (path) => path) {
+  const folder = agent.path.replace(/[/\\][^/\\]*$/, "");
+  return `${short(folder)} · only ${TOOL_NAMES[agent.source.folder.tool] ?? agent.source.folder.tool} gets it`;
+}
+
+// The line of a place on its mods' agents: `also from mods: linter (lint), helper (kit)`.
+export function modsLine(agents) {
+  return agents.length ? `also from mods: ${agents.map((agent) => `${agent.name} (${agent.source.mod.name})`).join(", ")}` : "";
+}
