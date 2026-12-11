@@ -628,6 +628,8 @@ mod tests {
         assert_eq!(state["state"], "working");
         assert_eq!(typed.load(Ordering::SeqCst), 1);
         passes.stop("review-2").unwrap();
+        wait_for(&root, "review-2", |state| state["state"] == "over");
+        thread::sleep(Duration::from_millis(1200));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -406,10 +406,12 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     fn saved(root: &Path, id: &str) -> Value {
         serde_json::from_str(&std::fs::read_to_string(root.join("runs").join(format!("{id}.json"))).unwrap()).unwrap()
     }
 
+    #[cfg(unix)]
     fn rewrite(root: &Path, id: &str, change: impl FnOnce(&mut Value)) {
         let mut state = saved(root, id);
         change(&mut state);
