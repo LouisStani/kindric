@@ -143,10 +143,16 @@ fn opencode_of(servers: &Map<String, Value>) -> (Map<String, Value>, Vec<String>
     (mcp, warnings)
 }
 
+/// Why a server kindric signed in to is not given: its sign-in reaches Claude Code only.
+const SIGNED_IN: &str = "it needs the sign-in kindric keeps, which only Claude Code gets for now";
+
 pub(crate) fn server_of(config: &Value) -> Result<(Value, Vec<String>), String> {
     let config = config.as_object().ok_or("its settings are not an object")?;
     if let Some(kind) = config.get("type").and_then(Value::as_str).filter(|kind| !matches!(*kind, "stdio" | "http")) {
         return Err(format!("type {kind} is not one OpenCode runs"));
+    }
+    if config.contains_key("headersHelper") {
+        return Err(SIGNED_IN.into());
     }
     let mut command: Vec<Value> = Vec::new();
     let mut entry = Map::new();
@@ -300,6 +306,14 @@ mod tests {
             json!({ "db": { "type": "local", "command": ["run", "--key", "{env:API_KEY}"], "environment": { "TOKEN": "{env:TOKEN}" } } })
         );
         assert_eq!(warnings, ["field cwd of the MCP server db left out for OpenCode"]);
+    }
+
+    #[test]
+    fn a_server_kindric_signed_in_to_is_left_out() {
+        let servers: Map<String, Value> = serde_json::from_str(r#"{"buffer": {"type": "http", "url": "https://a", "headersHelper": "k mcp-token buffer"}}"#).unwrap();
+        let (mcp, warnings) = opencode_of(&servers);
+        assert!(mcp.is_empty());
+        assert_eq!(warnings, [format!("MCP server buffer left out for OpenCode: {SIGNED_IN}")]);
     }
 
     #[test]

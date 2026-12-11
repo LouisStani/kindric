@@ -475,8 +475,9 @@ mod tests {
                 let (status, text) = answers.get(format!("{method} {path}").as_str()).copied().unwrap_or((404, "{}"));
                 let text = text.replace("{base}", &address);
                 let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
-                stream.write_all(reply.as_bytes()).unwrap();
+                // Kept before the reply: the test reads it as soon as its call returns.
                 kept.lock().unwrap().push((method, target, headers, String::from_utf8_lossy(&body).into_owned()));
+                stream.write_all(reply.as_bytes()).unwrap();
             }
         });
         (base, seen)

@@ -1,11 +1,13 @@
 //! What kindric keeps out of its files: the sign-ins to MCP servers (`mcp_oauth::Grant`), in the
 //! keychain of the system (Keychain on macOS, Credential Manager on Windows, the Secret Service of
-//! the desktop on Linux). A session gets the access token through an environment variable, which
-//! the server's configuration names in its `Authorization` header: the token is in no file.
+//! the desktop on Linux). A Claude Code session gets the access token from `kindric-accounts
+//! mcp-token`, its `headersHelper`, each time it connects to the server: the token is in no file.
 
 use std::collections::HashMap;
 use std::io;
+use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -95,6 +97,32 @@ pub fn save_grant(vault: &dyn Vault, zone: Option<&str>, name: &str, grant: &Gra
     vault.set(&grant_key(zone, name), &text)
 }
 
+/// The sign-in to the server `name` of `zone`, renewed first when its token is about to end (and
+/// kept renewed); none when kindric has none.
+pub fn kept_grant(vault: &dyn Vault, zone: Option<&str>, name: &str, timeout: Duration) -> io::Result<Option<Grant>> {
+    let Some(mut grant) = load_grant(vault, zone, name)? else { return Ok(None) };
+    if grant.fresh(timeout).map_err(|error| other(format!("{name}: {error}")))? {
+        save_grant(vault, zone, name, &grant)?;
+    }
+    Ok(Some(grant))
+}
+
+/// What `kindric-accounts mcp-token` prints for Claude Code: the header that carries the token of
+/// the server `name` of `zone`, as a JSON object.
+pub fn token_header(vault: &dyn Vault, zone: Option<&str>, name: &str, timeout: Duration) -> io::Result<String> {
+    let Some(grant) = kept_grant(vault, zone, name, timeout)? else {
+        return Err(other(format!("kindric has no sign-in to {name}: sign in to it from kindric's window")));
+    };
+    Ok(json!({ "Authorization": format!("Bearer {}", grant.access_token) }).to_string())
+}
+
+/// The configuration Claude Code gets for the server `name` of `zone` kindric signed in to: its
+/// address, and `program` (kindric-accounts) as the command that gives its header.
+pub fn helper_config(url: &str, zone: Option<&str>, name: &str, program: &Path) -> Value {
+    let place = zone.map_or_else(String::new, |zone| format!(" --project \"{zone}\""));
+    json!({ "type": "http", "url": url, "headersHelper": format!("\"{}\" mcp-token \"{name}\"{place}", program.display()) })
+}
+
 pub fn forget_grant(vault: &dyn Vault, zone: Option<&str>, name: &str) -> io::Result<()> {
     vault.delete(&grant_key(zone, name))
 }
@@ -157,6 +185,26 @@ mod tests {
         assert!(is_signed_in(&config, "buffer"));
         assert!(!is_signed_in(&config, "other"));
         assert!(!is_signed_in(&json!({ "type": "http", "url": "https://a.example/mcp" }), "buffer"));
+    }
+
+    #[test]
+    fn the_header_comes_from_the_kept_sign_in() {
+        let vault = MemoryVault::default();
+        let timeout = Duration::from_secs(1);
+        assert!(token_header(&vault, None, "buffer", timeout).unwrap_err().to_string().contains("sign in to it"));
+        let lasting = Grant { expires_at: None, ..grant() };
+        save_grant(&vault, None, "buffer", &lasting).unwrap();
+        assert_eq!(token_header(&vault, None, "buffer", timeout).unwrap(), r#"{"Authorization":"Bearer a-1"}"#);
+        assert_eq!(kept_grant(&vault, None, "buffer", timeout).unwrap(), Some(lasting));
+        assert_eq!(kept_grant(&vault, Some("game"), "buffer", timeout).unwrap(), None);
+    }
+
+    #[test]
+    fn claude_code_asks_kindric_for_the_header() {
+        let program = Path::new("/bin/kindric-accounts");
+        assert_eq!(helper_config("https://a.example/mcp", None, "buffer", program)["headersHelper"], r#""/bin/kindric-accounts" mcp-token "buffer""#);
+        let config = helper_config("https://a.example/mcp", Some("game"), "buffer", program);
+        assert_eq!(config, json!({ "type": "http", "url": "https://a.example/mcp", "headersHelper": r#""/bin/kindric-accounts" mcp-token "buffer" --project "game""# }));
     }
 
     /// `cargo test -p kindric-accounts system_vault -- --ignored`: writes, reads and forgets an

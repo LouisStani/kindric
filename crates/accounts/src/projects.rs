@@ -134,7 +134,7 @@ fn project_plugins(paths: &Paths, account: &str, directory: &Path) -> ProjectPlu
 /// none when nothing is left.
 fn global_plugin(paths: &Paths, account: &str, taken_agents: &[String], taken_servers: &[String], warnings: &mut Vec<String>) -> Option<PathBuf> {
     let agents: Vec<PathBuf> = agents_in(&global_agents_dir(paths)).into_iter().filter(|agent| !taken_agents.contains(&agent_name(agent))).collect();
-    let mut servers = added_servers::as_reviewed(&added_servers::place(None), &global_dir(paths), warnings);
+    let mut servers = added_servers::as_reviewed(None, &global_dir(paths), &added_servers::SignIns::system(), warnings);
     servers.retain(|name, _| !taken_servers.contains(name));
     if agents.is_empty() && servers.is_empty() {
         return None;
@@ -311,7 +311,7 @@ pub fn zone_servers(paths: &Paths, zone: &str) -> (Map<String, Value>, Vec<Strin
 /// not be read or was held back.
 pub fn global_servers(paths: &Paths) -> (Map<String, Value>, Vec<String>) {
     let mut warnings = Vec::new();
-    let mut merged = added_servers::as_reviewed(&added_servers::place(None), &global_dir(paths), &mut warnings);
+    let mut merged = added_servers::as_reviewed(None, &global_dir(paths), &added_servers::SignIns::system(), &mut warnings);
     for plugin in shared::skills_in(&global_mods_dir(paths)) {
         add_plugin_servers(&mut merged, &plugin, "of all sessions", &mut warnings);
     }
@@ -450,10 +450,11 @@ fn plugin_servers(plugin: &Path, place: &str, warnings: &mut Vec<String>) -> Map
 fn merged_servers(sources: &[(String, PathBuf)]) -> (Map<String, Value>, Vec<String>) {
     let mut merged = Map::new();
     let mut warnings = Vec::new();
+    let sign_ins = added_servers::SignIns::system();
     for (zone, dir) in sources {
         let root = dir.to_string_lossy();
         let own = servers_in(zone, dir, MCP_FILE, &mut warnings);
-        let added = added_servers::as_reviewed(&added_servers::place(Some(zone)), dir, &mut warnings);
+        let added = added_servers::as_reviewed(Some(zone), dir, &sign_ins, &mut warnings);
         for (name, config) in own.into_iter().chain(added) {
             if merged.contains_key(&name) {
                 warnings.push(format!("MCP server {name} of the project {zone} left out: a deeper project or its .mcp.json has one of that name"));
