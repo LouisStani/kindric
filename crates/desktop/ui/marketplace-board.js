@@ -326,3 +326,14 @@ export function answerLines(result) {
   if (result.resources.length) lines.push({ title: "resources", items: result.resources });
   return lines;
 }
+
+// kindric refused to add a server because it wants an account, or refused the one kindric kept
+// (the words of registry_add.rs): signing in to it from the window lets it be added.
+export function needsSignIn(error) {
+  return /needs sign-in: sign in to it, then add it|refused its sign-in: sign in again/.test(`${error ?? ""}`);
+}
+
+// Adding goes on: the review runs, or the browser waits for the sign-in.
+export function busy(adding) {
+  return adding?.stage === "running" || adding?.stage === "signing";
+}

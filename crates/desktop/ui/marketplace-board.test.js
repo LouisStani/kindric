@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KINDS, addable, addedAsInstalled, answerLines, changedText, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, placeName, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
+import { KINDS, addable, addedAsInstalled, answerLines, busy, changedText, needsSignIn, commandText, namespaceText, registryKind, registryWay, settingLines, patternLines, contentsChips, contentsLines, contentsSource, counts, filtered, kindCounts, kindsOf, findingText, choiceNote, insideFolder, insideLines, matchingChoices, placeName, projectChoices, projectsHolding, repoText, reviewAccounts, reviewOn, reviewText, reviewedBy, updatedText } from "./marketplace-board.js";
 
 // The shape `marketplace_catalog` sends, as kindric-accounts' test of it fixes it.
 const plugin = (name, review, more = {}) => ({ id: name, name, slug: name.toLowerCase(), summary: "", version: null, publisher: null, repository: `https://github.com/x/${name.toLowerCase()}`, path: null, commit: "abc1234", review, claudeCode: true, documentation: null, ...more });
@@ -220,4 +220,16 @@ test("the servers kindric added read as the plugins it added, and what a server 
     { title: "tools", items: ["forecast", "alerts"] },
     { title: "resources", items: ["cities"] },
   ]);
+});
+
+test("a refusal for want of an account offers the sign-in, other failures do not", () => {
+  assert.equal(needsSignIn("buffer needs sign-in: sign in to it, then add it"), true);
+  assert.equal(needsSignIn("Error: buffer refused its sign-in: sign in again"), true);
+  assert.equal(needsSignIn("buffer needs sign-in, and its sign-in could not be read: the keychain is locked"), false, "the keychain is the problem, not the account");
+  assert.equal(needsSignIn("needs sign-in: it asks for the header Authorization"), false, "a key to type, which no sign-in gives");
+  assert.equal(needsSignIn(undefined), false);
+  assert.equal(busy({ stage: "signing" }), true);
+  assert.equal(busy({ stage: "running" }), true);
+  assert.equal(busy({ stage: "done" }), false);
+  assert.equal(busy(null), false);
 });

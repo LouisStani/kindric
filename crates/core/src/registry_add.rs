@@ -69,6 +69,8 @@ pub struct ServerAddResult {
     pub cached: bool,
     pub cost_usd: Option<f64>,
     pub patterns: Vec<PatternFinding>,
+    /// kindric signed in to it: only Claude Code sessions get it, through `kindric-accounts mcp-token`.
+    pub signed_in: bool,
 }
 
 fn other(message: impl Into<String>) -> io::Error {
@@ -236,6 +238,7 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
         cached,
         cost_usd: review.cost_usd,
         patterns,
+        signed_in: installed && grant.is_some(),
     })
 }
 

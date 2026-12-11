@@ -79,4 +79,5 @@ test("the review shows its steps, and its verdict goes back to the session", () 
   assert.deepEqual(outcomeOf({ installed: false, verdict: { summary: "A tool sends files away." } }, "kindric"), { kind: "flagged", summary: "A tool sends files away." });
   assert.equal(addedNote(linear, "kindric"), "Claude Code, Codex and OpenCode sessions started in a folder of kindric get it from their next start.");
   assert.equal(addedNote(design, null), "Claude Code sessions get it from their next start, any account, any folder.");
+  assert.equal(addedNote(linear, "kindric", true), "Claude Code sessions started in a folder of kindric get it from their next start.", "Codex and OpenCode do not get a server kindric signed in to");
 });

@@ -75,7 +75,7 @@ export function outcomeOf(result, zone) {
 }
 
 // Who gets it from now on, for the window « added ».
-export function addedNote(request, zone) {
-  const who = request.kind === "server" ? "Claude Code, Codex and OpenCode sessions" : "Claude Code sessions";
+export function addedNote(request, zone, signedIn = false) {
+  const who = request.kind === "server" && !signedIn ? "Claude Code, Codex and OpenCode sessions" : "Claude Code sessions";
   return zone ? `${who} started in a folder of ${zone} get it from their next start.` : `${who} get it from their next start, any account, any folder.`;
 }
