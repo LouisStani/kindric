@@ -22,6 +22,7 @@ use crate::opencode;
 use crate::origins::{self, Origin};
 use crate::session_add::{self, Request, What};
 use crate::workflow_output;
+use crate::workflow::{Kind as WorkflowKind, Workflow};
 use crate::workflow_store;
 
 const SERVER_NAME: &str = "kindric";
@@ -131,10 +132,6 @@ const MESSAGE_TOOLS: [&str; 3] = ["list_sessions", "send_message", "read_message
 /// closed group, whose servers and plugins are its own (decision 725).
 const ADD_TOOLS: [&str; 2] = ["search", "add"];
 
-/// The tools that build workflows (decision 752): kindric's own work, never for a member of a
-/// closed group. None of them runs a workflow: the user does.
-const WORKFLOW_TOOLS: [&str; 4] = ["list_workflows", "read_workflow", "write_workflow", "workflow_parts"];
-
 /// How long OpenCode lets a tool run, whatever its configuration says (OpenCode 2.4.4, read in its
 /// code: `timeout.execution`, else 12 h).
 const OPENCODE_TOOL_SECONDS: u64 = 12 * 60 * 60;
@@ -142,12 +139,53 @@ const OPENCODE_TOOL_SECONDS: u64 = 12 * 60 * 60;
 /// `add` gives up this long before the agent would end the call, and takes its request back.
 const GIVE_UP_MARGIN_SECONDS: u64 = 60;
 
-/// A member of a closed group gets its group's artifacts and nothing else of the server.
+/// A member of a closed group gets its group's artifacts and workflows, and nothing else of the
+/// server.
 pub struct Closed {
     pub group: String,
+    /// The accounts of the group: the only ones its workflows run agent blocks on.
+    pub members: Vec<String>,
     /// What the account may not read (`kindric_accounts::isolation::unreadable`): no copy is made
     /// from there, it would hand the file over to the session.
     pub unreadable: Vec<PathBuf>,
+}
+
+impl Closed {
+    /// Why the group may not see or write `workflow`, if it may not: every agent block runs on an
+    /// account of the group, named, and no block works in a folder the account may not read.
+    fn refuses(&self, workflow: &Workflow) -> Option<String> {
+        for block in &workflow.blocks {
+            let directory = match &block.kind {
+                WorkflowKind::Agent { account, directory, .. } => {
+                    if !account.as_ref().is_some_and(|account| self.members.contains(account)) {
+                        return Some(format!(
+                            "block {} runs on {}: in the closed group {}, every agent block names its account, one of {}",
+                            block.id,
+                            account.as_deref().map_or("the project's account".to_string(), |account| format!("account {account}")),
+                            self.group,
+                            self.members.join(", ")
+                        ));
+                    }
+                    directory
+                }
+                WorkflowKind::Script { directory, .. } => directory,
+                WorkflowKind::Http { .. } | WorkflowKind::Page { .. } => continue,
+            };
+            if let Err(problem) = check_reachable(&expand_home(directory), self) {
+                return Some(format!("block {}: {problem}", block.id));
+            }
+        }
+        None
+    }
+}
+
+/// `path` with a leading `~/` made the home folder.
+fn expand_home(path: &str) -> PathBuf {
+    let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"));
+    match (rest, std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
 }
 
 /// Refuses `source` when it lies in what `closed` may not read, links and `..` resolved first. A
@@ -227,22 +265,35 @@ fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// The tools a caller is offered: the artifacts alone for a member of a closed group.
+/// The tools a caller is offered: artifacts and workflows alone for a member of a closed group.
 fn tools_for(closed: bool) -> Value {
     let mut tools = tool_definitions();
     if closed && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| {
-            !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name) || WORKFLOW_TOOLS.contains(&name))
-        });
+        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name)));
     }
     tools
 }
 
-/// The accounts and agents a workflow can use, read again at each call.
-fn workflow_parts() -> Result<String, String> {
+/// The accounts and agents a workflow can use, read again at each call: for a closed group, its
+/// accounts, and the agents of the projects its account may read.
+fn workflow_parts(closed: Option<&Closed>) -> Result<String, String> {
     let paths = accounts::paths().map_err(|error| format!("cannot find kindric-accounts' settings: {error}"))?;
     let (names, _) = accounts::registered(&paths).map_err(|error| format!("cannot list the accounts: {error}"))?;
     let agents = kindric_accounts::agents::list(&paths).map_err(|error| format!("cannot list the agents: {error}"))?;
+    let (names, agents) = match closed {
+        None => (names, agents),
+        Some(closed) => {
+            let names = names.into_iter().filter(|name| closed.members.contains(name)).collect();
+            let agents = agents
+                .into_iter()
+                .filter(|agent| {
+                    let dir = agent.zone.as_deref().map_or_else(|| kindric_accounts::projects::global_agents_dir(&paths), |zone| kindric_accounts::projects::project_dir(&paths, zone));
+                    check_reachable(&dir, closed).is_ok()
+                })
+                .collect();
+            (names, agents)
+        }
+    };
     let agents: Vec<_> = agents.into_iter().map(|agent| (agent.name, agent.zone, agent.description)).collect();
     Ok(workflow_store::parts(&names, &agents))
 }
@@ -597,10 +648,6 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             let account = self.caller.account();
             return tool_text(format!("account {account} is in the closed group {group}: kindric adds no servers or plugins there"), true);
         }
-        if let Some(group) = self.closed_group().filter(|_| WORKFLOW_TOOLS.contains(&name)) {
-            let account = self.caller.account();
-            return tool_text(format!("account {account} is in the closed group {group}: kindric's workflows are not built from there"), true);
-        }
         let result = self.caller.identity(params).and_then(|me| match name {
             "list_sessions" => self.list_sessions(&me),
             "send_message" => self.send_message(&me, &arguments),
@@ -611,7 +658,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             "list_workflows" => self.list_workflows(),
             "read_workflow" => self.read_workflow(&arguments),
             "write_workflow" => self.write_workflow(&arguments),
-            "workflow_parts" => workflow_parts(),
+            "workflow_parts" => workflow_parts(self.closed.as_ref()),
             workflow_output::TOOL => {
                 let root = workflow_output::root_in(&self.place.data_dir);
                 let ticket = arguments.get("ticket").and_then(Value::as_str).unwrap_or_default();
@@ -629,8 +676,14 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         workflow_output::root_in(&self.place.data_dir)
     }
 
+    /// Whether a closed group may see the workflow named `name`: one it cannot read is not its own.
+    fn shown(&self, name: &str) -> bool {
+        self.closed.as_ref().is_none_or(|closed| workflow_store::read(&self.workflows_root(), name).is_ok_and(|workflow| closed.refuses(&workflow).is_none()))
+    }
+
     fn list_workflows(&self) -> Result<String, String> {
-        let list = workflow_store::list(&self.workflows_root()).map_err(|error| format!("cannot list the workflows: {error}"))?;
+        let mut list = workflow_store::list(&self.workflows_root()).map_err(|error| format!("cannot list the workflows: {error}"))?;
+        list.retain(|summary| self.shown(&summary.name));
         if list.is_empty() {
             return Ok("No workflow yet.".to_string());
         }
@@ -650,11 +703,23 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     fn read_workflow(&self, arguments: &Value) -> Result<String, String> {
         let name = arguments.get("name").and_then(Value::as_str).ok_or("missing argument: name")?;
         let workflow = workflow_store::read(&self.workflows_root(), name)?;
+        if let Some(closed) = self.closed.as_ref().filter(|closed| closed.refuses(&workflow).is_some()) {
+            return Err(format!("no workflow of the closed group {} is named « {name} »: list_workflows gives their names", closed.group));
+        }
         serde_json::to_string_pretty(&workflow).map_err(|error| error.to_string())
     }
 
     fn write_workflow(&self, arguments: &Value) -> Result<String, String> {
         let given = arguments.get("workflow").ok_or("missing argument: workflow")?;
+        if let Some(closed) = &self.closed {
+            let workflow: Workflow = serde_json::from_value(given.clone()).map_err(|error| format!("Not saved: this is not a workflow: {error}"))?;
+            if let Some(problem) = closed.refuses(&workflow) {
+                return Err(format!("Not saved: {problem}."));
+            }
+            if workflow_store::read(&self.workflows_root(), &workflow.name).is_ok() && !self.shown(&workflow.name) {
+                return Err(format!("Not saved: the name « {} » is taken outside the closed group {}: choose another name.", workflow.name, closed.group));
+            }
+        }
         match workflow_store::write(&self.workflows_root(), given) {
             Ok(workflow) => Ok(format!(
                 "Saved « {} » ({} blocks): the user sees it in kindric's workflows page. Running it is the user's choice: do not ask kindric to run it.",
@@ -812,7 +877,7 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
         None => caller_from_env()?,
     };
     let closed = match accounts::closed_group_of(caller.account())? {
-        Some(group) => Some(Closed { group, unreadable: accounts::unreadable_by(caller.account())? }),
+        Some(group) => Some(Closed { members: accounts::members_of(&group)?, group, unreadable: accounts::unreadable_by(caller.account())? }),
         None => None,
     };
     let place = Place { data_dir: mailbox::data_dir()?, cwd: std::env::current_dir()? };
@@ -960,6 +1025,42 @@ mod tests {
         assert!(text(&saved).starts_with("Saved « Review a PR » (2 blocks)"), "{saved}");
         assert_eq!(text(&call(&server, "list_workflows", json!({}))), "- Review a PR · 1 agent block(s), 1 tool block(s)");
         assert!(text(&call(&server, "read_workflow", json!({ "name": "review a pr" }))).contains("\"prompt\": \"Judge {{tests.output}}\""));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_closed_group_sees_and_writes_the_workflows_of_its_accounts_alone() {
+        let root = temp_root("closed-workflows");
+        let (work, perso) = (root.join("work"), root.join("perso"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&perso).unwrap();
+        let pro = closed_server(&root, vec![perso.clone()]);
+        let open = server("aaaaaaaa-1111", "louis", &root);
+        let workflow = |name: &str, account: Value, directory: &Path| {
+            json!({ "name": name, "blocks": [
+                { "id": "issue", "kind": { "type": "agent", "account": account, "directory": directory, "prompt": "Read the issue", "output": [ { "name": "plan", "kind": "text" } ] } },
+                { "id": "tests", "kind": { "type": "script", "command": "cargo test", "directory": directory } } ],
+              "links": [ { "from": "issue", "to": "tests" } ] })
+        };
+        let mine = call(&open, "write_workflow", json!({ "workflow": workflow("Perso", Value::Null, &perso) }));
+        assert_eq!(mine["isError"], false, "{}", text(&mine));
+        assert_eq!(text(&call(&pro, "list_workflows", json!({}))), "No workflow yet.", "a workflow of the other accounts is not shown");
+        let hidden = call(&pro, "read_workflow", json!({ "name": "Perso" }));
+        assert_eq!(text(&hidden), "no workflow of the closed group work is named « Perso »: list_workflows gives their names");
+        let unnamed = call(&pro, "write_workflow", json!({ "workflow": workflow("Pro", Value::Null, &work) }));
+        assert_eq!(text(&unnamed), "Not saved: block issue runs on the project's account: in the closed group work, every agent block names its account, one of pro.");
+        let other = call(&pro, "write_workflow", json!({ "workflow": workflow("Pro", json!("louis"), &work) }));
+        assert!(text(&other).contains("block issue runs on account louis"), "{}", text(&other));
+        let barred = call(&pro, "write_workflow", json!({ "workflow": workflow("Pro", json!("pro"), &perso) }));
+        assert!(text(&barred).starts_with("Not saved: block issue: ") && text(&barred).contains("out of reach"), "{}", text(&barred));
+        let taken = call(&pro, "write_workflow", json!({ "workflow": workflow("Perso", json!("pro"), &work) }));
+        assert_eq!(text(&taken), "Not saved: the name « Perso » is taken outside the closed group work: choose another name.");
+        assert!(text(&call(&open, "read_workflow", json!({ "name": "Perso" }))).contains("perso"), "the other workflow is untouched");
+        let saved = call(&pro, "write_workflow", json!({ "workflow": workflow("Pro", json!("pro"), &work) }));
+        assert!(text(&saved).starts_with("Saved « Pro » (2 blocks)"), "{}", text(&saved));
+        assert_eq!(text(&call(&pro, "list_workflows", json!({}))), "- Pro · 1 agent block(s), 1 tool block(s)");
+        assert!(text(&call(&pro, "read_workflow", json!({ "name": "pro" }))).contains("\"account\": \"pro\""));
+        assert_eq!(text(&call(&open, "list_workflows", json!({}))).lines().count(), 2, "the open accounts see both");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1136,11 +1237,11 @@ mod tests {
     }
 
     fn closed_server(root: &Path, unreadable: Vec<PathBuf>) -> Server<impl Fn() -> io::Result<Vec<SessionInfo>> + use<>> {
-        server("cccccccc-3333", "pro", root).closed(Closed { group: "work".into(), unreadable })
+        server("cccccccc-3333", "pro", root).closed(Closed { group: "work".into(), members: vec!["pro".into()], unreadable })
     }
 
     #[test]
-    fn a_closed_group_gets_its_artifacts_and_no_messages() {
+    fn a_closed_group_gets_its_artifacts_and_workflows_and_no_messages() {
         let root = temp_root("closed");
         std::fs::create_dir_all(root.join("work")).unwrap();
         std::fs::write(root.join("work").join("plan.pdf"), b"pdf").unwrap();
@@ -1149,8 +1250,8 @@ mod tests {
         assert!(pro.handle(&init).unwrap()["result"].get("instructions").is_none(), "no tools to add there, nothing said");
         let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["keep_artifact", "give_output", "list_artifacts"], "a block of a workflow may run on a closed account");
-        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS).chain(&WORKFLOW_TOOLS) {
+        assert_eq!(names, ["keep_artifact", "list_workflows", "read_workflow", "write_workflow", "workflow_parts", "give_output", "list_artifacts"]);
+        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS) {
             let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi", "query": "linear" }));
             assert_eq!(refused["isError"], true, "{tool}");
             assert!(text(&refused).contains("closed group work"), "{}", text(&refused));

@@ -273,6 +273,12 @@ pub fn closed_group_of(account: &str) -> io::Result<Option<String>> {
     Ok(groups.closed_group_of(account).map(str::to_string))
 }
 
+/// The members of the group `group`, none if it does not exist.
+pub fn members_of(group: &str) -> io::Result<Vec<String>> {
+    let groups = kindric_accounts::groups::load(&paths()?).map_err(library_error)?;
+    Ok(groups.groups.iter().find(|known| known.name == group).map(|known| known.members.clone()).unwrap_or_default())
+}
+
 pub fn mark_isolated(sessions: &mut [SessionInfo], isolated: &[String]) {
     for session in sessions {
         session.isolated = isolated.contains(&session.account);
