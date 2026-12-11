@@ -14,7 +14,7 @@ import { expiresWithin, inHowLong, shortly, timeLeft } from "./expiry.js";
 import { Overview } from "./overview.js";
 import { inBar, summaryOf } from "./overview-board.js";
 import { chipState, dotSign, stateWords, tabMark } from "./chips.js";
-import { flowChips, flowNode, markInWorkflow, passesOf, shownPasses } from "./flows.js";
+import { askingKeys, flowChips, flowNode, markInWorkflow, passesOf, shownPasses } from "./flows.js";
 import { pickerItems } from "./picker.js";
 import { HistoryWindow } from "./history.js";
 import { Typing } from "./typing.js";
@@ -158,13 +158,20 @@ function chip(session, index) {
 }
 
 // A workflow's pass in the bar (`look`, flowChips): its blocks in a row, each by how it is doing,
-// then its name.
+// then its name. A click opens the session that asks, when one does (decision 784), else the pass.
 function flowItem(look) {
   const item = flowNode(look);
-  item.addEventListener("click", () => traced("flow click", () => workflowsPage.openPass(look.name, look.id)));
+  item.addEventListener("click", () => traced("flow click", () => openFlow(look)));
   item.addEventListener("mouseenter", () => showFlowTip(look, item));
   item.addEventListener("mouseleave", hideTip);
   return item;
+}
+
+function openFlow(look) {
+  const key = look.asks[0]?.session;
+  const session = key && lastView.sessions.find((row) => `${row.account}/${row.short_id}` === key);
+  if (session) return openSession(session);
+  return workflowsPage.openPass(look.name, look.id);
 }
 
 function showFlowTip(look, item) {
@@ -172,7 +179,7 @@ function showFlowTip(look, item) {
   const head = element("div");
   head.append(element("b", "", look.name), element("span", `tip-state flow-${look.state}`, look.words));
   const sessions = look.sessions.length ? `${look.sessions.length} session${look.sessions.length > 1 ? "s" : ""} in it: ${look.sessions.map((one) => one.block).join(", ")}` : "no session yet";
-  tip.replaceChildren(head, element("div", "", `workflow · ${look.done} of ${look.total} blocks done`), element("div", "", sessions), element("div", "", "click to see the pass and open its sessions"));
+  tip.replaceChildren(head, element("div", "", `workflow · ${look.done} of ${look.total} blocks done`), element("div", "", sessions), element("div", "", look.asks.length ? `click to answer ${look.asks[0].block}` : "click to see the pass and open its sessions"));
   tip.hidden = false;
   const box = item.getBoundingClientRect();
   tip.style.left = `${Math.max(Math.min(box.left, window.innerWidth - tip.offsetWidth - 8), 8)}px`;
@@ -255,7 +262,7 @@ function renderChips(view) {
   hideTip();
   const sessions = barSessions();
   const overview = Boolean(panes.state?.overview);
-  const flows = panes.state ? flowChips(passesOf(flowPasses, overview ? null : panes.activeTab().id, overview)).map(flowItem) : [];
+  const flows = panes.state ? flowChips(passesOf(flowPasses, overview ? null : panes.activeTab().id, overview), [], askingKeys(view.sessions ?? [])).map(flowItem) : [];
   if (overview) {
     // The overview shows every session itself; the bar, the passes that run (decision 761).
     chips.replaceChildren(...flows);
@@ -1505,6 +1512,7 @@ const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () 
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
 // A session of a pass, opened from the workflows page: its own chip is under the workflow's.
 const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), {
+  asking: () => askingKeys(lastView.sessions ?? []),
   place: () => {
     const tab = panes.state === null || panes.state.overview ? null : panes.activeTab();
     return { tab: tab?.id ?? null, folder: tab?.project?.directory ?? null };

@@ -99,6 +99,17 @@ pub fn discard(root: &Path, run: &str, block: &str) -> io::Result<()> {
     }
 }
 
+/// The ticket given to the block `block` of the pass `run` and not taken back, if any: a pass
+/// saved before its file kept its tickets is taken up with it (decision 786).
+pub fn ticket_of(root: &Path, run: &str, block: &str) -> Option<String> {
+    fs::read_dir(root.join("tickets")).ok()?.find_map(|entry| {
+        let name = entry.ok()?.file_name().into_string().ok()?;
+        let ticket = name.strip_suffix(".json")?;
+        let assignment = assignment_of(root, ticket)?;
+        (assignment.run == run && assignment.block == block).then(|| ticket.to_string())
+    })
+}
+
 fn assignment_of(root: &Path, ticket: &str) -> Option<Assignment> {
     if !is_safe_name(ticket) {
         return None;

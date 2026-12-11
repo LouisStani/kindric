@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { OVER_STAYS, STEPS_SHOWN, flowChip, flowChips, markInWorkflow, passesOf, shownPasses, startedOf } from "./flows.js";
+import { OVER_STAYS, STEPS_SHOWN, askingBlocks, askingKeys, flowChip, flowChips, markInWorkflow, passesOf, runningPasses, shownPasses, startedOf } from "./flows.js";
 import { inBar } from "./overview-board.js";
 
 const block = (id) => ({ id, title: "", kind: { type: "page", url: "x" }, max_runs: 5 });
@@ -79,4 +79,62 @@ test("a long workflow draws its first blocks and counts the others", () => {
   const chip = flowChip(pass("p-1", "Long", "working", many));
   assert.equal(chip.steps.length, STEPS_SHOWN);
   assert.equal(chip.more, 3);
+});
+
+test("a block whose session asks the user makes the chip ask, before a block that could not run", () => {
+  const sessions = { tests: "louis/aaaa0000", plan: "pro/9f2a11c0", post: "pro/bbbb1111" };
+  const one = pass("eng-1", "kindric", "working", { tests: "failed", plan: "running", post: "pending" }, { sessions });
+  const asking = askingKeys([
+    { account: "pro", short_id: "9f2a11c0", asks: true },
+    { account: "pro", short_id: "bbbb1111", asks: false },
+    { account: "louis", short_id: null, asks: true },
+  ]);
+  assert.deepEqual([...asking], ["pro/9f2a11c0"]);
+  const chip = flowChip(one, asking);
+  assert.equal(chip.state, "asking");
+  assert.equal(chip.words, "plan waits for your answer · tests could not run");
+  assert.deepEqual(chip.steps.map((step) => step.look), ["failed", "asking", "idle"]);
+  assert.deepEqual(chip.asks, [{ block: "plan", session: "pro/9f2a11c0" }]);
+  assert.equal(flowChips([one], [], asking)[0].state, "asking");
+  assert.equal(flowChip(one).state, "failed", "without sessions that ask, as before");
+});
+
+test("only a running block of a pass still going waits for the user", () => {
+  const sessions = { plan: "pro/9f2a11c0", fix: "pro/cccc2222" };
+  const asking = new Set(["pro/9f2a11c0", "pro/cccc2222"]);
+  const going = pass("eng-1", "kindric", "working", { plan: "done", fix: "running" }, { sessions });
+  assert.deepEqual(askingBlocks(going, asking), ["fix"]);
+  assert.equal(flowChip(going, asking).words, "fix waits for your answer");
+  const over = pass("eng-2", "kindric", "over", { plan: "running", fix: "running" }, { sessions });
+  assert.deepEqual(askingBlocks(over, asking), []);
+  assert.equal(flowChip(over, asking).state, "done");
+  const two = pass("eng-3", "kindric", "working", { plan: "running", fix: "running" }, { sessions });
+  assert.equal(flowChip(two, asking).words, "plan, fix wait for your answer");
+});
+
+test("a session of a pass that asks the user shows in the bar and the overview while it asks", () => {
+  const rows = [
+    { account: "pro", short_id: "9f2a11c0", state: "waiting", asks: true },
+    { account: "pro", short_id: "cccc2222", state: "working", asks: false },
+  ];
+  markInWorkflow(rows, new Set(["pro/9f2a11c0", "pro/cccc2222"]));
+  assert.deepEqual(rows.filter(inBar).map((row) => row.short_id), ["9f2a11c0"]);
+  rows[0].asks = false;
+  assert.deepEqual(rows.filter(inBar), [], "answered, it goes back under its pass");
+});
+
+test("the workflows page lists the passes that run, those that ask first, then the newest", () => {
+  const sessions = { plan: "pro/9f2a11c0" };
+  const passes = [
+    pass("pro-1000", "Pro", "working", { tests: "done", plan: "pending" }),
+    pass("review-3000", "Review", "over", { a: "done" }),
+    pass("pro-2000", "Pro", "working", { tests: "done", plan: "running" }, { sessions }),
+    pass("nightly-4000", "Nightly", "working", { a: "running" }),
+  ];
+  const rows = runningPasses(passes, [], new Set(["pro/9f2a11c0"]));
+  assert.deepEqual(rows.map((row) => [row.id, row.state, row.workflow]), [["pro-2000", "asking", "Pro"], ["nightly-4000", "working", "Nightly"], ["pro-1000", "working", "Pro"]]);
+  assert.equal(rows[0].words, "plan waits for your answer");
+  assert.match(rows[0].name, /^Pro \d\d/, "two passes of one workflow are told apart by the hour");
+  assert.deepEqual([rows[0].done, rows[0].total, rows[0].started], [1, 2, 2000]);
+  assert.deepEqual(runningPasses([passes[1]]), [], "a pass over is not running");
 });

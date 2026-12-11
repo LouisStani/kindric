@@ -4,6 +4,7 @@
 //! them; tests use a fake.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -11,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kindric_accounts::files::{create_private_dir, write_atomic};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::workflow::{Kind, Run, Start, State, Workflow};
@@ -55,6 +57,17 @@ pub struct Runner {
 /// A tool block and what it gave.
 type ToolResult = (String, Result<Map<String, Value>, String>);
 
+/// What `save` writes of a pass and `resume` reads back.
+#[derive(Deserialize)]
+struct Saved {
+    run: Run,
+    #[serde(default)]
+    sessions: BTreeMap<String, String>,
+    /// The ticket of each agent block at work.
+    #[serde(default)]
+    tickets: BTreeMap<String, String>,
+}
+
 impl Runner {
     /// A pass of `workflow` from `input`; `root` is the workflows folder of kindric's data.
     pub fn new(id: &str, workflow: Workflow, input: &str, root: &Path, home: &Path) -> Result<Self, Vec<String>> {
@@ -70,6 +83,38 @@ impl Runner {
             done_tools,
             send_tools,
         })
+    }
+
+    /// The pass `id` as its file `runs/<id>.json` left it when kindric closed (decision 786): an
+    /// agent block at work waits again for its session, which outlived kindric, and its ticket; a
+    /// tool at work, or an agent whose session or ticket is lost, runs again.
+    pub fn resume(id: &str, root: &Path, home: &Path) -> Result<Self, String> {
+        let file = root.join("runs").join(format!("{id}.json"));
+        let text = fs::read_to_string(&file).map_err(|error| format!("cannot read the pass {id}: {error}"))?;
+        let saved: Saved = serde_json::from_str(&text).map_err(|error| format!("the pass {id} cannot be read: {error}"))?;
+        let (send_tools, done_tools) = mpsc::channel();
+        let mut runner = Self {
+            id: id.to_string(),
+            run: saved.run,
+            root: root.to_path_buf(),
+            home: home.to_path_buf(),
+            sessions: saved.sessions,
+            running: BTreeMap::new(),
+            done_tools,
+            send_tools,
+        };
+        for block in runner.run.running() {
+            let is_agent = runner.run.workflow().blocks.iter().any(|one| one.id == block && matches!(one.kind, Kind::Agent { .. }));
+            let session = runner.sessions.get(&block).cloned();
+            let ticket = saved.tickets.get(&block).cloned().or_else(|| workflow_output::ticket_of(root, id, &block));
+            match (is_agent, session, ticket) {
+                (true, Some(session), Some(ticket)) => {
+                    runner.running.insert(block, Agent { session, ticket, since: Instant::now() });
+                }
+                _ => runner.run.requeue(&block),
+            }
+        }
+        Ok(runner)
     }
 
     pub fn run(&self) -> &Run {
@@ -173,7 +218,13 @@ impl Runner {
     /// Stops the pass: the tickets of the agents at work are taken back. The sessions of those
     /// blocks, for the caller to stop.
     pub fn stop(&mut self) -> Vec<String> {
-        self.run.stop();
+        self.end("stopped by the user")
+    }
+
+    /// Ends the pass for `reason`, the blocks at work failed with it, as `stop` does; the sessions
+    /// of those blocks, for the caller to stop.
+    pub fn end(&mut self, reason: &str) -> Vec<String> {
+        self.run.halt(reason);
         let mut stopped = Vec::new();
         for (block, agent) in std::mem::take(&mut self.running) {
             let _ = workflow_output::revoke(&self.root, &agent.ticket);
@@ -197,6 +248,7 @@ impl Runner {
             "loops": self.run.loop_links(),
             "run": self.run,
             "sessions": self.sessions,
+            "tickets": self.running.iter().map(|(block, agent)| (block.clone(), agent.ticket.clone())).collect::<BTreeMap<_, _>>(),
         });
         write_atomic(&folder.join(format!("{}.json", self.id)), &state.to_string())
     }
@@ -352,5 +404,108 @@ mod tests {
         assert_eq!(fix.status, Status::Failed { reason: format!("account louis is out of usage (tried {DEFAULT_MAX_RUNS} times)") });
         assert_eq!(runner.run().state(), State::Over, "nothing waits for the user");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn saved(root: &Path, id: &str) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("runs").join(format!("{id}.json"))).unwrap()).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn rewrite(root: &Path, id: &str, change: impl FnOnce(&mut Value)) {
+        let mut state = saved(root, id);
+        change(&mut state);
+        std::fs::write(root.join("runs").join(format!("{id}.json")), state.to_string()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_taken_up_after_a_restart_waits_for_the_session_at_work_and_its_output() {
+        let root = temp_root("resume-agent");
+        let before = Fake::default();
+        let mut runner = Runner::new("r2", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
+        runner.step(&before);
+        let ticket = ticket_in(&before.started.borrow()[0].1);
+        assert_eq!(saved(&root, "r2")["tickets"]["fix"], ticket.as_str(), "the file keeps the ticket at work");
+        drop(runner);
+        let after = Fake::default();
+        let mut resumed = Runner::resume("r2", &root, &std::env::temp_dir()).unwrap();
+        assert_eq!(resumed.run().running(), vec!["fix".to_string()]);
+        workflow_output::give(&root, &ticket, &json!({ "done": true })).unwrap();
+        step_until(&mut resumed, &after, |runner| runner.run().state() == State::Over);
+        assert!(after.started.borrow().is_empty() && after.told.borrow().is_empty(), "the session was neither started nor told again");
+        assert_eq!(resumed.run().block("fix").unwrap().runs, 1);
+        assert_eq!(resumed.run().block("tests").unwrap().status, Status::Done);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_saved_without_its_tickets_finds_them_among_the_tickets_given() {
+        let root = temp_root("resume-old");
+        let before = Fake::default();
+        let mut runner = Runner::new("r3", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
+        runner.step(&before);
+        let ticket = ticket_in(&before.started.borrow()[0].1);
+        drop(runner);
+        rewrite(&root, "r3", |state| {
+            state.as_object_mut().unwrap().remove("tickets");
+        });
+        assert_eq!(workflow_output::ticket_of(&root, "r3", "fix"), Some(ticket.clone()));
+        assert_eq!(workflow_output::ticket_of(&root, "r3", "tests"), None);
+        let after = Fake::default();
+        let mut resumed = Runner::resume("r3", &root, &std::env::temp_dir()).unwrap();
+        workflow_output::give(&root, &ticket, &json!({ "done": true })).unwrap();
+        step_until(&mut resumed, &after, |runner| runner.run().state() == State::Over);
+        assert!(after.started.borrow().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_at_work_or_an_agent_without_its_session_runs_again_after_a_restart() {
+        let root = temp_root("resume-tool");
+        let before = Fake::default();
+        let mut runner = Runner::new("r4", fix_then_tests("sleep 0.3; true"), "", &root, &std::env::temp_dir()).unwrap();
+        runner.step(&before);
+        workflow_output::give(&root, &ticket_in(&before.started.borrow()[0].1), &json!({ "done": true })).unwrap();
+        step_until(&mut runner, &before, |runner| runner.run().running() == vec!["tests".to_string()]);
+        drop(runner);
+        let after = Fake::default();
+        let mut resumed = Runner::resume("r4", &root, &std::env::temp_dir()).unwrap();
+        assert!(resumed.run().running().is_empty(), "the tool's thread died with kindric: it waits to run again");
+        step_until(&mut resumed, &after, |runner| runner.run().state() == State::Over);
+        assert_eq!(resumed.run().block("tests").unwrap().runs, 2);
+
+        let mut runner = Runner::new("r5", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
+        runner.step(&before);
+        drop(runner);
+        rewrite(&root, "r5", |state| state["sessions"] = json!({}));
+        let lost = Fake::default();
+        let mut resumed = Runner::resume("r5", &root, &std::env::temp_dir()).unwrap();
+        resumed.step(&lost);
+        assert_eq!(lost.started.borrow().len(), 1, "a new session takes the block");
+        assert_eq!(resumed.run().block("fix").unwrap().runs, 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pass_ended_for_a_reason_fails_its_blocks_at_work_with_it() {
+        let root = temp_root("end");
+        let fake = Fake::default();
+        let mut runner = Runner::new("r6", fix_then_tests("true"), "", &root, &std::env::temp_dir()).unwrap();
+        runner.step(&fake);
+        assert_eq!(runner.end("kindric was closed while it ran"), vec!["s1".to_string()]);
+        assert_eq!(runner.run().block("fix").unwrap().status, Status::Failed { reason: "kindric was closed while it ran".into() });
+        assert_eq!(runner.run().state(), State::Over);
+        assert_eq!(workflow_output::ticket_of(&root, "r6", "fix"), None, "its ticket is taken back");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pass_that_cannot_be_read_is_not_taken_up() {
+        let root = temp_root("resume-none");
+        let problem = Runner::resume("r7", &root, &std::env::temp_dir()).err().unwrap();
+        assert!(problem.starts_with("cannot read the pass r7:"), "{problem}");
     }
 }

@@ -185,6 +185,16 @@ body {
   border: var(--stroke) solid var(--error);
 }
 
+/* A block waits for the user (decision 784): the color and the sign of a session that asks. */
+.chip.flow-asking {
+  border: var(--stroke) solid var(--waiting);
+}
+
+.flow-ask {
+  font-weight: 700;
+  color: var(--waiting);
+}
+
 .flow-steps {
   position: relative;
   display: flex;
@@ -229,6 +239,11 @@ body {
   opacity: .5;
 }
 
+.step-asking {
+  background: var(--waiting);
+  box-shadow: none;
+}
+
 .flow-more {
   position: relative;
   padding: 0 2px;
@@ -243,6 +258,10 @@ body {
 
 .tip-state.flow-failed {
   color: var(--error);
+}
+
+.tip-state.flow-asking {
+  color: var(--waiting);
 }
 
 .chip.more {
@@ -4673,6 +4692,12 @@ span.groups-blocked {
 .wf-list-row { display: grid; grid-template-columns: minmax(200px, 1fr) 180px 200px; gap: 16px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 6px; font: inherit; color: var(--text); }
 .wf-list-row b { color: var(--text-strong); }
 .wf-list-row:hover, .wf-list-row:focus-visible { background: var(--surface); outline: none; }
+.wf-running { display: contents; }
+.wf-section { margin: 14px 6px 4px; font-size: 0.85em; font-weight: 600; text-transform: lowercase; color: var(--muted); }
+.wf-section:first-child { margin-top: 0; }
+.wf-running-words { color: var(--muted); }
+.wf-running-asking .wf-running-words { color: var(--waiting); font-weight: 600; }
+.wf-running-failed .wf-running-words { color: var(--error); }
 .wf-new { align-self: flex-start; margin-top: 14px; background: none; border: 0; color: var(--muted); font: inherit; padding: 6px 0; }
 
 .wf-body { flex: 1; display: flex; min-height: 0; }
