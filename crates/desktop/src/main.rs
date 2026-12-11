@@ -1619,10 +1619,30 @@ fn workflow_last(shared: State<'_, Shared>, name: String) -> Option<String> {
 /// How often kindric looks for workflows due to start on their own.
 const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
 
+/// How long kindric waits for its first list of sessions before it takes up the passes left
+/// running: a pass taken up sooner would find no session at work and run its blocks again.
+const RESUME_WAITS: Duration = Duration::from_secs(60);
+
+/// Takes up the passes kindric left running when it closed (decision 786), once the sessions are
+/// known, or after RESUME_WAITS.
+fn resume_workflows(app: &AppHandle) {
+    let shared = app.state::<Shared>();
+    let since = std::time::Instant::now();
+    while !shared.view.lock().unwrap_or_else(PoisonError::into_inner).loaded && since.elapsed() < RESUME_WAITS {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
+        for problem in shared.passes.resume(&root, &home, || live_sessions(app)) {
+            eprintln!("kindric-desktop: {problem}");
+        }
+    }
+}
+
 /// Starts the workflows that are due (decision 754), and those a new pull request starts
 /// (decision 766), in the tab of its folder, while the app runs; a start refused by the clock is
-/// tried again at the next look.
+/// tried again at the next look. The passes left running are taken up first (resume_workflows).
 fn start_scheduled_workflows(app: &AppHandle) {
+    resume_workflows(app);
     loop {
         if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
             let shared = app.state::<Shared>();

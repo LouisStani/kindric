@@ -22,6 +22,13 @@ use crate::layout::PaneId;
 /// How often a pass looks at its tools and sessions.
 const STEP: Duration = Duration::from_secs(1);
 
+/// A pass kindric left running when it closed is taken up if its file changed this recently;
+/// an older one is closed: its tools and sessions are long gone (decision 786).
+pub const RESUME_WITHIN: Duration = Duration::from_secs(24 * 3600);
+
+/// Why a pass left running too long ago is closed.
+pub const LEFT_BEHIND: &str = "kindric was closed while it ran";
+
 type Start = Box<dyn Fn(Option<&str>, &str, &str) -> Result<(String, String), String> + Send>;
 type TypeInto = Box<dyn Fn(&str, &str, &str) -> Result<(), String> + Send>;
 type Working = Box<dyn Fn(&str, &str) -> bool + Send>;
@@ -104,19 +111,35 @@ impl Passes {
         let id = new_id(root, &slug);
         let runner = Runner::new(&id, workflow, input, root, home)?;
         runner.save().map_err(|error| vec![format!("cannot save the pass: {error}")])?;
-        let (stop, stops) = mpsc::channel();
-        let over = Arc::new(AtomicBool::new(false));
-        let done = Arc::clone(&over);
-        thread::spawn(move || {
-            drive(runner, &live, &stops);
-            done.store(true, Ordering::SeqCst);
-        });
-        started.push(Started { id: id.clone(), slug, stop, over, tab });
-        // What is over goes, but for the last pass of each workflow, which the bar and the page show.
-        let kept: Vec<bool> = (0..started.len()).map(|at| !started[at].over.load(Ordering::SeqCst) || is_last(&started, at)).collect();
-        let mut kept = kept.into_iter();
-        started.retain(|_| kept.next().unwrap_or(true));
+        launch(&mut started, slug, tab, runner, live);
         Ok(id)
+    }
+
+    /// Takes up the passes kindric left running when it closed (decision 786): each one whose
+    /// file changed within RESUME_WITHIN goes on from where it was, as if started on its own; an
+    /// older one is closed, its blocks at work failed (LEFT_BEHIND). Call it once, when the app
+    /// starts and knows its sessions. The problems met, one sentence each.
+    pub fn resume(&self, root: &Path, home: &Path, live: impl Fn() -> Live) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (id, age) in left_running(root) {
+            let mut runner = match Runner::resume(&id, root, home) {
+                Ok(runner) => runner,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            };
+            if age > RESUME_WITHIN {
+                runner.end(LEFT_BEHIND);
+                if let Err(error) = runner.save() {
+                    problems.push(format!("cannot close the pass {id}: {error}"));
+                }
+                continue;
+            }
+            let slug = workflow_store::slug(&runner.run().workflow().name).unwrap_or_else(|| "workflow".to_string());
+            launch(&mut self.started(), slug, None, runner, live());
+        }
+        problems
     }
 
     fn started(&self) -> std::sync::MutexGuard<'_, Vec<Started>> {
@@ -194,6 +217,45 @@ fn sessions_of(file: &Path) -> Vec<String> {
         return Vec::new();
     };
     pass["sessions"].as_object().map(|sessions| sessions.values().filter_map(|session| session.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Runs `runner` in its own thread until it is over or stopped, and keeps it in `started`; what
+/// is over goes, but for the last pass of each workflow, which the bar and the page show.
+fn launch(started: &mut Vec<Started>, slug: String, tab: Option<PaneId>, runner: Runner, live: Live) {
+    let id = runner.id.clone();
+    let (stop, stops) = mpsc::channel();
+    let over = Arc::new(AtomicBool::new(false));
+    let done = Arc::clone(&over);
+    thread::spawn(move || {
+        drive(runner, &live, &stops);
+        done.store(true, Ordering::SeqCst);
+    });
+    started.push(Started { id, slug, stop, over, tab });
+    let kept: Vec<bool> = (0..started.len()).map(|at| !started[at].over.load(Ordering::SeqCst) || is_last(started, at)).collect();
+    let mut kept = kept.into_iter();
+    started.retain(|_| kept.next().unwrap_or(true));
+}
+
+/// The passes whose file under `root` says they still run, with how long ago it last changed:
+/// the app that ran them closed (Passes::resume). By id.
+fn left_running(root: &Path) -> Vec<(String, Duration)> {
+    let Ok(entries) = std::fs::read_dir(root.join("runs")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, Duration)> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let id = path.file_name()?.to_str()?.strip_suffix(".json")?.to_string();
+            let state = pass_state(root, &id).ok()?;
+            if state["state"] != "working" {
+                return None;
+            }
+            let age = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?.elapsed().unwrap_or_default();
+            Some((id, age))
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// Whether the pass at `at` is the last started of its workflow.
@@ -537,6 +599,35 @@ mod tests {
         assert_eq!(due_now(&root, &passes, started + 60 * 60_000).len(), 1);
         std::fs::write(root.join("runs").join("nightly-docs-99.json"), "{}").unwrap();
         assert_eq!(last_start(&root, "nightly"), Some(started), "another workflow's pass is not this one's");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pass_left_running_goes_on_after_a_restart_and_an_old_one_is_closed() {
+        let root = temp_root("resume");
+        save(&root);
+        let workflow = workflow_store::read(&root, "Review").unwrap();
+        for id in ["review-1", "review-2"] {
+            Runner::new(id, workflow.clone(), "#1", &root, &std::env::temp_dir()).unwrap().save().unwrap();
+        }
+        let old = std::fs::File::options().write(true).open(root.join("runs").join("review-1.json")).unwrap();
+        old.set_modified(SystemTime::now() - RESUME_WITHIN - Duration::from_secs(60)).unwrap();
+        drop(old);
+        let mut stopped = Runner::new("review-3", workflow, "", &root, &std::env::temp_dir()).unwrap();
+        stopped.end("stopped by the user");
+        stopped.save().unwrap();
+        let typed = Arc::new(AtomicUsize::new(0));
+        let passes = Passes::default();
+        assert!(passes.resume(&root, &std::env::temp_dir(), || fake(typed.clone(), false)).is_empty());
+        assert_eq!(passes.ids(), vec!["review-2".to_string()], "only the recent pass that ran is taken up");
+        assert!(passes.running("Review"));
+        let closed = pass_state(&root, "review-1").unwrap();
+        assert_eq!(closed["state"], "over");
+        assert_eq!(closed["run"]["blocks"]["judge"]["status"]["state"], "pending", "nothing ran: nothing failed");
+        let state = wait_for(&root, "review-2", |state| state["sessions"]["judge"] == "louis/abcd1234");
+        assert_eq!(state["state"], "working");
+        assert_eq!(typed.load(Ordering::SeqCst), 1);
+        passes.stop("review-2").unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }
 

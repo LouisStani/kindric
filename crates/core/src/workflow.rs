@@ -687,16 +687,38 @@ impl Run {
     /// Stops the pass: the blocks still running are marked stopped, nothing starts any more. The
     /// caller stops their sessions and tools.
     pub fn stop(&mut self) -> Vec<String> {
+        self.halt("stopped by the user")
+    }
+
+    /// Ends the pass for `reason`: the blocks still running fail with it, nothing starts any more.
+    /// The blocks that were running.
+    pub fn halt(&mut self, reason: &str) -> Vec<String> {
         self.stopped = true;
         let mut running = Vec::new();
         for (id, run) in &mut self.blocks {
             if run.status == Status::Running {
-                run.status = Status::Failed { reason: "stopped by the user".to_string() };
+                run.status = Status::Failed { reason: reason.to_string() };
                 run.stale = false;
                 running.push(id.clone());
             }
         }
         running
+    }
+
+    /// The running block `id` waits to run again, its result due before dropped: kindric closed
+    /// while it ran and nothing is left to wait for (decision 786). Its runs still count.
+    pub fn requeue(&mut self, id: &str) {
+        if let Some(run) = self.blocks.get_mut(id)
+            && run.status == Status::Running
+        {
+            run.status = Status::Pending;
+            run.stale = false;
+        }
+    }
+
+    /// The blocks running now, in the workflow's order.
+    pub fn running(&self) -> Vec<String> {
+        self.workflow.blocks.iter().filter(|block| self.is_running(&block.id)).map(|block| block.id.clone()).collect()
     }
 
     /// Takes what a running block gave back. Err: it could not run (a tool that cannot start, a
