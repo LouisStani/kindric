@@ -3,7 +3,9 @@
 //! of them, runs its pattern reader on what it answered, and has a session of Claude without any
 //! tool read the registry's entry and that answer. Only « safe » writes it into the project's
 //! `.kindric-mcp.json`, or into `global/.kindric-mcp.json`, which Claude Code, Codex and OpenCode
-//! then get.
+//! then get. A server that wants an account is signed in to first (`sign_in`): kindric keeps the
+//! sign-in in the keychain of the system, reads the server with it, and writes a configuration that
+//! takes the token from the session's environment.
 
 use std::fs;
 use std::io;
@@ -15,7 +17,9 @@ use kindric_accounts::Paths;
 pub use kindric_accounts::added_servers::AddedServer;
 use kindric_accounts::added_servers::{self, Origin};
 use kindric_accounts::marketplace::{self, Safety, Verdict};
-use kindric_accounts::mcp_http::{ANSWER_LIMIT, Listing, fingerprint, listing, listing_fingerprint};
+use kindric_accounts::mcp_http::{ANSWER_LIMIT, Listing, fingerprint, listing, listing_fingerprint, sign_in_needed};
+use kindric_accounts::mcp_oauth::{self, Grant};
+use kindric_accounts::secrets::{self, SystemVault, Vault};
 use kindric_accounts::scan::{self, Rules};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -27,6 +31,9 @@ use crate::registry::{Kind, RegistryServer, Remote, server_of};
 const SERVERS: &str = "https://registry.modelcontextprotocol.io/v0/servers";
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a sign-in waits for the user in the browser.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(600);
 
 /// Longer than this, what the server answered is not reviewed, so it is not added.
 const REVIEW_LIMIT: usize = 300_000;
@@ -184,7 +191,13 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
     let remote = remote_to_add(&server).map_err(|why| other(format!("{name} cannot be added: {why}")))?;
     let key = server_key(name);
     added_servers::check(paths, zone, &key, name).map_err(library)?;
-    let found = listing(&remote.url, TIMEOUT)?;
+    let vault = SystemVault;
+    let (grant, kept_error) = match kept_grant(&vault, zone, &key) {
+        Ok(grant) => (grant, None),
+        Err(error) => (None, Some(error)),
+    };
+    let bearer = grant.as_ref().map(|grant| grant.access_token.as_str());
+    let found = listing(&remote.url, bearer, TIMEOUT).map_err(|error| refused(error, name, grant.is_some(), kept_error))?;
     let input = review_input(&server, &found)?;
     let answer = fingerprint(&input);
     let rules = Rules::new().map_err(|error| other(format!("the pattern reader did not start: {error}")))?;
@@ -209,7 +222,8 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
     let installed = review.verdict.verdict == Safety::Safe;
     if installed {
         let origin = Origin { registry: name.to_string(), version: version.to_string(), account: review.account.clone(), reviewed_at: review.reviewed_at, answer, listed: listing_fingerprint(&found), changed: None };
-        added_servers::add(paths, zone, &key, json!({ "type": "http", "url": remote.url }), origin).map_err(library)?;
+        let config = if grant.is_some() { secrets::signed_in_config(&remote.url, &key) } else { json!({ "type": "http", "url": remote.url }) };
+        added_servers::add(paths, zone, &key, config, origin).map_err(library)?;
     }
     Ok(ServerAddResult {
         verdict: review.verdict,
@@ -225,9 +239,56 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
     })
 }
 
-/// Takes a server kindric added out of the project `zone`, or out of all sessions when it is none.
+/// The sign-in kept for the server `key` of `zone`, its access token renewed when it ends soon.
+fn kept_grant(vault: &dyn Vault, zone: Option<&str>, key: &str) -> io::Result<Option<Grant>> {
+    let Some(mut grant) = secrets::load_grant(vault, zone, key)? else { return Ok(None) };
+    if grant.fresh(TIMEOUT).map_err(|error| other(format!("{key}: {error}")))? {
+        secrets::save_grant(vault, zone, key, &grant)?;
+    }
+    Ok(Some(grant))
+}
+
+/// What to tell when the server `name` could not be read: a server that wants an account says
+/// where to sign in, or that its sign-in was refused, or why the keychain could not give it.
+fn refused(error: io::Error, name: &str, signed_in: bool, kept_error: Option<io::Error>) -> io::Error {
+    if sign_in_needed(&error).is_none() {
+        return error;
+    }
+    if let Some(kept) = kept_error {
+        return other(format!("{name} needs sign-in, and its sign-in could not be read: {kept}"));
+    }
+    if signed_in {
+        return io::Error::new(io::ErrorKind::PermissionDenied, format!("{name} refused its sign-in: sign in again"));
+    }
+    io::Error::new(io::ErrorKind::PermissionDenied, format!("{name} needs sign-in: sign in to it, then add it"))
+}
+
+/// Signs in to the server `name` at `version` of the registry for the project `zone`, or for all
+/// sessions: `open` gets the sign-in page (the browser opens it), and the sign-in is kept in the
+/// keychain of the system for `add`. A server that needs none is told so.
+pub fn sign_in(paths: &Paths, zone: Option<&str>, name: &str, version: &str, open: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
+    let server = entry(name, version)?;
+    let remote = remote_to_add(&server).map_err(|why| other(format!("{name} cannot be added: {why}")))?;
+    let key = server_key(name);
+    added_servers::check(paths, zone, &key, name).map_err(library)?;
+    let error = match listing(&remote.url, None, TIMEOUT) {
+        Ok(_) => return Err(other(format!("{name} needs no sign-in: add it as it is"))),
+        Err(error) => error,
+    };
+    let Some(needed) = sign_in_needed(&error) else { return Err(error) };
+    let grant = mcp_oauth::sign_in(&remote.url, needed, open, SIGN_IN_WAIT, TIMEOUT).map_err(|error| other(format!("{name}: {error}")))?;
+    secrets::save_grant(&SystemVault, zone, &key, &grant)
+}
+
+/// Takes a server kindric added out of the project `zone`, or out of all sessions when it is none,
+/// and forgets its sign-in.
 pub fn remove(paths: &Paths, zone: Option<&str>, name: &str) -> io::Result<()> {
-    added_servers::remove(paths, zone, name).map_err(library)
+    let signed_in = added_servers::read(paths, zone).map_err(library)?.servers.get(name).is_some_and(|config| secrets::is_signed_in(config, name));
+    added_servers::remove(paths, zone, name).map_err(library)?;
+    if signed_in {
+        secrets::forget_grant(&SystemVault, zone, name).map_err(|error| other(format!("{name} is removed, but its sign-in stays in the keychain of the system: {error}")))?;
+    }
+    Ok(())
 }
 
 /// The servers kindric added, project by project, then to all sessions.
@@ -279,6 +340,35 @@ mod tests {
         }
         assert!(why(vec![remote("streamable-http", "https://203.0.113.9:8443/mcp", vec![])]).is_ok());
         assert!(why(vec![]).is_err(), "a package is not added here");
+    }
+
+    #[test]
+    fn a_kept_sign_in_is_renewed_and_kept_again() {
+        let vault = secrets::MemoryVault::default();
+        assert!(kept_grant(&vault, Some("game"), "buffer").unwrap().is_none());
+        let lasting = Grant {
+            client_id: "c".into(),
+            client_secret: None,
+            token_endpoint: "https://127.0.0.1:9/token".into(),
+            resource: "https://a/mcp".into(),
+            access_token: "a-1".into(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        secrets::save_grant(&vault, Some("game"), "buffer", &lasting).unwrap();
+        assert_eq!(kept_grant(&vault, Some("game"), "buffer").unwrap(), Some(lasting.clone()));
+        let ended = Grant { expires_at: Some(1), ..lasting };
+        secrets::save_grant(&vault, Some("game"), "buffer", &ended).unwrap();
+        assert_eq!(kept_grant(&vault, Some("game"), "buffer").unwrap_err().to_string(), "buffer: its sign-in ended: sign in again");
+    }
+
+    #[test]
+    fn a_server_that_wants_an_account_says_what_to_do() {
+        let wanted = || io::Error::new(io::ErrorKind::PermissionDenied, kindric_accounts::mcp_http::SignInNeeded { status: 401, www_authenticate: None });
+        assert_eq!(refused(wanted(), "buffer", false, None).to_string(), "buffer needs sign-in: sign in to it, then add it");
+        assert_eq!(refused(wanted(), "buffer", true, None).to_string(), "buffer refused its sign-in: sign in again");
+        assert!(refused(wanted(), "buffer", false, Some(other("locked"))).to_string().ends_with("could not be read: locked"));
+        assert_eq!(refused(other("timed out"), "buffer", false, Some(other("locked"))).to_string(), "timed out", "another error is told as it is");
     }
 
     #[test]

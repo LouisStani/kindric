@@ -28,6 +28,13 @@ toml = "1"
 # HTTP to the MCP servers of the registry, read again at each start (mcp_http.rs); rustls with ring
 # only, as kindric-core has it.
 ureq = "3.5"
+# Signing in to MCP servers (mcp_oauth.rs): PKCE, random state, addresses and forms.
+base64 = "0.22"
+getrandom = "0.3"
+sha2 = "0.10"
+url = "2"
+# The sign-ins kept in the keychain of the system (secrets.rs).
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
 # The daemon of a Codex account answers only over a WebSocket.

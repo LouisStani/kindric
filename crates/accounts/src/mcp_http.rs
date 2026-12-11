@@ -1,7 +1,8 @@
 //! Reading an MCP server that runs elsewhere over HTTP, as a client does before using it: its
 //! instructions, tools, prompts and resources, without calling any. kindric reads a server of the
 //! registry before its review (kindric-core's `registry_add`) and again at each start of a
-//! session, to hold back one that changed since (`added_servers::as_reviewed`).
+//! session, to hold back one that changed since (`added_servers::as_reviewed`). A server that
+//! wants an account is read with the access token kindric got when signing in (`mcp_oauth`).
 
 use std::io;
 use std::time::Duration;
@@ -22,6 +23,27 @@ fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
+/// The server answered 401 or 403: it wants an account. Carried in an `io::Error` of kind
+/// `PermissionDenied`; `WWW-Authenticate` tells where to sign in (`mcp_oauth::discover`).
+#[derive(Debug)]
+pub struct SignInNeeded {
+    pub status: u16,
+    pub www_authenticate: Option<String>,
+}
+
+impl std::fmt::Display for SignInNeeded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "needs sign-in: the server answered {}, it cannot be read without an account", self.status)
+    }
+}
+
+impl std::error::Error for SignInNeeded {}
+
+/// The sign-in an error asks for, when it is a `SignInNeeded`.
+pub fn sign_in_needed(error: &io::Error) -> Option<&SignInNeeded> {
+    error.get_ref().and_then(|inner| inner.downcast_ref::<SignInNeeded>())
+}
+
 /// What the server answered when kindric listed it, without calling any of its tools.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,16 +59,18 @@ pub struct Listing {
 struct Session {
     agent: ureq::Agent,
     url: String,
+    /// The access token sent as `Authorization: Bearer`, for a server that wants an account.
+    bearer: Option<String>,
     id: Option<String>,
     protocol: Option<String>,
     asked: u64,
 }
 
 impl Session {
-    fn new(url: &str, timeout: Duration) -> Self {
+    fn new(url: &str, bearer: Option<&str>, timeout: Duration) -> Self {
         // No redirect: an answer that sends kindric elsewhere is not followed.
         let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).max_redirects(0).user_agent("kindric").build();
-        Self { agent: ureq::Agent::new_with_config(config), url: url.to_string(), id: None, protocol: None, asked: 0 }
+        Self { agent: ureq::Agent::new_with_config(config), url: url.to_string(), bearer: bearer.map(str::to_owned), id: None, protocol: None, asked: 0 }
     }
 
     /// Sends `method`; the result of the answer, or `None` for a notification.
@@ -64,10 +88,14 @@ impl Session {
         if let Some(protocol) = &self.protocol {
             request = request.header("MCP-Protocol-Version", protocol);
         }
+        if let Some(token) = &self.bearer {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
         let mut response = request.send(message.to_string()).map_err(|error| other(format!("cannot reach the server ({error})")))?;
         let status = response.status().as_u16();
         if status == 401 || status == 403 {
-            return Err(other(format!("needs sign-in: the server answered {status}, it cannot be read without an account")));
+            let www_authenticate = response.headers().get("www-authenticate").and_then(|value| value.to_str().ok()).map(str::to_owned);
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, SignInNeeded { status, www_authenticate }));
         }
         if !(200..300).contains(&status) {
             return Err(other(format!("the server answered {status} to {method}")));
@@ -117,8 +145,9 @@ fn answer_in_stream(body: &str, asked: u64) -> Option<Value> {
 }
 
 /// What the server at `url` gives, read as an MCP client would before using it: no tool is called.
-pub fn listing(url: &str, timeout: Duration) -> io::Result<Listing> {
-    let mut session = Session::new(url, timeout);
+/// `bearer` is the access token of a server that wants an account.
+pub fn listing(url: &str, bearer: Option<&str>, timeout: Duration) -> io::Result<Listing> {
+    let mut session = Session::new(url, bearer, timeout);
     let params = json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "kindric", "version": env!("CARGO_PKG_VERSION") } });
     let started = session.send("initialize", params, false)?.unwrap_or(Value::Null);
     session.protocol = Some(started.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL).to_string());
@@ -231,7 +260,7 @@ pub(crate) mod tests {
     #[test]
     fn a_server_is_listed_page_by_page_in_json_or_a_stream_within_its_session() {
         let (url, server) = serve(5, tools_server);
-        let found = listing(&url, TIMEOUT).unwrap();
+        let found = listing(&url, None, TIMEOUT).unwrap();
         let seen = server.join().unwrap();
         assert_eq!(names(&found.tools), ["forecast", "alerts"], "both pages, the second as a stream");
         assert_eq!(names(&found.prompts), ["trip"]);
@@ -255,17 +284,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_server_that_wants_an_account_is_not_read() {
+    fn a_server_that_wants_an_account_is_not_read_and_says_where_to_sign_in() {
         let (url, server) = serve(1, |_| (401, "application/json", "{}".into()));
-        let error = listing(&url, TIMEOUT).unwrap_err().to_string();
+        let error = listing(&url, None, TIMEOUT).unwrap_err();
         server.join().unwrap();
-        assert!(error.starts_with("needs sign-in"), "{error}");
+        assert!(error.to_string().starts_with("needs sign-in"), "{error}");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(sign_in_needed(&error).unwrap().status, 401);
+        assert!(sign_in_needed(&other("x")).is_none());
+    }
+
+    #[test]
+    fn the_access_token_goes_with_every_request() {
+        let (url, server) = serve(5, tools_server);
+        listing(&url, Some("t-1"), TIMEOUT).unwrap();
+        for (_, headers) in server.join().unwrap() {
+            assert!(headers.contains("authorization: bearer t-1"), "{headers}");
+        }
     }
 
     #[test]
     fn an_error_of_the_server_says_what_it_refused() {
         let (url, server) = serve(1, |message| (200, "application/json", json!({ "jsonrpc": "2.0", "id": message["id"], "error": { "code": -32600, "message": "bad client" } }).to_string()));
-        let error = listing(&url, TIMEOUT).unwrap_err().to_string();
+        let error = listing(&url, None, TIMEOUT).unwrap_err().to_string();
         server.join().unwrap();
         assert_eq!(error, "the server refused initialize: bad client");
     }
