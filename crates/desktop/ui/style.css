@@ -185,6 +185,16 @@ body {
   border: var(--stroke) solid var(--error);
 }
 
+/* A block waits for the user (decision 784): the color and the sign of a session that asks. */
+.chip.flow-asking {
+  border: var(--stroke) solid var(--waiting);
+}
+
+.flow-ask {
+  font-weight: 700;
+  color: var(--waiting);
+}
+
 .flow-steps {
   position: relative;
   display: flex;
@@ -229,6 +239,11 @@ body {
   opacity: .5;
 }
 
+.step-asking {
+  background: var(--waiting);
+  box-shadow: none;
+}
+
 .flow-more {
   position: relative;
   padding: 0 2px;
@@ -243,6 +258,10 @@ body {
 
 .tip-state.flow-failed {
   color: var(--error);
+}
+
+.tip-state.flow-asking {
+  color: var(--waiting);
 }
 
 .chip.more {

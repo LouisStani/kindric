@@ -33,12 +33,13 @@ export function startedOf(pass) {
 }
 
 // The chips of `passes` (flowChip): two passes of the same workflow are told apart by the hour
-// they started (decision 761).
-export function flowChips(passes, locale = []) {
+// they started (decision 761). `asking`: the keys `account/short id` of the sessions that wait
+// for the user (askingKeys).
+export function flowChips(passes, locale = [], asking = new Set()) {
   const count = new Map();
   for (const pass of passes) count.set(nameOf(pass), (count.get(nameOf(pass)) ?? 0) + 1);
   return passes.map((pass) => {
-    const look = flowChip(pass);
+    const look = flowChip(pass, asking);
     const started = startedOf(pass);
     if (count.get(look.name) > 1 && started !== null) {
       look.name = `${look.name} ${new Date(started).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}`;
@@ -47,8 +48,23 @@ export function flowChips(passes, locale = []) {
   });
 }
 
+// The keys `account/short id` of the sessions of `sessions` that wait for an answer of the user.
+export function askingKeys(sessions) {
+  return new Set(sessions.filter((session) => session.asks && session.short_id).map((session) => `${session.account}/${session.short_id}`));
+}
+
+// The blocks of `pass` that wait for the user (decision 784): still running, and their session
+// asks (`asking`, askingKeys). The pass waits for them: nothing else tells the user, whose
+// sessions under a pass show nowhere else (decision 762).
+export function askingBlocks(pass, asking) {
+  if (pass.state === "over") return [];
+  return Object.entries(pass.sessions ?? {})
+    .filter(([block, key]) => asking.has(key) && pass.run?.blocks?.[block]?.status?.state === "running")
+    .map(([block]) => block);
+}
+
 // Marks the sessions a pass started (`keys`, `account/short id`): they show only under their pass
-// (decision 762), nowhere among the sessions.
+// (decision 762), nowhere among the sessions, but while they ask (inBar, decision 784).
 export function markInWorkflow(sessions, keys) {
   for (const session of sessions) session.in_workflow = keys.has(`${session.account}/${session.short_id}`);
 }
@@ -57,18 +73,25 @@ export function nameOf(pass) {
   return pass.run?.workflow?.name ?? pass.id;
 }
 
-// A chip of the bar: its state (`working`, `failed` when a block could not run, `done`), the blocks
-// in the workflow's order with their look, how many are done, and the words of its tooltip.
-export function flowChip(pass) {
+// A chip of the bar: its state (`asking` when a block waits for the user, before `failed` when a
+// block could not run, `done`, `working`), the blocks in the workflow's order with their look, how
+// many are done, the words of its tooltip, and the sessions that ask (`asks`, block and key).
+export function flowChip(pass, asking = new Set()) {
   const look = passLook(pass);
-  const blocks = (pass.run?.workflow?.blocks ?? []).map((block) => ({ id: block.id, look: look.blocks.get(block.id)?.look ?? "idle" }));
+  const waiting = askingBlocks(pass, asking);
+  const lookOf = (id) => (waiting.includes(id) ? "asking" : (look.blocks.get(id)?.look ?? "idle"));
+  const blocks = (pass.run?.workflow?.blocks ?? []).map((block) => ({ id: block.id, look: lookOf(block.id) }));
   const failed = blocks.filter((block) => block.look === "failed").map((block) => block.id);
   const over = look.state === "over";
-  const state = failed.length ? "failed" : over ? "done" : "working";
+  const state = waiting.length ? "asking" : failed.length ? "failed" : over ? "done" : "working";
   const done = blocks.filter((block) => block.look === "done" || block.look === "skipped").length;
-  const words = [over ? "over" : "running", failed.length ? `${failed.join(", ")} could not run` : ""].filter(Boolean).join(" · ");
+  const words = [
+    waiting.length ? `${waiting.join(", ")} ${waiting.length > 1 ? "wait" : "waits"} for your answer` : over ? "over" : "running",
+    failed.length ? `${failed.join(", ")} could not run` : "",
+  ].filter(Boolean).join(" · ");
   const sessions = Object.entries(pass.sessions ?? {}).map(([block, session]) => ({ block, session }));
-  return { id: pass.id, name: nameOf(pass), state, steps: blocks.slice(0, STEPS_SHOWN), more: Math.max(0, blocks.length - STEPS_SHOWN), done, total: blocks.length, words, sessions };
+  const asks = sessions.filter((one) => waiting.includes(one.block));
+  return { id: pass.id, name: nameOf(pass), state, steps: blocks.slice(0, STEPS_SHOWN), more: Math.max(0, blocks.length - STEPS_SHOWN), done, total: blocks.length, words, sessions, asks };
 }
 
 // The chip of `look` (flowChip) in the page: its blocks in a row, its name, how many are done.
@@ -83,6 +106,9 @@ export function flowNode(look) {
   const steps = make("span", "flow-steps");
   for (const step of look.steps) steps.append(make("span", `flow-step step-${step.look}`));
   if (look.more) steps.append(make("span", "flow-more", `+${look.more}`));
-  item.append(steps, make("span", "chip-title", look.name), make("span", "pos", `${look.done}/${look.total}`));
+  item.append(steps);
+  // The sign of a session that asks (chips.js dotSign), so that it reads the same.
+  if (look.state === "asking") item.append(make("span", "flow-ask", "?"));
+  item.append(make("span", "chip-title", look.name), make("span", "pos", `${look.done}/${look.total}`));
   return item;
 }

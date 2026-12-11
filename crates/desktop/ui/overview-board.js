@@ -11,10 +11,11 @@ export const STANDINGS = [
 ];
 
 // A session the bar shows, and with it the control center (decision 497): not hidden, not started
-// by a workflow's pass (shown under its pass, decision 762), and with a process. Stopped ones
-// (dozens, from `agents --json --all`) are found with Ctrl+P only.
+// by a workflow's pass (shown under its pass, decision 762) unless it waits for the user (decision
+// 784: its pass waits for it too), and with a process. Stopped ones (dozens, from
+// `agents --json --all`) are found with Ctrl+P only.
 export function inBar(session) {
-  return !session.hidden && !session.in_workflow && session.state !== "paused";
+  return !session.hidden && (!session.in_workflow || session.asks) && session.state !== "paused";
 }
 
 // Where a session of the list stands for the user. It needs them while a question of Claude
