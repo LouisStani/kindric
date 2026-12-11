@@ -18,6 +18,8 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use kindric_accounts::Paths;
+
 use crate::changes::unix_seconds;
 use crate::images::{is_prompt, shell_command, tail, user_text};
 use crate::mailbox::is_valid_session_id;
@@ -344,8 +346,23 @@ pub fn progress(config_dir: &Path, session_id: &str, turn_started: Option<i64>) 
     progress_of(&tasks)
 }
 
-/// From this many tools in one turn without a task list, the next one is refused.
+/// From this many tools in one turn without a task list, the next one is refused, unless
+/// `task-check` sets another number.
 pub const LONG_TURN: usize = 8;
+
+/// Largest number of tools `task-check` may set.
+pub const MAX_LONG_TURN: usize = 1000;
+
+/// The number of tools from which a turn without a task list is stopped: the one written in
+/// `task-check` of kindric-accounts' configuration folder, from 1 to `MAX_LONG_TURN`, or
+/// `LONG_TURN` without the file or with anything else in it, as the hook may not disturb a session.
+pub fn long_turn(paths: &Paths) -> usize {
+    fs::read_to_string(paths.task_check_file())
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .filter(|tools| (1..=MAX_LONG_TURN).contains(tools))
+        .unwrap_or(LONG_TURN)
+}
 
 /// What the session reads when a tool is refused.
 pub const REASON: &str = "This turn is long: before going on, create your task list with TaskCreate (one task \
@@ -376,10 +393,10 @@ fn turn_tools(transcript_tail: &str) -> (usize, bool) {
 }
 
 /// What `kindric task-check` prints for `input`, the JSON Claude Code gives a PreToolUse hook: a
-/// refusal once the turn ran `LONG_TURN` tools with no task made in it and none left to do.
+/// refusal once the turn ran `long_turn` tools with no task made in it and none left to do.
 /// ToolSearch, which loads TaskCreate, and the Task tools always pass, as do the tools of a
 /// subagent.
-pub fn hook_answer(input: &str, config_dir: &Path) -> Option<String> {
+pub fn hook_answer(input: &str, config_dir: &Path, long_turn: usize) -> Option<String> {
     let input: Value = serde_json::from_str(input).ok()?;
     if input.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse") || input.get("agent_id").is_some() {
         return None;
@@ -393,7 +410,7 @@ pub fn hook_answer(input: &str, config_dir: &Path) -> Option<String> {
         return None;
     }
     let (count, created) = turn_tools(&tail(Path::new(input.get("transcript_path")?.as_str()?))?);
-    if created || count < LONG_TURN {
+    if created || count < long_turn {
         return None;
     }
     let refusal = serde_json::json!({ "hookSpecificOutput": {
@@ -411,7 +428,8 @@ pub fn run_hook() {
     let Some(config_dir) = crate::permission::config_dir() else {
         return;
     };
-    if let Some(answer) = hook_answer(&input, &config_dir) {
+    let long_turn = Paths::from_env().map_or(LONG_TURN, |paths| long_turn(&paths));
+    if let Some(answer) = hook_answer(&input, &config_dir, long_turn) {
         println!("{answer}");
     }
 }
@@ -782,27 +800,57 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let transcript = root.join("t.jsonl");
         fs::write(&transcript, [prompt("go"), tools(&["Bash"; LONG_TURN - 1])].join("\n")).unwrap();
-        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root), None, "short so far");
+        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root, LONG_TURN), None, "short so far");
         fs::write(&transcript, [prompt("go"), tools(&["Bash"; LONG_TURN])].join("\n")).unwrap();
-        let refused: Value = serde_json::from_str(&hook_answer(&pre_tool("Write", &transcript), &root).unwrap()).unwrap();
+        let refused: Value = serde_json::from_str(&hook_answer(&pre_tool("Write", &transcript), &root, LONG_TURN).unwrap()).unwrap();
         assert_eq!(refused["hookSpecificOutput"]["permissionDecision"], "deny");
         assert_eq!(refused["hookSpecificOutput"]["permissionDecisionReason"], REASON);
         for passes in ["ToolSearch", "TaskCreate", "TaskUpdate"] {
-            assert_eq!(hook_answer(&pre_tool(passes, &transcript), &root), None, "{passes}");
+            assert_eq!(hook_answer(&pre_tool(passes, &transcript), &root, LONG_TURN), None, "{passes}");
         }
         let mut subagent: Value = serde_json::from_str(&pre_tool("Write", &transcript)).unwrap();
         subagent["agent_id"] = json!("a1");
-        assert_eq!(hook_answer(&subagent.to_string(), &root), None, "a subagent's tool");
+        assert_eq!(hook_answer(&subagent.to_string(), &root, LONG_TURN), None, "a subagent's tool");
 
         let dir = root.join("tasks").join(SESSION);
         fs::create_dir_all(&dir).unwrap();
         write_task(&dir, "1", "pending", SystemTime::now());
-        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root), None, "a task left to do");
+        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root, LONG_TURN), None, "a task left to do");
         write_task(&dir, "1", "completed", SystemTime::now());
-        assert!(hook_answer(&pre_tool("Write", &transcript), &root).is_some(), "an old list, all done");
+        assert!(hook_answer(&pre_tool("Write", &transcript), &root, LONG_TURN).is_some(), "an old list, all done");
         fs::write(&transcript, [prompt("go"), tools(&["Bash"; LONG_TURN]), tools(&["TaskCreate"]), tools(&["Bash"; 3])].join("\n")).unwrap();
-        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root), None, "a list made in this turn, now all done");
-        assert_eq!(hook_answer("", &root), None, "the probe of kindric-accounts gives no input");
+        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root, LONG_TURN), None, "a list made in this turn, now all done");
+        assert_eq!(hook_answer("", &root, LONG_TURN), None, "the probe of kindric-accounts gives no input");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_turn_is_stopped_at_the_number_of_tools_the_user_set() {
+        let root = scratch("set");
+        fs::create_dir_all(&root).unwrap();
+        let transcript = root.join("t.jsonl");
+        fs::write(&transcript, [prompt("go"), tools(&["Bash"; 29])].join("\n")).unwrap();
+        assert_eq!(hook_answer(&pre_tool("Write", &transcript), &root, 30), None, "29 tools of 30");
+        assert!(hook_answer(&pre_tool("Write", &transcript), &root, LONG_TURN).is_some(), "29 tools of the default");
+        fs::write(&transcript, [prompt("go"), tools(&["Bash"; 30])].join("\n")).unwrap();
+        assert!(hook_answer(&pre_tool("Write", &transcript), &root, 30).is_some(), "30 tools of 30");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_number_of_tools_comes_from_the_task_check_file_or_is_the_default() {
+        let root = scratch("file");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.clone());
+        assert_eq!(long_turn(&paths), LONG_TURN, "no file");
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        fs::write(paths.task_check_file(), "30\n").unwrap();
+        assert_eq!(long_turn(&paths), 30);
+        fs::write(paths.task_check_file(), " 1000 ").unwrap();
+        assert_eq!(long_turn(&paths), MAX_LONG_TURN);
+        for wrong in ["0", "1001", "-3", "thirty", ""] {
+            fs::write(paths.task_check_file(), wrong).unwrap();
+            assert_eq!(long_turn(&paths), LONG_TURN, "{wrong:?}");
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -108,6 +108,11 @@ impl Paths {
         self.config_dir.join("memory-warning")
     }
 
+    /// The number of tools a turn may run with no task list before `kindric task-check` asks for one.
+    pub fn task_check_file(&self) -> PathBuf {
+        self.config_dir.join("task-check")
+    }
+
     pub fn home(&self) -> Option<&Path> {
         self.shared_root.parent()
     }
