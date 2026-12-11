@@ -3,8 +3,9 @@
 //! `CLAUDE.md`, skills, agents, commands, plugins and themes are shared with `~/.claude`.
 //! A Codex account has its own `CODEX_HOME`, and shares `AGENTS.md`, skills and prompts with
 //! `~/.codex`. An OpenCode account has its own XDG directories, and shares `AGENTS.md`, agents
-//! and commands with the user's OpenCode configuration. The library never reads credentials and
-//! makes no network requests: it only talks to the local daemon of a Codex account.
+//! and commands with the user's OpenCode configuration. The library never reads the credentials of an account and
+//! makes no network requests but to MCP servers kindric adds (`mcp_http`, `mcp_oauth`) and the local
+//! daemon of a Codex account. Sign-ins to MCP servers are kept in the keychain of the system (`secrets`).
 
 pub mod account;
 pub mod added_servers;
@@ -23,6 +24,7 @@ pub mod launch;
 pub mod marketplace;
 pub mod mcp;
 pub mod mcp_http;
+pub mod mcp_oauth;
 pub mod memory;
 pub mod opencode;
 pub mod opencode_project;
@@ -33,6 +35,7 @@ pub mod projects;
 pub mod provider;
 pub mod registry;
 pub mod scan;
+pub mod secrets;
 pub mod shared;
 pub mod status;
 pub mod theme;

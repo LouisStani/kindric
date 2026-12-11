@@ -236,7 +236,7 @@ pub fn as_reviewed(place: &str, dir: &Path, warnings: &mut Vec<String>) -> Map<S
         }
     }
     let answers: Vec<(String, String, io::Result<mcp_http::Listing>)> = std::thread::scope(|scope| {
-        let running: Vec<_> = asked.into_iter().map(|(name, url, listed)| (name, listed, scope.spawn(move || mcp_http::listing(&url, START_TIMEOUT)))).collect();
+        let running: Vec<_> = asked.into_iter().map(|(name, url, listed)| (name, listed, scope.spawn(move || mcp_http::listing(&url, None, START_TIMEOUT)))).collect();
         running.into_iter().map(|(name, listed, thread)| (name, listed, thread.join().unwrap_or_else(|_| Err(io::Error::other("the reading stopped"))))).collect()
     });
     let mut given = ready;
@@ -357,7 +357,7 @@ mod tests {
     /// The fingerprint `as_reviewed_server` gives, read the way a review reads it.
     fn reviewed_fingerprint() -> String {
         let (url, server) = serve(3, as_reviewed_server);
-        let listed = mcp_http::listing_fingerprint(&mcp_http::listing(&url, START_TIMEOUT).unwrap());
+        let listed = mcp_http::listing_fingerprint(&mcp_http::listing(&url, None, START_TIMEOUT).unwrap());
         server.join().unwrap();
         listed
     }
