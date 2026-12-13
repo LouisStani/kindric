@@ -148,6 +148,7 @@ mod tests {
                 title: "Start".into(),
                 kind: Kind::Start {
                     schedules: Vec::new(),
+                    events: Vec::new(),
                     inputs: vec![Field {
                         name: "x".into(),
                         description: String::new(),

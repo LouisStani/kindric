@@ -841,6 +841,7 @@ fn convert(
         .map(|block| convert.ids[block].clone())
         .collect();
     let mut schedules = Vec::new();
+    let events = Vec::new();
     let mut values = BTreeMap::new();
     match &workflow.schedule {
         Some(old::Schedule::Every {
@@ -906,6 +907,7 @@ fn convert(
                     Vec::new()
                 },
                 schedules,
+                events,
             },
             needs: Vec::new(),
             x: start_at.0,
@@ -1059,7 +1061,10 @@ mod tests {
             "Hand this task to your agent « reviewer ».\n\nReview {input}."
         );
         assert_eq!(gives[0].name, "review_verdict");
-        let Kind::Start { inputs, schedules } = &blueprint.nodes[0].kind else {
+        let Kind::Start {
+            inputs, schedules, ..
+        } = &blueprint.nodes[0].kind
+        else {
             panic!("start");
         };
         assert_eq!(inputs[0].name, INPUT);

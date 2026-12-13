@@ -485,6 +485,7 @@ mod tests {
                     Kind::Start {
                         inputs: Vec::new(),
                         schedules,
+                        events: Vec::new(),
                     },
                 ),
                 node(

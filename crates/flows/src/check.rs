@@ -193,8 +193,18 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
         }
     }
     let empty = match &node.kind {
-        Kind::Start { inputs, schedules } => {
+        Kind::Start {
+            inputs,
+            schedules,
+            events,
+        } => {
             check_schedules(&node.id, inputs, schedules, problems);
+            let names: Vec<&str> = inputs.iter().map(|input| input.name.as_str()).collect();
+            for (index, listen) in events.iter().enumerate() {
+                for message in crate::event::problems(index + 1, listen, &names) {
+                    problems.push(Problem::at(&node.id, message));
+                }
+            }
             None
         }
         Kind::Agent { prompt, .. } => prompt
@@ -477,6 +487,7 @@ mod tests {
             "start",
             Kind::Start {
                 schedules: Vec::new(),
+                events: Vec::new(),
                 inputs: fields(inputs),
             },
             &[],
@@ -828,6 +839,30 @@ mod tests {
                 "Schedule 2 gives no value for « project ».",
                 "Schedule 2 gives « other », which is not an input of Start.",
             ]
+        );
+    }
+
+    #[test]
+    fn events_must_fill_the_inputs_of_start() {
+        use crate::event::{Event, Listen};
+        let mut blueprint = sentry_triage();
+        let Kind::Start { events, .. } = &mut blueprint.nodes[0].kind else {
+            panic!("start first")
+        };
+        events.push(Listen {
+            on: Event::PrOpened,
+            project: "~/kindric".into(),
+            account: None,
+            values: [("project".to_owned(), "kindric".to_owned())].into(),
+        });
+        assert_eq!(messages(&blueprint), Vec::<String>::new());
+        let Kind::Start { events, .. } = &mut blueprint.nodes[0].kind else {
+            panic!("start first")
+        };
+        events[0].values.clear();
+        assert_eq!(
+            messages(&blueprint),
+            vec!["Event 1 gives no value for « project »."]
         );
     }
 

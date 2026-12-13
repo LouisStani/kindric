@@ -8,6 +8,7 @@ pub mod check;
 pub mod claude;
 pub mod codex;
 pub mod engine;
+pub mod event;
 pub mod exec;
 mod files;
 mod graph;

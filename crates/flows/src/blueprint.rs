@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::event::Listen;
 use crate::schedule::Schedule;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,12 +37,14 @@ pub struct Node {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
     /// Where every run begins. Its inputs are filled when the run is launched: by hand, by an
-    /// agent, or by one of its schedules.
+    /// agent, by one of its schedules, or by one of the events it listens to.
     Start {
         #[serde(default)]
         inputs: Vec<Field>,
         #[serde(default)]
         schedules: Vec<Schedule>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        events: Vec<Listen>,
     },
     Agent {
         agent: Agent,
@@ -276,6 +279,7 @@ mod tests {
             Kind::Start {
                 inputs: Vec::new(),
                 schedules: Vec::new(),
+                events: Vec::new(),
             },
             Kind::Agent {
                 agent: Agent::Codex,

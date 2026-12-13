@@ -464,6 +464,7 @@ mod tests {
             Kind::Start {
                 inputs: Vec::new(),
                 schedules: Vec::new(),
+                events: Vec::new(),
             },
         )
     }

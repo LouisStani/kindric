@@ -353,6 +353,7 @@ mod tests {
                                 },
                             ],
                             schedules: Vec::new(),
+                            events: Vec::new(),
                         },
                     ),
                     x,
