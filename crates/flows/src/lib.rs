@@ -11,6 +11,7 @@ pub mod engine;
 pub mod event;
 pub mod exec;
 mod files;
+pub mod git;
 mod graph;
 pub mod legacy;
 pub mod notify;

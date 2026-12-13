@@ -204,6 +204,7 @@ pub fn could_not_run(node: &Node, why: &str) -> BTreeMap<String, String> {
     match node.kind {
         Kind::Command { .. } => gives(&COMMAND_GIVES, "-1", why),
         Kind::Api { .. } => gives(&API_GIVES, "0", why),
+        Kind::Git { .. } => crate::git::could_not_run(why),
         _ => BTreeMap::new(),
     }
 }

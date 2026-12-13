@@ -38,6 +38,8 @@ pub trait World: Send + Sync {
     /// Runs one turn of an agent with its account.
     fn turn(&self, turn: &Turn<'_>) -> Ended;
     fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+    /// The GitHub CLI program, that lists and opens pull requests.
+    fn gh(&self) -> &str;
     /// When the account's limit resets, in seconds since the Unix epoch, when it is known.
     fn reset_of(&self, account: Option<&str>) -> Option<i64>;
     fn secret(&self, name: &str) -> io::Result<Option<String>>;
@@ -344,6 +346,7 @@ impl Service {
                         reset_of: &reset_of,
                         now: &now,
                         stop: &stop,
+                        gh: world.gh(),
                     },
                 ));
             });
@@ -650,6 +653,9 @@ mod tests {
                 session: "s1".into(),
                 reply: "```json\n{\"y\": \"done\"}\n```".into(),
             }
+        }
+        fn gh(&self) -> &str {
+            "kindric-no-such-gh"
         }
         fn notify(&self, title: &str, body: &str) -> Result<(), String> {
             self.shown

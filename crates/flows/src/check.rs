@@ -229,6 +229,27 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
             .trim()
             .is_empty()
             .then_some("The notification has no title."),
+        Kind::Git {
+            commit,
+            push,
+            pull_request,
+        } => {
+            if commit.is_none() && !push && pull_request.is_none() {
+                Some("The Git node does nothing: choose commit, push or pull request.")
+            } else if commit
+                .as_ref()
+                .is_some_and(|commit| commit.message.trim().is_empty())
+            {
+                Some("The commit has no message.")
+            } else if pull_request
+                .as_ref()
+                .is_some_and(|pull_request| pull_request.title.trim().is_empty())
+            {
+                Some("The pull request has no title.")
+            } else {
+                None
+            }
+        }
     };
     if let Some(message) = empty {
         problems.push(Problem::at(&node.id, message.into()));
@@ -241,6 +262,13 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
                         &node.id,
                         format!(
                             "An agent's prompt cannot hold the secret « {secret} »: it would stay in its thread. Give it to a request or a command instead."
+                        ),
+                    ));
+                } else if matches!(node.kind, Kind::Git { .. }) {
+                    problems.push(Problem::at(
+                        &node.id,
+                        format!(
+                            "A commit or a pull request cannot hold the secret « {secret} »: it would be published."
                         ),
                     ));
                 } else if !is_valid_id(secret) {
@@ -615,6 +643,47 @@ mod tests {
                 edge("pr", "notify"),
             ],
         )
+    }
+
+    #[test]
+    fn a_git_node_does_something_with_its_texts_and_publishes_no_secret() {
+        let git = |commit: Option<&str>, push: bool, title: Option<&str>| {
+            let nodes = vec![
+                start(&["issue"]),
+                node(
+                    "git",
+                    Kind::Git {
+                        commit: commit.map(|message| crate::blueprint::Commit {
+                            message: message.into(),
+                        }),
+                        push,
+                        pull_request: title.map(|title| crate::blueprint::PullRequest {
+                            title: title.into(),
+                            body: String::new(),
+                        }),
+                    },
+                    &[("issue", false)],
+                ),
+            ];
+            messages(&blueprint(nodes, vec![edge("start", "git")]))
+        };
+        assert_eq!(
+            git(Some("Fix {issue}"), true, Some("Fix {issue}")),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            git(None, false, None),
+            ["The Git node does nothing: choose commit, push or pull request."]
+        );
+        assert_eq!(git(Some(" "), false, None), ["The commit has no message."]);
+        assert_eq!(
+            git(None, false, Some("")),
+            ["The pull request has no title."]
+        );
+        assert_eq!(
+            git(Some("Fix {secret.token}"), false, None),
+            ["A commit or a pull request cannot hold the secret « token »: it would be published."]
+        );
     }
 
     #[test]

@@ -279,6 +279,10 @@ impl World for System {
         notify::show(title, body)
     }
 
+    fn gh(&self) -> &str {
+        GH_PROGRAM
+    }
+
     fn reset_of(&self, account: Option<&str>) -> Option<i64> {
         reset_from(&usage::read(&self.paths, account?)?, self.now())
     }

@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::agent::{self, Ended};
-use crate::blueprint::{Agent, Branch, Kind, Node};
+use crate::blueprint::{Agent, Branch, Commit, Kind, Node, PullRequest};
 use crate::engine::{self, Outcome};
 use crate::exec::{self, Secrets};
+use crate::git;
 use crate::runs::{Run, Step, StepState};
 use crate::stop::Stop;
 
@@ -45,6 +46,8 @@ pub struct Context<'a> {
     pub now: &'a dyn Fn() -> i64,
     /// The run's stop, that kills what its steps started.
     pub stop: &'a Stop,
+    /// The GitHub CLI, that opens pull requests.
+    pub gh: &'a str,
 }
 
 /// How a step ended.
@@ -116,6 +119,19 @@ pub fn run(run: &Run, index: usize, context: &Context) -> Done {
             }
             Outcome::Gave(BTreeMap::new())
         }
+        Kind::Git {
+            commit,
+            push,
+            pull_request,
+        } => Outcome::Gave(run_git(
+            run,
+            node,
+            commit.as_ref(),
+            *push,
+            pull_request.as_ref(),
+            &fields,
+            context,
+        )),
         Kind::Agent { agent, .. } => {
             return run_agent(run, step, node, *agent, &fields, context);
         }
@@ -184,6 +200,55 @@ fn run_command(
                 folder.display()
             ),
         ),
+    }
+}
+
+fn run_git(
+    run: &Run,
+    node: &Node,
+    commit: Option<&Commit>,
+    push: bool,
+    pull_request: Option<&PullRequest>,
+    fields: &BTreeMap<String, String>,
+    context: &Context,
+) -> BTreeMap<String, String> {
+    let Some(worktree) = &run.worktree else {
+        return exec::could_not_run(
+            node,
+            &format!(
+                "{} is in no git repository: the run has no branch to commit on.",
+                run.project
+            ),
+        );
+    };
+    let no_secret = |name: &str| {
+        Err(std::io::Error::other(format!(
+            "a commit or a pull request cannot hold the secret « {name} »"
+        )))
+    };
+    let fill = |text: &str| exec::fill(text, fields, &no_secret);
+    let filled = (|| -> Result<git::Work, String> {
+        Ok(git::Work {
+            message: commit.map(|commit| fill(&commit.message)).transpose()?,
+            push,
+            pull_request: match pull_request {
+                Some(asked) => Some((fill(&asked.title)?, fill(&asked.body)?)),
+                None => None,
+            },
+        })
+    })();
+    match filled {
+        Ok(work) => git::run(
+            &work,
+            git::Place {
+                worktree: Path::new(&worktree.path),
+                branch: &worktree.branch,
+                project: Path::new(&run.project),
+            },
+            context.gh,
+            context.stop,
+        ),
+        Err(why) => exec::could_not_run(node, &why),
     }
 }
 
@@ -446,6 +511,7 @@ mod tests {
                     reset_of: &reset,
                     now: &now,
                     stop: &Stop::default(),
+                    gh: "kindric-no-such-gh",
                 },
             )
         }
@@ -581,6 +647,70 @@ mod tests {
         let world = World::new(Vec::new());
         assert_eq!(world.run(&run_of(notify, &here())), ended(gave(&[])));
         assert_eq!(*world.shown.borrow(), [("Done 7".into(), "topic ".into())]);
+    }
+
+    fn git_node(message: &str) -> Node {
+        node(
+            "g",
+            Kind::Git {
+                commit: Some(Commit {
+                    message: message.into(),
+                }),
+                push: true,
+                pull_request: None,
+            },
+        )
+    }
+
+    fn gave_by(done: Done) -> BTreeMap<String, String> {
+        let Done::Ended {
+            outcome: Outcome::Gave(gives),
+            ..
+        } = done
+        else {
+            panic!("ended: {done:?}");
+        };
+        gives
+    }
+
+    #[test]
+    fn a_git_node_commits_on_the_run_s_branch_with_its_values_and_pushes_it() {
+        let repo = crate::git::tests::repo("step");
+        std::fs::write(repo.worktree.join("a.txt"), "two\n").expect("write");
+        let mut run = run_of(git_node("Fix {x}"), &repo.worktree);
+        run.project = repo.project.display().to_string();
+        run.worktree = Some(crate::runs::Worktree {
+            path: repo.worktree.display().to_string(),
+            folder: repo.worktree.display().to_string(),
+            branch: "flow/run".into(),
+        });
+        let gives = gave_by(World::new(Vec::new()).run(&run));
+        assert_eq!(gives["error"], "", "{gives:?}");
+        assert_eq!(gives["branch"], "flow/run");
+        let setup = crate::git::tests::setup;
+        assert_eq!(
+            setup(&repo.worktree, &["log", "-1", "--format=%s"]),
+            "Fix 7"
+        );
+        assert_eq!(
+            setup(&repo.remote, &["rev-parse", "flow/run"]),
+            gives["commit"]
+        );
+    }
+
+    #[test]
+    fn a_git_node_out_of_a_repository_or_with_a_secret_says_why() {
+        let gives = gave_by(World::new(Vec::new()).run(&run_of(git_node("Fix {x}"), &here())));
+        assert!(gives["error"].contains("no git repository"), "{gives:?}");
+        assert_eq!(gives["commit"], "");
+        let mut run = run_of(git_node("Fix {secret.token}"), &here());
+        run.worktree = Some(crate::runs::Worktree {
+            path: "/nowhere".into(),
+            folder: "/nowhere".into(),
+            branch: "flow/run".into(),
+        });
+        let gives = gave_by(World::new(Vec::new()).run(&run));
+        assert!(gives["error"].contains("secret « token »"), "{gives:?}");
     }
 
     #[test]

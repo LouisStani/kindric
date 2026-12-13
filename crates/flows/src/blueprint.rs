@@ -76,6 +76,28 @@ pub enum Kind {
         #[serde(default)]
         body: String,
     },
+    /// What the run changed, committed on the run's branch, pushed, offered as a pull request:
+    /// kindric does it, out of the agents' sandbox. A pull request pushes the branch first.
+    Git {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<Commit>,
+        #[serde(default)]
+        push: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pull_request: Option<PullRequest>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Commit {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +179,8 @@ pub enum Branch {
 pub const COMMAND_GIVES: [&str; 2] = ["exit_code", "output"];
 /// Fields every API request node gives.
 pub const API_GIVES: [&str; 2] = ["status", "body"];
+/// Fields every Git node gives.
+pub const GIT_GIVES: [&str; 4] = ["commit", "branch", "pr_url", "error"];
 /// Prefix of a placeholder that names a secret of the system's keychain, not a field.
 pub const SECRET_PREFIX: &str = "secret.";
 
@@ -171,6 +195,7 @@ impl Node {
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
+            Kind::Git { .. } => GIT_GIVES.iter().map(|name| (*name).to_owned()).collect(),
             Kind::Condition { .. } | Kind::Notify { .. } => Vec::new(),
         }
     }
@@ -189,6 +214,20 @@ impl Node {
             }
             Kind::Command { command } => vec![command],
             Kind::Notify { heading, body } => vec![heading, body],
+            Kind::Git {
+                commit,
+                pull_request,
+                ..
+            } => {
+                let mut texts: Vec<&str> = commit
+                    .iter()
+                    .map(|commit| commit.message.as_str())
+                    .collect();
+                if let Some(pull_request) = pull_request {
+                    texts.extend([pull_request.title.as_str(), pull_request.body.as_str()]);
+                }
+                texts
+            }
         }
     }
 
@@ -306,6 +345,16 @@ mod tests {
             Kind::Notify {
                 heading: "Done".into(),
                 body: "All done.".into(),
+            },
+            Kind::Git {
+                commit: Some(Commit {
+                    message: "Fix {issue}".into(),
+                }),
+                push: true,
+                pull_request: Some(PullRequest {
+                    title: "Fix".into(),
+                    body: String::new(),
+                }),
             },
         ];
         for kind in kinds {
