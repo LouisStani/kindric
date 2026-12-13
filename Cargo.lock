@@ -2456,9 +2456,13 @@ name = "kindric"
 version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
+ "jiff 1.1.1",
+ "kindric-accounts",
  "kindric-core",
  "kindric-flows",
  "ratatui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

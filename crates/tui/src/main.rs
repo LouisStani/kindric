@@ -1,4 +1,5 @@
 mod app;
+mod flow_service;
 mod keys;
 mod layout;
 mod new_session;
@@ -25,7 +26,7 @@ use ratatui::layout::Rect;
 use crate::app::{App, Flow};
 use crate::pane::PaneKey;
 
-const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | flow-hook | flow-shell -c <command> | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
+const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | flow-service | flow-hook | flow-shell -c <command> | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
 
 pub enum AppEvent {
     Input(Event),
@@ -86,6 +87,8 @@ fn main() -> ExitCode {
             kindric_core::guard::run_hook();
             Ok(())
         },
+        // The service of the workflows, with no window: started at login, runs until stopped.
+        ["flow-service"] => flow_service::run(),
         // The PreToolUse hook of a workflow's agent nodes: refuses a file written outside the run.
         ["flow-hook"] => {
             kindric_flows::claude::run_hook();
