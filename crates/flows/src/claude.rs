@@ -2,10 +2,15 @@
 //! The message goes in on stdin, so that its length and its first characters never matter; the
 //! last reply comes back as JSON on stdout. `-p` never waits for anyone: it offers no question
 //! to the agent and turns every permission it is not given into a refusal the agent reads.
+//!
+//! The agent may do anything in its run's folder and nothing outside it: Claude Code runs in
+//! `bypassPermissions`, its sandbox is required (no sandbox, no turn) and lets shell commands
+//! write only in that folder, and `kindric flow-hook` refuses a file written elsewhere by the
+//! tools the sandbox does not hold (Write, Edit). The account's own hooks still apply.
 
 use std::ffi::OsString;
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -13,12 +18,41 @@ use serde_json::Value;
 use crate::exec::hide_console;
 
 /// How to start Claude Code with an account, given by whoever knows the accounts: its program,
-/// the arguments before Claude Code's own, and the variables to take away.
+/// the arguments before Claude Code's own, the variables to take away, and the command line of
+/// `kindric flow-hook` (`"<kindric>" flow-hook`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launcher {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub env_remove: Vec<OsString>,
+    pub hook: String,
+}
+
+/// The only permission mode of an agent node: nothing to grant, as no one would answer.
+pub const PERMISSION_MODE: &str = "bypassPermissions";
+
+/// The variable that tells `kindric flow-hook` the folder the agent may write in.
+pub const FOLDER_VARIABLE: &str = "KINDRIC_FLOW_FOLDER";
+
+/// The tools of Claude Code that write the file they name, outside the sandbox.
+const FILE_WRITERS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+/// The settings added for an agent node: the sandbox, required, writing only in `writable`, and
+/// `hook` before each file written.
+pub fn settings(writable: &Path, hook: &str) -> String {
+    serde_json::json!({
+        "sandbox": {
+            "enabled": true,
+            "failIfUnavailable": true,
+            "allowUnsandboxedCommands": false,
+            "filesystem": { "allowWrite": [writable.to_string_lossy()] },
+        },
+        "hooks": { "PreToolUse": [{
+            "matcher": FILE_WRITERS.join("|"),
+            "hooks": [{ "type": "command", "command": hook }],
+        }] },
+    })
+    .to_string()
 }
 
 /// How a turn of the agent ended.
@@ -38,11 +72,12 @@ pub enum Ended {
     },
 }
 
-/// `claude -p` in `folder`, resuming `session` when there is one, with `permission_mode`.
+/// `claude -p` in `folder`, writing only in `writable` (the run's worktree, which holds
+/// `folder`), resuming `session` when there is one.
 pub fn command(
     launcher: &Launcher,
     folder: &Path,
-    permission_mode: &str,
+    writable: &Path,
     session: Option<&str>,
 ) -> Command {
     let mut command = Command::new(&launcher.program);
@@ -51,7 +86,9 @@ pub fn command(
         "--output-format",
         "json",
         "--permission-mode",
-        permission_mode,
+        PERMISSION_MODE,
+        "--settings",
+        &settings(writable, &launcher.hook),
     ]);
     if let Some(session) = session {
         command.args(["--resume", session]);
@@ -60,6 +97,7 @@ pub fn command(
         command.env_remove(variable);
     }
     command
+        .env(FOLDER_VARIABLE, writable)
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -72,7 +110,7 @@ pub fn command(
 pub fn turn(
     launcher: &Launcher,
     folder: &Path,
-    permission_mode: &str,
+    writable: &Path,
     session: Option<&str>,
     message: &str,
 ) -> Ended {
@@ -80,7 +118,7 @@ pub fn turn(
         session: session.map(str::to_owned),
         message,
     };
-    let mut child = match command(launcher, folder, permission_mode, session).spawn() {
+    let mut child = match command(launcher, folder, writable, session).spawn() {
         Ok(child) => child,
         Err(error) => {
             return broke(format!(
@@ -152,6 +190,89 @@ pub fn read_output(session: Option<&str>, stdout: &[u8], stderr: &[u8]) -> Ended
     }
 }
 
+/// Why the tool call `input` (Claude Code's hook input) is refused: a file written outside
+/// `writable`.
+pub fn refusal(input: &Value, writable: &Path) -> Option<String> {
+    let tool = input.get("tool_name")?.as_str()?;
+    if !FILE_WRITERS.contains(&tool) {
+        return None;
+    }
+    let tool_input = input.get("tool_input")?;
+    let file = tool_input
+        .get("file_path")
+        .or_else(|| tool_input.get("notebook_path"))
+        .and_then(Value::as_str)?;
+    let base = input
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map_or_else(|| writable.to_path_buf(), PathBuf::from);
+    let target = resolved(&base.join(file));
+    if target.starts_with(resolved(writable)) {
+        return None;
+    }
+    Some(format!(
+        "{} is outside this workflow run's folder {}: write only there.",
+        target.display(),
+        writable.display()
+    ))
+}
+
+/// `path` with `.` and `..` taken away and its longest existing part through its links.
+fn resolved(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            other => plain.push(other),
+        }
+    }
+    let mut rest = Vec::new();
+    let mut existing = plain.as_path();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                existing = parent;
+            }
+            _ => return plain,
+        }
+    }
+}
+
+/// What `kindric flow-hook` answers to `input` for an agent that may write only in
+/// `writable`: a refusal in Claude Code's form, or nothing. Input it cannot read is refused, so
+/// that a write is never let through by mistake.
+pub fn hook_answer(input: &str, writable: &Path) -> Option<String> {
+    let reason = match serde_json::from_str::<Value>(input) {
+        Ok(input) => refusal(&input, writable)?,
+        Err(error) => format!("kindric flow-hook could not read what Claude Code sent: {error}"),
+    };
+    let answer = serde_json::json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } });
+    Some(answer.to_string())
+}
+
+/// `kindric flow-hook`: Claude Code's PreToolUse hook in agent nodes. Out of a workflow run (no
+/// `KINDRIC_FLOW_FOLDER`), it answers nothing.
+pub fn run_hook() {
+    let Some(writable) = std::env::var_os(FOLDER_VARIABLE) else {
+        return;
+    };
+    let mut input = String::new();
+    if let Err(error) = std::io::stdin().read_to_string(&mut input) {
+        input = format!("not text: {error}");
+    }
+    if let Some(answer) = hook_answer(&input, Path::new(&writable)) {
+        println!("{answer}");
+    }
+}
+
 /// The end of a long text, where errors are.
 fn tail(text: &str) -> &str {
     const KEEP: usize = 2000;
@@ -218,8 +339,14 @@ mod tests {
             program: "kindric-accounts".into(),
             args: vec!["run".into(), "work".into()],
             env_remove: vec!["CLAUDE_CONFIG_DIR".into()],
+            hook: "\"k\" flow-hook".into(),
         };
-        let command = command(&launcher, Path::new("/w/sub"), "auto", Some("e4a8"));
+        let command = command(
+            &launcher,
+            Path::new("/w/sub"),
+            Path::new("/w"),
+            Some("e4a8"),
+        );
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy())
@@ -233,10 +360,18 @@ mod tests {
                 "--output-format",
                 "json",
                 "--permission-mode",
-                "auto",
+                "bypassPermissions",
+                "--settings",
+                &settings(Path::new("/w"), "\"k\" flow-hook"),
                 "--resume",
                 "e4a8"
             ]
+        );
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == FOLDER_VARIABLE
+                    && value == Some(Path::new("/w").as_os_str()))
         );
         assert_eq!(command.get_current_dir(), Some(Path::new("/w/sub")));
         assert!(
@@ -261,10 +396,11 @@ mod tests {
                 "claude".into(),
             ],
             env_remove: Vec::new(),
+            hook: String::new(),
         };
         let message = "-- line one\n```json\n{}\n```";
         assert_eq!(
-            turn(&launcher, &folder, "acceptEdits", None, message),
+            turn(&launcher, &folder, &folder, None, message),
             Ended::Replied {
                 session: "s1".into(),
                 reply: "ok".into()
@@ -276,7 +412,9 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(folder.join("args.txt")).unwrap(),
-            "-p --output-format json --permission-mode acceptEdits\n"
+            "-p --output-format json --permission-mode bypassPermissions --settings ".to_owned()
+                + &settings(&folder, "")
+                + "\n"
         );
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -287,11 +425,84 @@ mod tests {
             program: "kindric-no-such-program".into(),
             args: Vec::new(),
             env_remove: Vec::new(),
+            hook: String::new(),
         };
-        let ended = turn(&launcher, &std::env::temp_dir(), "auto", Some("s"), "hi");
+        let temp = std::env::temp_dir();
+        let ended = turn(&launcher, &temp, &temp, Some("s"), "hi");
         assert!(
             matches!(&ended, Ended::Broke { session: Some(s), message } if s == "s" && message.contains("could not start")),
             "{ended:?}"
         );
+    }
+
+    #[test]
+    fn the_settings_require_the_sandbox_and_hook_file_writes() {
+        let settings: Value =
+            serde_json::from_str(&settings(Path::new("/w"), "\"k\" flow-hook")).unwrap();
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+        assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+        assert_eq!(settings["sandbox"]["filesystem"]["allowWrite"][0], "/w");
+        let hook = &settings["hooks"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "Write|Edit|MultiEdit|NotebookEdit");
+        assert_eq!(hook["hooks"][0]["command"], "\"k\" flow-hook");
+    }
+
+    #[test]
+    fn a_file_written_outside_the_run_is_refused() {
+        let root = std::env::temp_dir().join(format!("kindric-flows-hook-{}", std::process::id()));
+        let writable = root.join("run");
+        std::fs::create_dir_all(writable.join("sub")).unwrap();
+        let cwd = writable.join("sub");
+        let write = |tool: &str, file: &Path| {
+            serde_json::json!({ "tool_name": tool, "cwd": cwd,
+                "tool_input": { "file_path": file, "content": "x" } })
+        };
+        for inside in [
+            cwd.join("new.txt"),
+            writable.join("a/b.txt"),
+            PathBuf::from("c.txt"),
+        ] {
+            assert_eq!(
+                refusal(&write("Write", &inside), &writable),
+                None,
+                "{inside:?}"
+            );
+        }
+        for outside in [
+            root.join("other.txt"),
+            PathBuf::from("../../other.txt"),
+            cwd.join("../../run-2/x.txt"),
+        ] {
+            let reason = refusal(&write("Edit", &outside), &writable);
+            assert!(
+                reason.is_some_and(|reason| reason.contains("outside")),
+                "{outside:?}"
+            );
+        }
+        let notebook = serde_json::json!({ "tool_name": "NotebookEdit",
+            "tool_input": { "notebook_path": root.join("n.ipynb") } });
+        assert!(refusal(&notebook, &writable).is_some());
+        assert_eq!(refusal(&write("Bash", &root.join("x")), &writable), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, writable.join("out")).unwrap();
+            assert!(refusal(&write("Write", &writable.join("out/x.txt")), &writable).is_some());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_hook_answers_in_claude_codes_form_and_refuses_what_it_cannot_read() {
+        let writable = std::env::temp_dir();
+        let outside = serde_json::json!({ "tool_name": "Write",
+            "tool_input": { "file_path": writable.parent().unwrap_or(&writable).join("kindric-x") } });
+        let answer: Value =
+            serde_json::from_str(&hook_answer(&outside.to_string(), &writable).unwrap()).unwrap();
+        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+        let inside = serde_json::json!({ "tool_name": "Write",
+            "tool_input": { "file_path": writable.join("kindric-x") } });
+        assert_eq!(hook_answer(&inside.to_string(), &writable), None);
+        assert!(hook_answer("not json", &writable).is_some());
     }
 }

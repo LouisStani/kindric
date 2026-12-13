@@ -2457,6 +2457,7 @@ version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
  "kindric-core",
+ "kindric-flows",
  "ratatui",
 ]
 

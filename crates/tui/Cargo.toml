@@ -9,4 +9,5 @@ publish.workspace = true
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
 kindric-core = { path = "../core" }
+kindric-flows = { path = "../flows" }
 ratatui = "0.30"
