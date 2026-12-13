@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::schedule::Schedule;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Blueprint {
     pub id: String,
@@ -33,10 +35,13 @@ pub struct Node {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
-    /// Where every run begins. Its inputs are filled when the run is launched.
+    /// Where every run begins. Its inputs are filled when the run is launched: by hand, by an
+    /// agent, or by one of its schedules.
     Start {
         #[serde(default)]
         inputs: Vec<Field>,
+        #[serde(default)]
+        schedules: Vec<Schedule>,
     },
     Agent {
         agent: Agent,
@@ -155,7 +160,7 @@ impl Node {
     /// Names of the fields this node gives to the nodes after it.
     pub fn gives(&self) -> Vec<String> {
         match &self.kind {
-            Kind::Start { inputs } => inputs.iter().map(|field| field.name.clone()).collect(),
+            Kind::Start { inputs, .. } => inputs.iter().map(|field| field.name.clone()).collect(),
             Kind::Agent { gives, .. } => gives.iter().map(|field| field.name.clone()).collect(),
             Kind::Api { .. } => API_GIVES.iter().map(|name| (*name).to_owned()).collect(),
             Kind::Command { .. } => COMMAND_GIVES

@@ -4,4 +4,5 @@
 
 pub mod blueprint;
 pub mod check;
+pub mod schedule;
 pub mod store;

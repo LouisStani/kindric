@@ -185,7 +185,10 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
         }
     }
     let empty = match &node.kind {
-        Kind::Start { .. } => None,
+        Kind::Start { inputs, schedules } => {
+            check_schedules(&node.id, inputs, schedules, problems);
+            None
+        }
         Kind::Agent { prompt, .. } => prompt
             .trim()
             .is_empty()
@@ -225,6 +228,42 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
                 problems.push(Problem::at(
                     &node.id,
                     format!("It uses {{{name}}} but does not need « {name} »."),
+                ));
+            }
+        }
+    }
+}
+
+fn check_schedules(
+    node: &str,
+    inputs: &[crate::blueprint::Field],
+    schedules: &[crate::schedule::Schedule],
+    problems: &mut Vec<Problem>,
+) {
+    for (index, schedule) in schedules.iter().enumerate() {
+        let which = index + 1;
+        for message in crate::schedule::problems(&schedule.when) {
+            problems.push(Problem::at(node, format!("Schedule {which}: {message}")));
+        }
+        if schedule.project.trim().is_empty() {
+            problems.push(Problem::at(
+                node,
+                format!("Schedule {which} has no project to run in."),
+            ));
+        }
+        for input in inputs {
+            if !schedule.values.contains_key(&input.name) {
+                problems.push(Problem::at(
+                    node,
+                    format!("Schedule {which} gives no value for « {} ».", input.name),
+                ));
+            }
+        }
+        for name in schedule.values.keys() {
+            if !inputs.iter().any(|input| &input.name == name) {
+                problems.push(Problem::at(
+                    node,
+                    format!("Schedule {which} gives « {name} », which is not an input of Start."),
                 ));
             }
         }
@@ -508,6 +547,7 @@ mod tests {
         node(
             "start",
             Kind::Start {
+                schedules: Vec::new(),
                 inputs: fields(inputs),
             },
             &[],
@@ -792,6 +832,42 @@ mod tests {
         assert!(
             found.contains(&"The command is empty.".to_owned()),
             "{found:?}"
+        );
+    }
+
+    #[test]
+    fn schedules_must_fill_the_inputs_of_start() {
+        use crate::schedule::{Day, Missed, Schedule, When};
+        let mut blueprint = sentry_triage();
+        let schedule = |values: &[(&str, &str)], project: &str| Schedule {
+            when: When::Week {
+                days: vec![Day::Mon],
+                times: vec!["08:00".into()],
+            },
+            missed: Missed::Once,
+            project: project.into(),
+            account: None,
+            values: values
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        };
+        let Kind::Start { schedules, .. } = &mut blueprint.nodes[0].kind else {
+            panic!("start first")
+        };
+        schedules.push(schedule(&[("project", "kindric")], "/p"));
+        assert_eq!(messages(&blueprint), Vec::<String>::new());
+        let Kind::Start { schedules, .. } = &mut blueprint.nodes[0].kind else {
+            panic!("start first")
+        };
+        schedules.push(schedule(&[("other", "1")], " "));
+        assert_eq!(
+            messages(&blueprint),
+            vec![
+                "Schedule 2 has no project to run in.",
+                "Schedule 2 gives no value for « project ».",
+                "Schedule 2 gives « other », which is not an input of Start.",
+            ]
         );
     }
 
