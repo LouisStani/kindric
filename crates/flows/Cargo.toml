@@ -11,3 +11,6 @@ serde.workspace = true
 serde_json.workspace = true
 jiff = "1.1"
 ureq = "3.5"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+dbus = "0.9"

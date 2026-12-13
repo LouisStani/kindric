@@ -8,6 +8,7 @@ pub mod engine;
 pub mod exec;
 mod files;
 mod graph;
+pub mod notify;
 pub mod runs;
 pub mod schedule;
 pub mod store;
