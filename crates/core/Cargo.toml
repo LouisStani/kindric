@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 kindric-accounts.workspace = true
+# The workflows the sessions list, run, read and stop through the MCP server.
+kindric-flows = { path = "../flows" }
 notify = "8"
 # HTTP for the official MCP Registry (rustls with ring only, no second crypto provider).
 ureq = "3.5"

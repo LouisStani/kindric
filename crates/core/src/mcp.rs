@@ -129,6 +129,13 @@ const MESSAGE_TOOLS: [&str; 3] = ["list_sessions", "send_message", "read_message
 /// closed group, whose servers and plugins are its own (decision 725).
 const ADD_TOOLS: [&str; 2] = ["search", "add"];
 
+/// The tools that run the user's workflows: never for a member of a closed group, whose accounts
+/// no workflow uses.
+const WORKFLOW_TOOLS: [&str; 4] = ["list_workflows", "run_workflow", "read_run", "stop_workflow"];
+
+/// Says whether a workflow may use an account a session names, and why not.
+pub type AccountCheck = Box<dyn Fn(&str) -> Result<(), String>>;
+
 /// How long OpenCode lets a tool run, whatever its configuration says (OpenCode 2.4.4, read in its
 /// code: `timeout.execution`, else 12 h).
 const OPENCODE_TOOL_SECONDS: u64 = 12 * 60 * 60;
@@ -207,6 +214,10 @@ pub struct Server<F> {
     search: Search,
     adding: Adding,
     closed: Option<Closed>,
+    /// Whether a workflow may use an account a session names.
+    account_check: AccountCheck,
+    /// This server serves an agent of a workflow's step, which runs no workflow.
+    in_a_step: bool,
 }
 
 fn tool_text(text: impl Into<String>, is_error: bool) -> Value {
@@ -225,7 +236,7 @@ fn error_response(id: &Value, code: i64, message: &str) -> Value {
 fn tools_for(closed: bool) -> Value {
     let mut tools = tool_definitions();
     if closed && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name)));
+        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name) || WORKFLOW_TOOLS.contains(&name)));
     }
     tools
 }
@@ -306,6 +317,51 @@ fn tool_definitions() -> Value {
                     "reason": { "type": "string", "description": "Why, in one sentence for the user" }
                 },
                 "required": ["name", "reason"]
+            }
+        },
+        {
+            "name": "list_workflows",
+            "description": "List the user's kindric workflows: graphs of agent and tool steps that kindric runs on \
+                its own, in a worktree of the project. Gives each one's name, id, what it does, the inputs it takes \
+                and what keeps it from running.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "run_workflow",
+            "description": "Run one of the user's kindric workflows on this session's project, in its own worktree: \
+                list_workflows gives their names and inputs. Returns the run's id at once; the run goes on without \
+                you, and a message tells you when it ends, with what its steps gave. Run one when the user asks for \
+                it or the task clearly calls for that workflow.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflow": { "type": "string", "description": "The workflow's name or id, as list_workflows gives them" },
+                    "values": { "type": "object", "description": "The value of each input, by its name", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+                    "account": { "type": "string", "description": "The account its agents use. Leave it out unless the user names one" }
+                },
+                "required": ["workflow"]
+            }
+        },
+        {
+            "name": "read_run",
+            "description": "Say where a workflow run is: its state, its steps and what each gave, whole. Without an \
+                id, lists the runs this session launched.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The run's id, as run_workflow gave it" }
+                }
+            }
+        },
+        {
+            "name": "stop_workflow",
+            "description": "Stop a workflow run: what its steps started is killed, its worktree stays to look at.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The run's id, as run_workflow gave it" }
+                },
+                "required": ["id"]
             }
         },
         {
@@ -395,7 +451,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             waiting: Arc::default(),
             count: AtomicU64::new(0),
         };
-        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), adding, closed: None }
+        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), adding, closed: None, account_check: Box::new(workflow_account), in_a_step: false }
     }
 
     /// The server with `lookup` in place of the registry and the plugin directory for `add`, and
@@ -422,6 +478,18 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     /// The server of a member of a closed group: its artifacts only.
     pub fn closed(mut self, closed: Closed) -> Self {
         self.closed = Some(closed);
+        self
+    }
+
+    /// The server with `check` in place of the accounts of kindric-accounts for `run_workflow`.
+    pub fn checking_accounts(mut self, check: AccountCheck) -> Self {
+        self.account_check = check;
+        self
+    }
+
+    /// The server of an agent of a workflow's step: it runs no workflow.
+    pub fn in_a_step(mut self, in_a_step: bool) -> Self {
+        self.in_a_step = in_a_step;
         self
     }
 
@@ -535,12 +603,23 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             let account = self.caller.account();
             return tool_text(format!("account {account} is in the closed group {group}: kindric adds no servers or plugins there"), true);
         }
+        if let Some(group) = self.closed_group().filter(|_| WORKFLOW_TOOLS.contains(&name)) {
+            let account = self.caller.account();
+            return tool_text(format!("account {account} is in the closed group {group}: kindric runs no workflow there"), true);
+        }
         let result = self.caller.identity(params).and_then(|me| match name {
             "list_sessions" => self.list_sessions(&me),
             "send_message" => self.send_message(&me, &arguments),
             "read_messages" => self.read_messages(&me),
             "keep_artifact" => self.keep_artifact(&me, &arguments),
             "list_artifacts" => self.list_artifacts(&arguments),
+            "list_workflows" => kindric_flows::tool::list(&self.flows_root()),
+            "run_workflow" => self.run_workflow(&me, &arguments),
+            "read_run" => kindric_flows::tool::read_here(&self.flows_root(), arguments.get("id").and_then(Value::as_str), &me.session_id),
+            "stop_workflow" => match arguments.get("id").and_then(Value::as_str) {
+                Some(id) => kindric_flows::tool::stop(&self.flows_root(), id),
+                None => Err("stop_workflow needs the run's id, as run_workflow gave it".to_string()),
+            },
             "search" => catalog_search::answer(arguments.get("query").and_then(Value::as_str).unwrap_or_default(), &self.search),
             _ => Err(format!("unknown tool: {name}")),
         });
@@ -675,6 +754,43 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         Ok(done)
     }
 
+    fn flows_root(&self) -> PathBuf {
+        kindric_flows::store::root(&self.place.data_dir)
+    }
+
+    fn run_workflow(&self, me: &Identity, arguments: &Value) -> Result<String, String> {
+        if self.in_a_step {
+            return Err("a step of a workflow runs no workflow: kindric refuses it, so that runs never start each other".to_string());
+        }
+        let workflow = arguments.get("workflow").and_then(Value::as_str).ok_or("run_workflow needs the workflow's name or id, as list_workflows gives them")?;
+        let mut values = std::collections::BTreeMap::new();
+        if let Some(given) = arguments.get("values").filter(|values| !values.is_null()) {
+            let given = given.as_object().ok_or("values is an object: each input's name and its value")?;
+            for (name, value) in given {
+                let value = match value {
+                    Value::String(text) => text.clone(),
+                    Value::Number(_) | Value::Bool(_) => value.to_string(),
+                    _ => return Err(format!("the value of « {name} » is text, a number or true/false")),
+                };
+                values.insert(name.clone(), value);
+            }
+        }
+        let account = arguments.get("account").and_then(Value::as_str).filter(|account| !account.trim().is_empty()).map(str::to_string);
+        if let Some(account) = &account {
+            (self.account_check)(account)?;
+        }
+        // The session's own folder: Claude Code starts its servers there, others may not.
+        let project = self
+            .sessions()
+            .ok()
+            .and_then(|sessions| sessions.into_iter().find(|session| session.session_id == me.session_id))
+            .map(|session| PathBuf::from(session.cwd))
+            .filter(|cwd| cwd.is_absolute())
+            .unwrap_or_else(|| self.place.cwd.clone());
+        let asked = kindric_flows::tool::Asked { workflow, project: &project, account, values, session: &me.session_id };
+        kindric_flows::tool::run(&self.flows_root(), asked, mailbox::now_secs() as i64)
+    }
+
     fn list_artifacts(&self, arguments: &Value) -> Result<String, String> {
         let kind = arguments.get("for").and_then(Value::as_str).map_or(Ok(Kind::Claude), Kind::parse)?;
         let root = artifacts::root_for(&self.place.data_dir, &self.place.cwd, self.closed_group())?;
@@ -689,6 +805,18 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
 }
 
 /// `account`: given by `kindric mcp --account`, for Codex; else Claude Code's environment says.
+/// A workflow may use a registered account outside closed groups.
+fn workflow_account(account: &str) -> Result<(), String> {
+    let paths = accounts::paths().map_err(|error| format!("the accounts could not be read: {error}"))?;
+    let (registered, _) = accounts::registered(&paths).map_err(|error| format!("the accounts could not be read: {error}"))?;
+    let open = |name: &String| matches!(accounts::closed_group_of(name), Ok(None));
+    if registered.iter().any(|name| name == account) && open(&account.to_string()) {
+        return Ok(());
+    }
+    let usable: Vec<&str> = registered.iter().filter(|name| open(name)).map(String::as_str).collect();
+    Err(format!("a workflow cannot use the account « {account} »: the accounts it can use are {}", usable.join(", ")))
+}
+
 pub fn run(account: Option<&str>) -> io::Result<()> {
     let caller = match account {
         Some(account) => Caller::Account(account.to_string()),
@@ -709,7 +837,8 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
     };
     let limit = if agent == Agent::OpenCode { OPENCODE_TOOL_SECONDS } else { kindric_accounts::mcp::TOOL_TIMEOUT_SECONDS };
     let mut server = Server::new(caller, Mailbox::new(mailbox::default_root()?), accounts::messaging_snapshot, place, notify)
-        .giving_up(Duration::from_secs(limit - GIVE_UP_MARGIN_SECONDS));
+        .giving_up(Duration::from_secs(limit - GIVE_UP_MARGIN_SECONDS))
+        .in_a_step(kindric_flows::agent::in_an_agent_node());
     if let Some(closed) = closed {
         server = server.closed(closed);
     }
@@ -826,7 +955,17 @@ mod tests {
         assert_eq!(
             names,
             [
-                "list_sessions", "send_message", "read_messages", "keep_artifact", "search", "add", "list_artifacts"
+                "list_sessions",
+                "send_message",
+                "read_messages",
+                "keep_artifact",
+                "search",
+                "add",
+                "list_workflows",
+                "run_workflow",
+                "read_run",
+                "stop_workflow",
+                "list_artifacts"
             ]
         );
         let unknown = server.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" })).unwrap();
@@ -985,6 +1124,61 @@ mod tests {
     }
 
     #[test]
+    fn a_session_lists_runs_reads_and_stops_a_workflow_on_its_project() {
+        use kindric_flows::blueprint::{Blueprint, Field, Kind, Node};
+        let root = temp_root("workflows");
+        let flows = kindric_flows::store::root(&root.join("data"));
+        let louis = server("aaaaaaaa-1111", "louis", &root).checking_accounts(Box::new(|account| {
+            if account == "lystriq" { Ok(()) } else { Err(format!("a workflow cannot use the account « {account} »")) }
+        }));
+        assert!(text(&call(&louis, "list_workflows", json!({}))).starts_with("No workflow yet"));
+        let start = Node {
+            id: "start".into(),
+            title: "Start".into(),
+            kind: Kind::Start {
+                inputs: vec![Field { name: "issue".into(), description: "Its number".into() }],
+                schedules: Vec::new(),
+                events: Vec::new(),
+            },
+            needs: Vec::new(),
+            x: 0.0,
+            y: 0.0,
+        };
+        let blueprint = Blueprint { id: "triage".into(), name: "Triage".into(), description: String::new(), nodes: vec![start], edges: Vec::new() };
+        kindric_flows::store::save(&flows, &blueprint).unwrap();
+        assert!(text(&call(&louis, "list_workflows", json!({}))).contains("- Triage (id triage)\n  inputs:\n    issue: Its number"));
+
+        let refused = call(&louis, "run_workflow", json!({ "workflow": "Triage", "account": "pro" }));
+        assert_eq!(text(&refused), "a workflow cannot use the account « pro »");
+        let refused = call(&louis, "run_workflow", json!({ "workflow": "Triage", "values": { "issue": ["42"] } }));
+        assert_eq!(text(&refused), "the value of « issue » is text, a number or true/false");
+        let ran = call(&louis, "run_workflow", json!({ "workflow": "Triage", "values": { "issue": 42 }, "account": "lystriq" }));
+        assert_eq!(ran["isError"], false, "{}", text(&ran));
+        let (launches, _) = kindric_flows::launch::asked(&flows).unwrap();
+        let [(id, launch, _)] = launches.as_slice() else { panic!("one launch: {launches:?}") };
+        assert!(text(&ran).starts_with(&format!("The run {id} of « Triage » starts")), "{}", text(&ran));
+        let cwd = PathBuf::from("/home/u/roblox");
+        let project = if cwd.is_absolute() { cwd } else { root.join("work") };
+        assert_eq!(PathBuf::from(&launch.project), project, "the session's own folder");
+        assert_eq!(launch.values["issue"], "42");
+        assert_eq!(launch.account.as_deref(), Some("lystriq"));
+        assert!(matches!(&launch.started_by, kindric_flows::runs::StartedBy::Session { session } if session == "aaaaaaaa-1111"));
+
+        let read = call(&louis, "read_run", json!({ "id": id }));
+        assert!(text(&read).contains("waits for kindric's workflow service"), "{}", text(&read));
+        assert_eq!(text(&call(&louis, "read_run", json!({}))), "You launched no run in the last 30 days.");
+        let stopped = call(&louis, "stop_workflow", json!({ "id": id }));
+        assert_eq!(text(&stopped), format!("The run {id} had not started: it will not."));
+        assert!(kindric_flows::launch::asked(&flows).unwrap().0.is_empty());
+
+        let step = server("aaaaaaaa-1111", "louis", &root).in_a_step(true);
+        let refused = call(&step, "run_workflow", json!({ "workflow": "triage" }));
+        assert_eq!(refused["isError"], true);
+        assert!(text(&refused).starts_with("a step of a workflow runs no workflow"), "{}", text(&refused));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_closed_group_gets_its_artifacts_and_no_messages() {
         let root = temp_root("closed");
         std::fs::create_dir_all(root.join("work")).unwrap();
@@ -995,7 +1189,7 @@ mod tests {
         let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
         assert_eq!(names, ["keep_artifact", "list_artifacts"]);
-        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS) {
+        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS).chain(&WORKFLOW_TOOLS) {
             let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi", "query": "linear" }));
             assert_eq!(refused["isError"], true, "{tool}");
             assert!(text(&refused).contains("closed group work"), "{}", text(&refused));

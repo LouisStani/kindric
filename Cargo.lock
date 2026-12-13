@@ -2494,6 +2494,7 @@ version = "1.0.0"
 dependencies = [
  "flate2",
  "kindric-accounts",
+ "kindric-flows",
  "notify",
  "serde",
  "serde_json",
