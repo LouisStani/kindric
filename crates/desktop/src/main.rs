@@ -23,8 +23,6 @@ mod typing;
 mod ui_code;
 mod ui_file;
 mod ui_skill;
-mod workflow_skill;
-mod workflows;
 mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -113,8 +111,6 @@ struct Shared {
     installing: Mutex<()>,
     /// The new programs are in place: the window may start again on them.
     installed: AtomicBool,
-    /// The passes of the workflows started since the window opened.
-    passes: workflows::Passes,
 }
 
 /// The Claude Code shown in a terminal over a dialog: asking whether a folder is trusted, or
@@ -250,11 +246,11 @@ struct Created {
     directory: PathBuf,
 }
 
-/// Starts a session; `automatic`: one of a workflow, which asks no permission (decision 754).
-fn start_session(account: String, directory: &str, name: &str, projects: &[Project], automatic: bool) -> Result<Created, String> {
+/// Starts a session.
+fn start_session(account: String, directory: &str, name: &str, projects: &[Project]) -> Result<Created, String> {
     let home = std::env::home_dir().ok_or("HOME is not set")?;
     let directory = resolve_directory(directory, &home)?;
-    let request = Request { account, directory, name: name.trim().to_string(), automatic };
+    let request = Request { account, directory, name: name.trim().to_string() };
     // The state of the folder before the session, to tell later what the session changed.
     let recorded = changes::record(&request.directory);
     // Claude Code draws with the theme kindric keeps in step with the colours of the session's
@@ -296,7 +292,7 @@ impl From<String> for StartError {
 async fn new_session(app: AppHandle, shared: State<'_, Shared>, account: String, directory: String, name: String) -> Result<Created, StartError> {
     let _span = shared.trace.span("new_session");
     let projects = shared.workspace().tabs.projects();
-    let mut created = tauri::async_runtime::spawn_blocking(move || start_session(account, &directory, &name, &projects, false))
+    let mut created = tauri::async_runtime::spawn_blocking(move || start_session(account, &directory, &name, &projects))
         .await
         .map_err(|error| error.to_string())??;
     if let Err(error) = remember_account(&app, &shared, &created) {
@@ -1556,246 +1552,6 @@ fn write_ui_skill() -> Vec<String> {
     }
 }
 
-/// `workflows` in kindric's data: the workflows, their passes, the tickets of their agents.
-fn workflows_root() -> Result<PathBuf, String> {
-    Ok(kindric_core::workflow_output::root_in(&mailbox::data_dir().map_err(|error| format!("cannot find kindric's data: {error}"))?))
-}
-
-/// The workflows, the same in every tab (decision 764), for the page's list: name, agent and tool
-/// blocks, why each cannot run.
-#[tauri::command(async)]
-fn workflows_list() -> Result<Vec<serde_json::Value>, String> {
-    let list = kindric_core::workflow_store::list(&workflows_root()?).map_err(|error| format!("cannot list the workflows: {error}"))?;
-    Ok(list
-        .into_iter()
-        .map(|summary| serde_json::json!({ "name": summary.name, "agents": summary.agents, "tools": summary.tools, "problems": summary.problems }))
-        .collect())
-}
-
-#[tauri::command(async)]
-fn workflow_read(name: String) -> Result<serde_json::Value, String> {
-    let root = workflows_root()?;
-    let workflow = kindric_core::workflow_store::read(&root, &name)?;
-    let problems = kindric_core::workflow::problems(&workflow);
-    // Why kindric could not list its pull requests the last time it looked (decision 766).
-    let listening = workflow.schedule.as_ref().and_then(|schedule| schedule.event()) == Some(kindric_core::workflow::Event::PrOpened);
-    let slug = kindric_core::workflow_store::slug(&workflow.name);
-    let trigger_problem = slug.filter(|_| listening).and_then(|slug| kindric_core::workflow_triggers::seen(&root, &slug)).and_then(|seen| seen.problem);
-    Ok(serde_json::json!({ "workflow": workflow, "problems": problems, "trigger_problem": trigger_problem }))
-}
-
-/// Keeps the workflow drawn in the page, even one that cannot run yet: its problems.
-#[tauri::command(async)]
-fn workflow_save(workflow: serde_json::Value, previous: Option<String>) -> Result<Vec<String>, String> {
-    let workflow: kindric_core::workflow::Workflow = serde_json::from_value(workflow).map_err(|error| format!("the page sent no workflow: {error}"))?;
-    kindric_core::workflow_store::save_draft(&workflows_root()?, &workflow, previous.as_deref())
-}
-
-/// The accounts and agents the page offers in a block.
-#[tauri::command(async)]
-fn workflow_parts() -> Result<serde_json::Value, String> {
-    let paths = accounts::paths().map_err(|error| format!("cannot find kindric-accounts' settings: {error}"))?;
-    let (names, _) = accounts::registered(&paths).map_err(|error| format!("cannot list the accounts: {error}"))?;
-    let agents = accounts::agents().map_err(|error| format!("cannot list the agents: {error}"))?;
-    let agents: Vec<serde_json::Value> =
-        agents.into_iter().map(|agent| serde_json::json!({ "name": agent.name, "zone": agent.zone, "description": agent.description })).collect();
-    Ok(serde_json::json!({ "accounts": names, "agents": agents }))
-}
-
-/// Starts a pass of the workflow `name` from `input`, from the tab `tab` (none: the overview),
-/// where alone it shows (decision 764): its id.
-#[tauri::command]
-fn workflow_run(app: AppHandle, shared: State<'_, Shared>, name: String, input: String, tab: Option<PaneId>) -> Result<String, String> {
-    let home = std::env::home_dir().ok_or("HOME is not set")?;
-    shared.passes.start(&workflows_root()?, &home, tab, &name, &input, live_sessions(&app)).map_err(|problems| problems.join("\n"))
-}
-
-/// The last pass of the workflow `name` started since the window opened.
-#[tauri::command]
-fn workflow_last(shared: State<'_, Shared>, name: String) -> Option<String> {
-    shared.passes.last(&name)
-}
-
-/// How often kindric looks for workflows due to start on their own.
-const SCHEDULE_EVERY: Duration = Duration::from_secs(30);
-
-/// How long kindric waits for its first list of sessions before it takes up the passes left
-/// running: a pass taken up sooner would find no session at work and run its blocks again.
-const RESUME_WAITS: Duration = Duration::from_secs(60);
-
-/// Takes up the passes kindric left running when it closed (decision 786), once the sessions are
-/// known, or after RESUME_WAITS.
-fn resume_workflows(app: &AppHandle) {
-    let shared = app.state::<Shared>();
-    let since = std::time::Instant::now();
-    while !shared.view.lock().unwrap_or_else(PoisonError::into_inner).loaded && since.elapsed() < RESUME_WAITS {
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
-        for problem in shared.passes.resume(&root, &home, || live_sessions(app)) {
-            eprintln!("kindric-desktop: {problem}");
-        }
-    }
-}
-
-/// Starts the workflows that are due (decision 754), and those a new pull request starts
-/// (decision 766), in the tab of its folder, while the app runs; a start refused by the clock is
-/// tried again at the next look. The passes left running are taken up first (resume_workflows).
-fn start_scheduled_workflows(app: &AppHandle) {
-    resume_workflows(app);
-    loop {
-        if let (Ok(root), Some(home)) = (workflows_root(), std::env::home_dir()) {
-            let shared = app.state::<Shared>();
-            let now = workflows::now_millis();
-            for (name, input) in workflows::due_now(&root, &shared.passes, now) {
-                let _ = shared.passes.start(&root, &home, None, &name, &input, live_sessions(app));
-            }
-            for (name, input, folder) in workflows::pull_request_starts(&root, &home, now, |folder| kindric_core::workflow_triggers::open_pull_requests("gh", folder)) {
-                let tab = shared.workspace().tabs.owner_tab(&folder);
-                let _ = shared.passes.start(&root, &home, Some(tab), &name, &input, live_sessions(app));
-            }
-        }
-        std::thread::sleep(SCHEDULE_EVERY);
-    }
-}
-
-/// Starts the workflows a session's turn that ended starts (decision 766), in the session's tab,
-/// each with what the session said; a session a pass started starts none.
-fn start_workflows_on_turns(app: &AppHandle, ended: &[SessionInfo], implicit_default: bool) {
-    let (Ok(root), Some(home), Ok(paths)) = (workflows_root(), std::env::home_dir(), accounts::paths()) else {
-        return;
-    };
-    let listening = workflows::listening(&root, kindric_core::workflow::Event::SessionDone);
-    if listening.is_empty() {
-        return;
-    }
-    let shared = app.state::<Shared>();
-    let of_passes = shared.passes.sessions(&root);
-    for session in ended {
-        let Some(short_id) = &session.short_id else {
-            continue;
-        };
-        let key = format!("{}/{short_id}", session.account);
-        if of_passes.contains(&key) {
-            continue;
-        }
-        let Ok(folder) = resolve_directory(&session.cwd, &home) else {
-            continue;
-        };
-        let names = {
-            let workspace = shared.workspace();
-            let tab = workspace.tabs.owner_tab(&folder);
-            workflows::started_by_turn(&listening, tab, &home, |folder| workspace.tabs.owner_tab(folder)).into_iter().map(|name| (name, tab)).collect::<Vec<_>>()
-        };
-        if names.is_empty() {
-            continue;
-        }
-        let account_dir = accounts::dir_of(&paths, &session.account, implicit_default);
-        let reply = images::last_reply(session.agent, &account_dir, &session.session_id);
-        let input = kindric_core::workflow_triggers::session_input(&session.name, &key, &session.cwd, &reply);
-        for (name, tab) in names {
-            let _ = shared.passes.start(&root, &home, Some(tab), &name, &input, live_sessions(app));
-        }
-    }
-}
-
-/// The passes the bar shows, each with the tabs it shows in, and every session a pass started
-/// (`account/short id`), which show only under their pass.
-#[tauri::command]
-fn workflow_passes(shared: State<'_, Shared>) -> Result<serde_json::Value, String> {
-    let root = workflows_root()?;
-    let mut passes = workflows::passes_for_bar(&root, &shared.passes.ids());
-    let home = std::env::home_dir().ok_or("HOME is not set")?;
-    let workspace = shared.workspace();
-    for pass in &mut passes {
-        let started_from = pass["id"].as_str().and_then(|id| shared.passes.tab_of(id));
-        let of_workflow = || workflows::pass_tabs(pass, &home, |folder| workspace.tabs.owner_tab(folder));
-        let tabs = workflows::shown_tabs(started_from, |tab| workspace.tabs.has_tab(tab), of_workflow);
-        pass["tabs"] = serde_json::json!(tabs);
-    }
-    Ok(serde_json::json!({ "passes": passes, "sessions": shared.passes.sessions(&root) }))
-}
-
-#[tauri::command(async)]
-fn workflow_pass(id: String) -> Result<serde_json::Value, String> {
-    workflows::pass_state(&workflows_root()?, &id)
-}
-
-/// Stops the pass `id`.
-#[tauri::command]
-fn workflow_stop(shared: State<'_, Shared>, id: String) -> Result<(), String> {
-    shared.passes.stop(&id)
-}
-
-/// Opens a session on `account` (None: the project's) that helps with the workflow `name`: it is
-/// told the request, the skill and never to run it (decision 752). The session, `account/short id`.
-#[tauri::command]
-async fn workflow_ask(app: AppHandle, name: String, account: Option<String>, request: String) -> Result<String, String> {
-    if request.trim().is_empty() {
-        return Err("say what to build or change".into());
-    }
-    let workflow = kindric_core::workflow_store::read(&workflows_root()?, &name)?;
-    let folder = workflows::ask_folder(&workflow);
-    let prompt = workflows::ask_prompt(&workflow.name, &request);
-    let title = format!("{} · helper", workflow.name);
-    let live = live_sessions(&app);
-    let ask = move || {
-        let (account, short_id) = (live.start)(account.as_deref(), &folder, &title)?;
-        (live.type_into)(&account, &short_id, &prompt)?;
-        Ok(format!("{account}/{short_id}"))
-    };
-    tauri::async_runtime::spawn_blocking(ask).await.map_err(|error| error.to_string())?
-}
-
-/// The account an agent block without one runs on: its folder's project's, else the first.
-fn account_for(shared: &Shared, projects: &[Project], directory: &str) -> Result<String, String> {
-    let home = std::env::home_dir().ok_or("HOME is not set")?;
-    let directory = resolve_directory(directory, &home)?;
-    let remembered = projects::owner(&directory, projects.iter().map(|project| (project, project))).and_then(|project| project.account.clone());
-    let first = || shared.view.lock().unwrap_or_else(PoisonError::into_inner).accounts.first().cloned();
-    remembered.or_else(first).ok_or_else(|| "no account to run this agent block on: choose one in the block".to_string())
-}
-
-/// The sessions of a pass: started and typed into as the user would, watched in the list.
-fn live_sessions(app: &AppHandle) -> workflows::Live {
-    let (starter, typer, watcher) = (app.clone(), app.clone(), app.clone());
-    workflows::Live {
-        start: Box::new(move |account, directory, name| {
-            let shared = starter.state::<Shared>();
-            let projects = shared.workspace().tabs.projects();
-            let account = match account {
-                Some(account) => account.to_string(),
-                None => account_for(&shared, &projects, directory)?,
-            };
-            let created = start_session(account, directory, name, &projects, true)?;
-            Ok((created.account, created.short_id))
-        }),
-        type_into: Box::new(move |account, short_id, text| {
-            let shared = typer.state::<Shared>();
-            let implicit = implicit_default(account)?;
-            let claims = shared.claims_dir.clone()?;
-            type_as_user(&claims, account, short_id, implicit, text)
-        }),
-        working: Box::new(move |account, short_id| {
-            let shared = watcher.state::<Shared>();
-            let view = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
-            view.sessions.iter().any(|row| {
-                row.account == account
-                    && row.short_id.as_deref() == Some(short_id)
-                    && (row.info.state == accounts::SessionState::Working || row.asks)
-            })
-        }),
-    }
-}
-
-/// The skill that tells agents how to build workflows (`workflow_skill`).
-fn write_workflow_skill() -> Vec<String> {
-    match std::env::home_dir() {
-        Some(home) => workflow_skill::write(&home),
-        None => vec![format!("the skill {} for agents was not written: no home folder", workflow_skill::NAME)],
-    }
-}
-
 /// Tells the page each time `ui.json` changes, for as long as the app runs.
 fn follow_ui_file(app: &AppHandle, watch: ui_file::Watch) {
     for () in watch.changes {
@@ -2087,11 +1843,10 @@ fn publish(app: &AppHandle, update: refresher::Update) -> bool {
     }
     let tabs = shared.workspace().tabs.clone();
     let prefs = shared.prefs();
-    let (view, to_count, resting, ended) = {
+    let (view, to_count, resting) = {
         let mut current = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = view::apply(&current, update, tabs.watched());
         let resting = view::came_to_rest(&current, &next);
-        let ended = view::turns_ended(&current, &next);
         view::propose_images(&mut next, &current, |session| proposed_images(session, implicit_default));
         let to_count = view::to_count(&next, &current);
         view::carry_changed(&mut next, &current, &HashMap::new());
@@ -2102,18 +1857,14 @@ fn publish(app: &AppHandle, update: refresher::Update) -> bool {
         next.errors.splice(0..0, shared.startup_errors.iter().cloned());
         // The same list again (the 30-second refresh, mostly): the page has nothing to draw.
         if next == *current {
-            (None, to_count, resting, ended)
+            (None, to_count, resting)
         } else {
             *current = next.clone();
-            (Some(next), to_count, resting, ended)
+            (Some(next), to_count, resting)
         }
     };
     for session in resting {
         std::thread::spawn(move || relaunch_away_opencode(&session));
-    }
-    if !ended.is_empty() {
-        let app = app.clone();
-        std::thread::spawn(move || start_workflows_on_turns(&app, &ended, implicit_default));
     }
     let emitted = match view {
         Some(view) => {
@@ -2670,12 +2421,10 @@ fn main() -> ExitCode {
     let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));
     let ui_watch = ui_watch.map_err(|error| startup_errors.push(error)).ok();
     startup_errors.extend(write_ui_skill());
-    startup_errors.extend(write_workflow_skill());
     let mut restored = Tabs::with_projects(projects);
     restored.restore(&saved);
     let workspace = Workspace { tabs: restored, ..Workspace::default() };
     let shared = Shared {
-        passes: workflows::Passes::default(),
         view: Mutex::new(ListView::default()),
         startup_errors,
         workspace: Mutex::new(workspace),
@@ -2722,16 +2471,6 @@ fn main() -> ExitCode {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            workflows_list,
-            workflow_read,
-            workflow_save,
-            workflow_parts,
-            workflow_run,
-            workflow_last,
-            workflow_pass,
-            workflow_passes,
-            workflow_stop,
-            workflow_ask,
             current_list,
             take_outbox,
             filter_sessions,
@@ -2863,8 +2602,6 @@ fn main() -> ExitCode {
             refresher::spawn(true, move |update| publish(&handle, update));
             let handle = app.handle().clone();
             std::thread::spawn(move || keep_statistics(&handle));
-            let handle = app.handle().clone();
-            std::thread::spawn(move || start_scheduled_workflows(&handle));
             if let Some(watch) = ui_watch {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || follow_ui_file(&handle, watch));

@@ -14,7 +14,6 @@ import { expiresWithin, inHowLong, shortly, timeLeft } from "./expiry.js";
 import { Overview } from "./overview.js";
 import { inBar, summaryOf } from "./overview-board.js";
 import { chipState, dotSign, stateWords, tabMark } from "./chips.js";
-import { askingKeys, flowChips, flowNode, markInWorkflow, passesOf, shownPasses } from "./flows.js";
 import { pickerItems } from "./picker.js";
 import { HistoryWindow } from "./history.js";
 import { Typing } from "./typing.js";
@@ -23,7 +22,6 @@ import { UpdateBadge } from "./update.js";
 import { StatsWindow } from "./stats-window.js";
 import { GroupsPage } from "./groups-page.js";
 import { AgentsPage } from "./agents-page.js";
-import { WorkflowsPage } from "./workflows-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
@@ -34,10 +32,6 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 let lastView = { loaded: false, accounts: [], sessions: [], errors: [] };
-// The passes of workflows the bar shows beside the sessions (flows.js), and the sessions of the
-// passes, as `account/short id`, which go under their workflow's chip.
-let flowPasses = [];
-let flowSessions = new Set();
 let currentTheme = "ember";
 // The colors of theme.json as last read, null without one: a project may use them.
 let customColors = null;
@@ -157,56 +151,6 @@ function chip(session, index) {
   return item;
 }
 
-// A workflow's pass in the bar (`look`, flowChips): its blocks in a row, each by how it is doing,
-// then its name. A click opens the session that asks, when one does (decision 784), else the pass.
-function flowItem(look) {
-  const item = flowNode(look);
-  item.addEventListener("click", () => traced("flow click", () => openFlow(look)));
-  item.addEventListener("mouseenter", () => showFlowTip(look, item));
-  item.addEventListener("mouseleave", hideTip);
-  return item;
-}
-
-function openFlow(look) {
-  const key = look.asks[0]?.session;
-  const session = key && lastView.sessions.find((row) => `${row.account}/${row.short_id}` === key);
-  if (session) return openSession(session);
-  return workflowsPage.openPass(look.name, look.id);
-}
-
-function showFlowTip(look, item) {
-  const tip = document.getElementById("tip");
-  const head = element("div");
-  head.append(element("b", "", look.name), element("span", `tip-state flow-${look.state}`, look.words));
-  const sessions = look.sessions.length ? `${look.sessions.length} session${look.sessions.length > 1 ? "s" : ""} in it: ${look.sessions.map((one) => one.block).join(", ")}` : "no session yet";
-  tip.replaceChildren(head, element("div", "", `workflow · ${look.done} of ${look.total} blocks done`), element("div", "", sessions), element("div", "", look.asks.length ? `click to answer ${look.asks[0].block}` : "click to see the pass and open its sessions"));
-  tip.hidden = false;
-  const box = item.getBoundingClientRect();
-  tip.style.left = `${Math.max(Math.min(box.left, window.innerWidth - tip.offsetWidth - 8), 8)}px`;
-  tip.style.top = `${box.bottom + 6}px`;
-}
-
-// Reads the passes of the workflows every 2 s; the page is drawn again only when what it shows
-// changed: the bar for the passes, everything for the sessions passes started, which no list of
-// sessions shows (decision 762).
-async function readFlows() {
-  try {
-    const { passes, sessions } = await invoke("workflow_passes");
-    const shown = shownPasses(passes);
-    const keys = new Set(sessions);
-    const sessionsChanged = [...keys].join() !== [...flowSessions].join();
-    // What the chips draw, and where: not `age`, which changes at every read.
-    const drawn = (list) => JSON.stringify([flowChips(list), list.map((pass) => pass.tabs)]);
-    const passesChanged = drawn(shown) !== drawn(flowPasses);
-    flowPasses = shown;
-    flowSessions = keys;
-    if (sessionsChanged) render(lastView);
-    else if (passesChanged) renderChips(lastView);
-  } catch {
-    // The bar keeps what it shows; the workflows page says what is wrong.
-  }
-}
-
 function showTip(session, item) {
   const tip = document.getElementById("tip");
   const state = [stateWords(session)];
@@ -262,25 +206,23 @@ function renderChips(view) {
   hideTip();
   const sessions = barSessions();
   const overview = Boolean(panes.state?.overview);
-  const flows = panes.state ? flowChips(passesOf(flowPasses, overview ? null : panes.activeTab().id, overview), [], askingKeys(view.sessions ?? [])).map(flowItem) : [];
   if (overview) {
-    // The overview shows every session itself; the bar, the passes that run (decision 761).
-    chips.replaceChildren(...flows);
+    // The overview shows every session itself.
+    chips.replaceChildren();
   } else if (!view.loaded) {
     chips.replaceChildren(element("li", "chip-note", "loading…"));
   } else if (sessions.length === 0) {
-    chips.replaceChildren(...flows, element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
+    chips.replaceChildren(element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
   } else {
     const more = element("li", "chip more");
     more.addEventListener("click", openPicker);
-    chips.replaceChildren(...flows, ...sessions.map(chip), more);
+    chips.replaceChildren(...sessions.map(chip), more);
   }
   fitChips();
 }
 
 function render(view) {
   const start = performance.now();
-  markInWorkflow(view.sessions ?? [], flowSessions);
   lastView = view;
   renderChips(view);
   renderStatus();
@@ -1144,8 +1086,7 @@ async function filterPicker() {
   const query = ++picker.query;
   const rows = await invoke("filter_sessions", { tab: panes.state.active, query: document.getElementById("picker-query").value });
   if (query !== picker.query) return;
-  // A session a pass started is found under its pass, not here (decision 762).
-  picker.rows = rows.filter((row) => !flowSessions.has(`${row.account}/${row.short_id}`));
+  picker.rows = rows;
   picker.selected = 0;
   renderPicker();
 }
@@ -1294,7 +1235,6 @@ const SHORTCUTS = [
   { group: "app", id: "stats", keys: "f4", help: "stats: big numbers, graphs, records", run: openStats },
   { group: "app", id: "groups", keys: "f5", help: "groups and projects: what kindric gives a session", run: openGroups },
   { group: "app", id: "agents", keys: "f6", help: "agents: where each goes, and write them", run: () => agentsPage.open() },
-  { group: "app", id: "workflows", keys: "f7", help: "workflows: graphs of agents and tools, and their passes", run: () => workflowsPage.open() },
   { group: "app", id: "next-theme", keys: "ctrl+shift+e", help: "next theme", run: cycleTheme },
   { group: "app", id: "project-theme", keys: "ctrl+alt+e", help: "theme of this project: the next, then kindric's", run: cycleProjectTheme },
   { group: "app", id: "help", keys: "f1", help: "what is left to set up, and these shortcuts", run: openHelp },
@@ -1510,21 +1450,6 @@ const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf 
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
 const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
-// A session of a pass, opened from the workflows page: its own chip is under the workflow's.
-const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), {
-  asking: () => askingKeys(lastView.sessions ?? []),
-  place: () => {
-    const tab = panes.state === null || panes.state.overview ? null : panes.activeTab();
-    return { tab: tab?.id ?? null, folder: tab?.project?.directory ?? null };
-  },
-  openSession: (key) => {
-    const session = lastView.sessions.find((row) => `${row.account}/${row.short_id}` === key);
-    if (!session) return `${key} is no longer in the list`;
-    document.getElementById("workflows").close();
-    openSession(session);
-    return null;
-  },
-});
 const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   outbox,
@@ -1620,7 +1545,6 @@ setInterval(readRequests, 1000);
 setInterval(readAdditions, 1000);
 setInterval(readNewArtifacts, 1000);
 setInterval(readControlFigures, 5000);
-setInterval(readFlows, 2000);
 readNewArtifacts();
 readAccountStatuses();
 // Since the page started loading.

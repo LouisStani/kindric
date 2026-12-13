@@ -197,7 +197,7 @@ pub fn came_to_rest(before: &ListView, after: &ListView) -> Vec<SessionInfo> {
 }
 
 /// The sessions of any agent whose turn ended between `before` and `after`: working, or waiting for
-/// an answer, then at rest. Each turn once; a workflow may start on it (decision 766).
+/// an answer, then at rest. Each turn once.
 pub fn turns_ended(before: &ListView, after: &ListView) -> Vec<SessionInfo> {
     after
         .sessions

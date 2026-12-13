@@ -154,7 +154,7 @@ kindric reads the folders in the session's transcript, a file Claude Code does n
 
 ## Artifacts
 
-Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else. Their server offers them these two tools and their group's workflows, no messages.
+Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else. Their server offers them these two tools, no messages.
 
 `Ctrl+Shift+A` opens the artifacts of the visible tab's project, those of its closed group when the active pane's account is in one (the title names the group): every file in one list, the newest first, each with its group (or « unsorted »). Above the list, a bar of the groups: **all**, **unsorted**, then each group with its count, empty ones included; the one chosen keeps its files in the list, still the newest first. The files new since the last opening are marked **new**; the control center counts them too.
 
@@ -233,18 +233,6 @@ A project's column also shows the agents put by hand or by a session in its fold
 
 `Esc` goes back one level: a `⋯` open closes, **write** comes back to **manage** (with changes not saved, the first `Esc` says so and the second leaves them), and **manage** closes the page.
 
-## Workflows
-
-`F7` opens the workflows: graphs of blocks that kindric runs for you, as n8n does. An **agent** block runs in its own session, on the account you choose (else its project's), and gives back the fields you declare for it; a **tool** block is run by kindric itself, without AI: a **script**, an **HTTP call**, or **read a page**. Use a tool whenever a step needs no judgment.
-
-The page lists every workflow, the same in every tab, and whether each can run. **+ new workflow** starts one in the tab's project: its new blocks work in its folder. In a workflow, drag an agent or a tool from the left onto the canvas, or click it to put it on the right of the others. Drag a block to move it. Pull a link from the small circle on a block's right edge onto another block. Click a block or a link to change it on the right: a block's task, folder, account, the agent it hands its task to, what it gives back, how many times it may run; a link's condition (**always**, or a field of the block it starts from: `is`, `is not`, `contains` a value). The values of earlier blocks go in a task with the buttons under it: `{{input}}`, the text typed at **run**, and `{{block.field}}`; a script reads them from its environment instead (`$KINDRIC_INPUT`, `$KINDRIC_TESTS_OUTPUT`). A link that goes back to an earlier block is a loop, dashed: that block runs again, in the same session, then what follows it. `Del` removes the block or link chosen. Every change is kept at once; while the workflow cannot run, the reasons show on the right and **run** stays grey.
-
-A workflow is an automation: it runs without you. **run** starts a pass; **starts on its own**, on the right when no block is chosen, has kindric start one every 15 minutes, hour, 6 hours or day while the app runs, with the input given there, never twice at once; or on an event: **when a session here finishes a turn** (a session of the workflow's project; `{{input}}` is its name, folder and last reply; the sessions of its passes start nothing), or **when a PR opens** (kindric asks `gh` every 5 minutes in the workflow's folder; `{{input}}` is the pull request's number, title, branch and link; those open before start nothing; when `gh` is missing or not logged in, the panel says so). The sessions of a pass ask no permission: Claude Code runs them in its auto mode, Codex with its auto review in a sandbox that writes in the folder; an OpenCode session still asks, in the control center. A block that cannot run, or a session that stops without giving its output, runs again while its **runs at most** allows, then fails: what only it leads to is skipped, the rest goes on. A loop ends when its block has run as many times as allowed.
-
-A pass shows on the same canvas: done blocks in green, the one at work outlined, one that failed in red, with why on the right. A workflow can run several times at once: **run again**, on a pass, starts another with the same input, and each pass stops on its own. In the bar of the tab it was started from, and there only, beside the sessions, each pass running or over for less than ten minutes has its chip: the workflow's blocks in a row, each by how it is doing, its name, and how many blocks are done; a red border when a block failed. Two passes of the same workflow show the hour they started. A pass started by a session's turn or a pull request shows in the tab of that session's or folder's project; one started by the clock, or from the overview, in the tab of each project the workflow works in. In the overview, the bar shows the passes that run. The sessions a pass started show nowhere among the sessions, neither in the bar, the overview nor Ctrl+P: click the chip to see the pass, and a session of the pass to open it. **stop the pass** ends it.
-
-**ask an AI**, on the right when no block is chosen, opens a session on the account you pick (else the project's) in the workflow's project, else the folder of its first block, and tells it what you typed: it reads the workflow, changes it, and the canvas follows each version it writes, within two seconds. Any session can build a workflow too when you ask it: it knows the `kindric-workflows` skill and kindric's tools to write one, and kindric checks each workflow it writes. It never runs one: you do, or its schedule.
-
 ## Shortcuts
 
 | Key | Effect |
@@ -280,7 +268,6 @@ A pass shows on the same canvas: done blocks in green, the one at work outlined,
 | `F4` | Stats: big numbers, graphs, records |
 | `F5` | Groups and projects: what kindric gives a session |
 | `F6` | Agents: where each goes, and write them |
-| `F7` | Workflows: graphs of agents and tools, and their passes |
 | `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts |
 | `Ctrl+Shift+E` | Next theme |
 | `Ctrl+Alt+E` | Next theme of this project, then kindric's again |
