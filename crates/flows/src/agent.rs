@@ -3,16 +3,108 @@
 //! in a JSON block, and to say what it lacks in that block instead of asking.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
 use crate::blueprint::{Blueprint, Field, Node, placeholders};
 use crate::engine::Outcome;
-use crate::exec::fill;
+use crate::exec::{fill, hide_console};
 use crate::runs::{Missing, Purpose};
 
 /// The key of the JSON block that says what the agent lacks instead of giving its fields.
 pub const MISSING: &str = "missing";
+
+/// How to start an agent with an account, given by whoever knows the accounts: its program, the
+/// arguments before the agent's own, and the variables to take away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launcher {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env_remove: Vec<OsString>,
+}
+
+/// How a turn of the agent ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// Its last reply, in the session that is resumed for the next turn.
+    Replied { session: String, reply: String },
+    /// The account reached its limit: the turn is to be made again after the reset.
+    Limited {
+        session: Option<String>,
+        message: String,
+    },
+    /// The agent could not do the turn.
+    Broke {
+        session: Option<String>,
+        message: String,
+    },
+}
+
+/// The agent's program with the account, in `folder`, talked to through pipes, with no console
+/// window: the agent's own arguments come after.
+pub(crate) fn base_command(launcher: &Launcher, folder: &Path) -> Command {
+    let mut command = Command::new(&launcher.program);
+    command.args(&launcher.args);
+    for variable in &launcher.env_remove {
+        command.env_remove(variable);
+    }
+    command
+        .current_dir(folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut command);
+    command
+}
+
+/// Runs `command` (the agent `name`) with `message` on stdin until it ends, and reads how the
+/// turn ended with `read` (session, stdout, stderr).
+pub(crate) fn take_turn(
+    mut command: Command,
+    name: &str,
+    session: Option<&str>,
+    message: &str,
+    read: fn(Option<&str>, &[u8], &[u8]) -> Ended,
+) -> Ended {
+    let broke = |message: String| Ended::Broke {
+        session: session.map(str::to_owned),
+        message,
+    };
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return broke(format!(
+                "{name} could not start ({}): {error}",
+                command.get_program().to_string_lossy()
+            ));
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        // A write that fails is seen in what the agent answers.
+        let _ = stdin.write_all(message.as_bytes());
+    }
+    match child.wait_with_output() {
+        Ok(output) => read(session, &output.stdout, &output.stderr),
+        Err(error) => broke(format!("{name} stopped answering: {error}")),
+    }
+}
+
+/// The end of a long text, where errors are.
+pub(crate) fn tail(text: &str) -> &str {
+    const KEEP: usize = 2000;
+    if text.len() <= KEEP {
+        return text;
+    }
+    let mut start = text.len() - KEEP;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
 
 /// The message that starts the node's pass, or that goes into its session again: its prompt
 /// with the values in place on a pass along the edges, the question of a node further on when

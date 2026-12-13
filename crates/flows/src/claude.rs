@@ -8,25 +8,13 @@
 //! write only in that folder, and `kindric flow-hook` refuses a file written elsewhere by the
 //! tools the sandbox does not hold (Write, Edit). The account's own hooks still apply.
 
-use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::Value;
 
-use crate::exec::hide_console;
-
-/// How to start Claude Code with an account, given by whoever knows the accounts: its program,
-/// the arguments before Claude Code's own, the variables to take away, and the command line of
-/// `kindric flow-hook` (`"<kindric>" flow-hook`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launcher {
-    pub program: OsString,
-    pub args: Vec<OsString>,
-    pub env_remove: Vec<OsString>,
-    pub hook: String,
-}
+use crate::agent::{Ended, Launcher, base_command, tail, take_turn};
 
 /// The only permission mode of an agent node: nothing to grant, as no one would answer.
 pub const PERMISSION_MODE: &str = "bypassPermissions";
@@ -55,86 +43,44 @@ pub fn settings(writable: &Path, hook: &str) -> String {
     .to_string()
 }
 
-/// How a turn of the agent ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ended {
-    /// Its last reply, in the session that is resumed for the next turn.
-    Replied { session: String, reply: String },
-    /// The account reached its limit: the turn is to be made again after the reset.
-    Limited {
-        session: Option<String>,
-        message: String,
-    },
-    /// Claude Code could not do the turn.
-    Broke {
-        session: Option<String>,
-        message: String,
-    },
-}
-
 /// `claude -p` in `folder`, writing only in `writable` (the run's worktree, which holds
-/// `folder`), resuming `session` when there is one.
+/// `folder`), resuming `session` when there is one. `hook` is the command line of
+/// `kindric flow-hook` (`"<kindric>" flow-hook`).
 pub fn command(
     launcher: &Launcher,
+    hook: &str,
     folder: &Path,
     writable: &Path,
     session: Option<&str>,
 ) -> Command {
-    let mut command = Command::new(&launcher.program);
-    command.args(&launcher.args).args([
+    let mut command = base_command(launcher, folder);
+    command.args([
         "-p",
         "--output-format",
         "json",
         "--permission-mode",
         PERMISSION_MODE,
         "--settings",
-        &settings(writable, &launcher.hook),
+        &settings(writable, hook),
     ]);
     if let Some(session) = session {
         command.args(["--resume", session]);
     }
-    for variable in &launcher.env_remove {
-        command.env_remove(variable);
-    }
-    command
-        .env(FOLDER_VARIABLE, writable)
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console(&mut command);
+    command.env(FOLDER_VARIABLE, writable);
     command
 }
 
 /// One turn: `message` to the agent, until its reply.
 pub fn turn(
     launcher: &Launcher,
+    hook: &str,
     folder: &Path,
     writable: &Path,
     session: Option<&str>,
     message: &str,
 ) -> Ended {
-    let broke = |message: String| Ended::Broke {
-        session: session.map(str::to_owned),
-        message,
-    };
-    let mut child = match command(launcher, folder, writable, session).spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return broke(format!(
-                "Claude Code could not start ({}): {error}",
-                launcher.program.to_string_lossy()
-            ));
-        }
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        // A write that fails is seen in what Claude Code answers.
-        let _ = stdin.write_all(message.as_bytes());
-    }
-    match child.wait_with_output() {
-        Ok(output) => read_output(session, &output.stdout, &output.stderr),
-        Err(error) => broke(format!("Claude Code stopped answering: {error}")),
-    }
+    let command = command(launcher, hook, folder, writable, session);
+    take_turn(command, "Claude Code", session, message, read_output)
 }
 
 /// How the turn ended, from what `claude -p --output-format json` wrote.
@@ -273,19 +219,6 @@ pub fn run_hook() {
     }
 }
 
-/// The end of a long text, where errors are.
-fn tail(text: &str) -> &str {
-    const KEEP: usize = 2000;
-    if text.len() <= KEEP {
-        return text;
-    }
-    let mut start = text.len() - KEEP;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    &text[start..]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,10 +272,10 @@ mod tests {
             program: "kindric-accounts".into(),
             args: vec!["run".into(), "work".into()],
             env_remove: vec!["CLAUDE_CONFIG_DIR".into()],
-            hook: "\"k\" flow-hook".into(),
         };
         let command = command(
             &launcher,
+            "\"k\" flow-hook",
             Path::new("/w/sub"),
             Path::new("/w"),
             Some("e4a8"),
@@ -396,11 +329,10 @@ mod tests {
                 "claude".into(),
             ],
             env_remove: Vec::new(),
-            hook: String::new(),
         };
         let message = "-- line one\n```json\n{}\n```";
         assert_eq!(
-            turn(&launcher, &folder, &folder, None, message),
+            turn(&launcher, "", &folder, &folder, None, message),
             Ended::Replied {
                 session: "s1".into(),
                 reply: "ok".into()
@@ -425,10 +357,9 @@ mod tests {
             program: "kindric-no-such-program".into(),
             args: Vec::new(),
             env_remove: Vec::new(),
-            hook: String::new(),
         };
         let temp = std::env::temp_dir();
-        let ended = turn(&launcher, &temp, &temp, Some("s"), "hi");
+        let ended = turn(&launcher, "", &temp, &temp, Some("s"), "hi");
         assert!(
             matches!(&ended, Ended::Broke { session: Some(s), message } if s == "s" && message.contains("could not start")),
             "{ended:?}"

@@ -6,6 +6,7 @@ pub mod agent;
 pub mod blueprint;
 pub mod check;
 pub mod claude;
+pub mod codex;
 pub mod engine;
 pub mod exec;
 mod files;
