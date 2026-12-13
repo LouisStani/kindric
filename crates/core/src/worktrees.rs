@@ -1,5 +1,6 @@
-//! The worktrees of a project: which are merged into the branch of the main checkout, and
-//! removing those that can go without losing anything. Git is asked through its command.
+//! The worktrees of a project: which are merged into the branch of the main checkout, making one
+//! for a workflow run, and removing those that can go without losing anything. Git is asked
+//! through its command.
 
 use std::path::{Path, PathBuf};
 
@@ -217,6 +218,36 @@ pub fn remove(directory: &Path, path: &Path, sessions: &[(PathBuf, String)]) -> 
     Ok(BranchOutcome::Kept { reason })
 }
 
+/// A worktree made by [`add`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub path: PathBuf,
+    /// Where `directory` is inside it: the work happens there.
+    pub folder: PathBuf,
+    pub branch: String,
+}
+
+/// Makes a worktree of the repository `directory` is in, at `path`, on a new branch `branch` that
+/// starts at the commit the main checkout is on. `None` when `directory` is in no repository.
+/// Git refuses itself a `path` that holds files or a `branch` that exists.
+pub fn add(directory: &Path, path: &Path, branch: &str) -> Result<Option<Added>, String> {
+    let output = run(directory, &["rev-parse", "--show-toplevel", "--show-prefix"])?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let found = text(&output.stdout).into_owned();
+    let mut lines = found.lines();
+    let top = PathBuf::from(lines.next().unwrap_or_default());
+    let prefix = lines.next().unwrap_or_default();
+    if git(&top, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        return Err(format!("{} has no commit yet: a workflow run starts from the last commit", top.display()));
+    }
+    let target = path.to_string_lossy();
+    git(&top, &["worktree", "add", "-q", "-b", branch, target.as_ref(), "HEAD"])?;
+    let folder = prefix.split('/').filter(|part| !part.is_empty()).fold(path.to_path_buf(), |folder, part| folder.join(part));
+    Ok(Some(Added { path: path.to_path_buf(), folder, branch: branch.to_string() }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -365,5 +396,41 @@ mod tests {
         assert!(remove(&top, &elsewhere, &sessions).unwrap_err().contains("is not a worktree"));
         assert!(dirty.exists() && busy.exists());
         clean(&top);
+    }
+
+    #[test]
+    fn a_run_gets_its_worktree_from_the_last_commit_and_leaves_no_trace_when_it_made_nothing() {
+        let top = repository("add");
+        fs::create_dir_all(top.join("sub")).unwrap();
+        commit(&top, "sub/b.txt", "two\n");
+        let path = top.parent().unwrap().join("flows").join("run-1");
+        let added = add(&top.join("sub"), &path, "flow/run-1").unwrap().unwrap();
+        assert_eq!(added.folder, path.join("sub"));
+        assert!(added.folder.join("b.txt").is_file());
+        assert!(add(&top, &top.parent().unwrap().join("other"), "flow/run-1").is_err(), "the branch exists");
+        let path = PathBuf::from(setup_git(&path, &["rev-parse", "--show-toplevel"]));
+        assert_eq!(remove(&top, &path, &[]), Ok(BranchOutcome::Deleted));
+        clean(&top);
+    }
+
+    #[test]
+    fn what_a_run_committed_stays_on_its_branch() {
+        let top = repository("add-commit");
+        let path = top.parent().unwrap().join("run-2");
+        let added = add(&top, &path, "flow/run-2").unwrap().unwrap();
+        commit(&added.folder, "c.txt", "three\n");
+        let path = PathBuf::from(setup_git(&path, &["rev-parse", "--show-toplevel"]));
+        assert!(matches!(remove(&top, &path, &[]), Ok(BranchOutcome::Kept { .. })));
+        assert!(setup_git(&top, &["branch", "--list", "flow/run-2"]).contains("flow/run-2"));
+        clean(&top);
+    }
+
+    #[test]
+    fn a_folder_out_of_any_repository_gets_no_worktree() {
+        let root = std::env::temp_dir().join(format!("kindric-worktrees-add-none-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(add(&root, &root.join("w"), "flow/x"), Ok(None));
+        assert!(!root.join("w").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

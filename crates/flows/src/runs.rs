@@ -39,12 +39,22 @@ pub struct Run {
     pub started: i64,
     #[serde(default)]
     pub ended: Option<Ended>,
-    /// The run's own worktree of the project, once made.
+    /// The run's own worktree of the project, once made; none when the project is in no git
+    /// repository.
     #[serde(default)]
-    pub worktree: Option<String>,
+    pub worktree: Option<Worktree>,
     /// Each pass of each node, in the order they started.
     #[serde(default)]
     pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub path: String,
+    /// The project folder inside it: the nodes work there.
+    pub folder: String,
+    /// The branch it is on: what the run commits stays there.
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +161,13 @@ pub enum StepState {
 }
 
 impl Run {
+    /// The folder the nodes work in: the project inside the run's worktree, else the project.
+    pub fn folder(&self) -> &str {
+        self.worktree
+            .as_ref()
+            .map_or(&self.project, |worktree| &worktree.folder)
+    }
+
     pub fn is_going(&self) -> bool {
         self.ended.is_none()
     }
@@ -201,6 +218,17 @@ fn run_file(root: &Path, id: &str) -> io::Result<PathBuf> {
         ));
     }
     Ok(runs_dir(root).join(format!("{id}.json")))
+}
+
+/// The branches of the runs' worktrees start with this.
+pub const BRANCH_PREFIX: &str = "flow/";
+
+/// Where the worktree of run `id` goes, out of the project, and the branch it is on.
+pub fn worktree_place(root: &Path, id: &str) -> (PathBuf, String) {
+    (
+        root.join("worktrees").join(id),
+        format!("{BRANCH_PREFIX}{id}"),
+    )
 }
 
 /// An id no run has yet: the blueprint's id and the time the run starts.
@@ -426,5 +454,23 @@ mod tests {
         let json = serde_json::to_value(&step).expect("json");
         assert_eq!(json["state"]["state"], "waiting");
         assert_eq!(serde_json::from_value::<Step>(json).expect("reads"), step);
+    }
+
+    #[test]
+    fn the_nodes_work_in_the_worktree_when_there_is_one() {
+        let mut run = run("r-1", 1, None);
+        assert_eq!(run.folder(), run.project);
+        let (path, branch) = worktree_place(Path::new("/data/flows"), &run.id);
+        assert_eq!(
+            path,
+            Path::new("/data/flows").join("worktrees").join(&run.id)
+        );
+        assert_eq!(branch, format!("flow/{}", run.id));
+        run.worktree = Some(Worktree {
+            path: "/w".into(),
+            folder: "/w/sub".into(),
+            branch,
+        });
+        assert_eq!(run.folder(), "/w/sub");
     }
 }
