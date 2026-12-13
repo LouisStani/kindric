@@ -264,6 +264,10 @@ impl World for System {
             accounts::with_default(registered, accounts::default_logged_in()).0.into_iter().next()
         })
     }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.paths.home().map(Path::to_path_buf)
+    }
 }
 
 #[cfg(test)]

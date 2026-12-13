@@ -51,6 +51,19 @@ pub trait World: Send + Sync {
     fn remove_worktree(&self, run: &Run) -> Result<(), String>;
     /// The account kindric picks for a session in `project`, for a run launched without one.
     fn project_account(&self, project: &Path) -> Option<String>;
+    /// The user's home folder, that a project written `~/…` is read against.
+    fn home(&self) -> Option<PathBuf>;
+}
+
+/// The folder of a project as it is written: `~` and `~/…` read against `home`, anything else
+/// as it is.
+pub fn project_folder(project: &str, home: Option<&Path>) -> PathBuf {
+    match (project.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(project),
+    }
 }
 
 /// A run to start.
@@ -107,16 +120,13 @@ impl Service {
         let id = runs::new_id(&self.root, &blueprint.id, now)
             .map_err(|error| format!("No id could be made for the run: {error}"))?;
         let (path, branch) = runs::worktree_place(&self.root, &id);
-        let worktree = self
-            .world
-            .add_worktree(Path::new(&new.project), &path, &branch)?;
+        let project = project_folder(&new.project, self.world.home().as_deref());
+        let worktree = self.world.add_worktree(&project, &path, &branch)?;
         let run = Run {
             id,
             blueprint: blueprint.clone(),
-            account: new
-                .account
-                .or_else(|| self.world.project_account(Path::new(&new.project))),
-            project: new.project,
+            account: new.account.or_else(|| self.world.project_account(&project)),
+            project: project.to_string_lossy().into_owned(),
             node_accounts: new.node_accounts,
             started_by: new.started_by,
             values: new.values,
@@ -414,6 +424,9 @@ mod tests {
         fn project_account(&self, _: &Path) -> Option<String> {
             Some("louis".into())
         }
+        fn home(&self) -> Option<PathBuf> {
+            Some(PathBuf::from("/home/louis"))
+        }
     }
 
     struct Folder(PathBuf);
@@ -514,6 +527,31 @@ mod tests {
                 edge("agent", "tell"),
             ],
         }
+    }
+
+    #[test]
+    fn a_project_written_from_home_is_read_against_it() {
+        let home = Path::new("/home/louis");
+        let read = |project| project_folder(project, Some(home));
+        assert_eq!(read("~/kindric"), home.join("kindric"));
+        assert_eq!(read("~"), home.to_path_buf());
+        assert_eq!(read("~louis/kindric"), PathBuf::from("~louis/kindric"));
+        assert_eq!(read("/srv/kindric"), PathBuf::from("/srv/kindric"));
+        assert_eq!(
+            project_folder("~/kindric", None),
+            PathBuf::from("~/kindric")
+        );
+    }
+
+    #[test]
+    fn a_run_keeps_its_project_read_against_home() {
+        let root = Folder::new("home");
+        let mut service = Service::new(root.0.clone(), fake(false));
+        let id = service
+            .start(&blueprint(Vec::new()), by_hand(Path::new("~/kindric")))
+            .expect("started");
+        let run = runs::load(&root.0, &id).expect("run");
+        assert_eq!(Path::new(&run.project), Path::new("/home/louis/kindric"));
     }
 
     fn by_hand(project: &Path) -> NewRun {
