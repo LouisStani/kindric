@@ -23,6 +23,7 @@ use crate::check;
 use crate::engine;
 use crate::event::{self, Event, Listen, PullRequest, SeenPullRequests, SessionTurn};
 use crate::files;
+use crate::launch;
 use crate::runs::{self, End, Run, StartedBy, StepState, Worktree};
 use crate::schedule::{self, Due};
 use crate::step::{self, BROKE_WAIT_SECONDS, Context, Done, Turn};
@@ -132,9 +133,19 @@ impl Service {
                 blueprint.name, problem.message
             ));
         }
-        let now = self.world.now();
-        let id = runs::new_id(&self.root, &blueprint.id, now)
+        let id = runs::new_id(&self.root, &blueprint.id, self.world.now())
             .map_err(|error| format!("No id could be made for the run: {error}"))?;
+        self.start_as(id, blueprint, new)
+    }
+
+    /// Starts the run `id` of `blueprint`, checked already.
+    fn start_as(
+        &mut self,
+        id: String,
+        blueprint: &Blueprint,
+        new: NewRun,
+    ) -> Result<String, String> {
+        let now = self.world.now();
         let (path, branch) = runs::worktree_place(&self.root, &id);
         let project = project_folder(&new.project, self.world.home().as_deref());
         let worktree =
@@ -194,6 +205,7 @@ impl Service {
             }
         }
         self.stop_asked(now, &mut problems);
+        self.start_launched(&mut problems);
         match store::list(&self.root) {
             Ok((blueprints, _)) => {
                 self.start_scheduled(&blueprints, now, &mut problems);
@@ -229,6 +241,51 @@ impl Service {
         self.stops
             .retain(|id, _| running.iter().any(|(run, _)| run == id));
         problems
+    }
+
+    /// Starts the launches asked from outside, each under the id it was given.
+    fn start_launched(&mut self, problems: &mut Vec<String>) {
+        let (asked, unreadable) = match launch::asked(&self.root) {
+            Ok(asked) => asked,
+            Err(error) => {
+                problems.push(format!("The launches asked could not be read: {error}"));
+                return;
+            }
+        };
+        problems.extend(
+            unreadable
+                .into_iter()
+                .map(|file| format!("{}: {}", file.file.display(), file.error)),
+        );
+        for (id, asked, file) in asked {
+            // Started at a pass that could not remove the file: it is not started again.
+            let never_started = matches!(
+                runs::load(&self.root, &id),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            );
+            if never_started {
+                let started = launch::problems(&asked)
+                    .first()
+                    .map_or(Ok(()), |problem| Err(problem.clone()))
+                    .and_then(|()| {
+                        let new = NewRun {
+                            project: asked.project,
+                            account: asked.account,
+                            node_accounts: asked.node_accounts,
+                            started_by: asked.started_by,
+                            values: asked.values,
+                            pull_request: None,
+                        };
+                        self.start_as(id.clone(), &asked.blueprint, new)
+                    });
+                if let Err(why) = started {
+                    problems.push(format!("The run {id} could not start: {why}"));
+                }
+            }
+            if let Err(error) = files::remove(&file) {
+                problems.push(format!("The launch of {id} stays asked: {error}"));
+            }
+        }
     }
 
     /// Stops the runs a stop was asked for: what their steps started is killed, the steps cut
@@ -922,6 +979,60 @@ mod tests {
         assert_eq!(run.steps[1].gives["output"], "hi\n");
         assert_eq!(run.steps[2].session.as_deref(), Some("s1"));
         assert_eq!(*world.shown.lock().expect("shown"), ["Done|done"]);
+    }
+
+    #[test]
+    fn a_launch_asked_starts_its_run_under_the_id_it_was_given() {
+        let folder = Folder::new("launch");
+        let mut service = Service::new(folder.0.clone(), fake(false));
+        let asked = launch::Launch {
+            blueprint: blueprint(Vec::new()),
+            project: folder.0.display().to_string(),
+            account: None,
+            node_accounts: BTreeMap::new(),
+            started_by: StartedBy::Session {
+                session: "s9".into(),
+            },
+            values: BTreeMap::new(),
+        };
+        let id = launch::ask(&folder.0, &asked, MIDNIGHT).expect("asked");
+        assert!(launch::is_waiting(&folder.0, &id));
+        let all = drive(&mut service, &folder.0);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, id);
+        assert_eq!(all[0].ended.map(|ended| ended.end), Some(End::Finished));
+        assert!(!launch::is_waiting(&folder.0, &id));
+        // The id of the run is taken: the next launch has another one.
+        let next = launch::ask(&folder.0, &asked, MIDNIGHT).expect("asked");
+        assert_ne!(next, id);
+    }
+
+    #[test]
+    fn a_launch_that_can_no_longer_start_is_said_and_dropped() {
+        let folder = Folder::new("launch-broken");
+        let mut service = Service::new(folder.0.clone(), fake(false));
+        let mut broken = blueprint(Vec::new());
+        broken.edges.clear();
+        let asked = launch::Launch {
+            blueprint: broken,
+            project: folder.0.display().to_string(),
+            account: None,
+            node_accounts: BTreeMap::new(),
+            started_by: StartedBy::Hand,
+            values: BTreeMap::new(),
+        };
+        // Written by hand: the tool would refuse it.
+        let file = folder.0.join("launches").join("chain-1.json");
+        files::write_json(&file, &asked).expect("written");
+        let problems = service.tick();
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.starts_with("The run chain-1 could not start: ")),
+            "{problems:?}"
+        );
+        assert!(!file.exists());
+        assert!(runs::list(&folder.0).expect("runs").0.is_empty());
     }
 
     #[test]

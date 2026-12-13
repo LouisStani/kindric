@@ -261,7 +261,7 @@ pub fn worktree_place(root: &Path, id: &str) -> (PathBuf, String) {
     )
 }
 
-/// An id no run has yet: the blueprint's id and the time the run starts.
+/// An id no run has yet, nor a launch waiting: the blueprint's id and the time the run starts.
 pub fn new_id(root: &Path, blueprint: &str, now: i64) -> io::Result<String> {
     let mut base = blueprint.chars().take(40).collect::<String>();
     base = base.trim_end_matches('-').to_owned();
@@ -271,7 +271,7 @@ pub fn new_id(root: &Path, blueprint: &str, now: i64) -> io::Result<String> {
         } else {
             format!("{base}-{now}-{number}")
         };
-        if !run_file(root, &id)?.exists() {
+        if !run_file(root, &id)?.exists() && !crate::launch::file(root, &id).exists() {
             return Ok(id);
         }
     }
