@@ -5,6 +5,7 @@
 pub mod blueprint;
 pub mod check;
 pub mod engine;
+pub mod exec;
 mod files;
 mod graph;
 pub mod runs;
