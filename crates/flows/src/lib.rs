@@ -2,6 +2,7 @@
 //! a blueprint is a run. A run never waits for the user and never fails: it does what its nodes
 //! say until its last node, or until the user stops it.
 
+pub mod agent;
 pub mod blueprint;
 pub mod check;
 pub mod engine;

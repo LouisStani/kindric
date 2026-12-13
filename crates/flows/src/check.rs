@@ -219,7 +219,14 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
     for text in node.templates() {
         for name in placeholders(text) {
             if let Some(secret) = name.strip_prefix(SECRET_PREFIX) {
-                if !is_valid_id(secret) {
+                if matches!(node.kind, Kind::Agent { .. }) {
+                    problems.push(Problem::at(
+                        &node.id,
+                        format!(
+                            "An agent's prompt cannot hold the secret « {secret} »: it would stay in its thread. Give it to a request or a command instead."
+                        ),
+                    ));
+                } else if !is_valid_id(secret) {
                     problems.push(Problem::at(
                         &node.id,
                         format!("« {secret} » is not a secret name."),
@@ -684,6 +691,17 @@ mod tests {
             messages(&blueprint),
             vec!["It uses {b} but does not need « b »."]
         );
+    }
+
+    #[test]
+    fn an_agent_prompt_holds_no_secret() {
+        let blueprint = blueprint(
+            vec![start(&[]), agent("c", "Use {secret.token}.", &[], &[])],
+            vec![edge("start", "c")],
+        );
+        let problems = messages(&blueprint);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("cannot hold the secret « token »"));
     }
 
     #[test]
