@@ -1,11 +1,10 @@
 //! Blueprints on disk: one JSON file each in `<root>/blueprints`, shared by every project.
-//! Writes go to a temporary file first, so a crash never leaves half a blueprint.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::blueprint::{Blueprint, is_valid_id};
+use crate::files;
 
 /// `<data dir>/flows`: kindric's folder for workflows.
 pub fn root(data_dir: &Path) -> PathBuf {
@@ -35,26 +34,9 @@ pub struct Unreadable {
 
 /// Every blueprint, sorted by name, and the files that could not be read.
 pub fn list(root: &Path) -> io::Result<(Vec<Blueprint>, Vec<Unreadable>)> {
-    let dir = blueprints_dir(root);
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        Err(error) => {
-            return Err(io::Error::new(
-                error.kind(),
-                format!("cannot read {}: {error}", dir.display()),
-            ));
-        }
-    };
     let mut blueprints = Vec::new();
     let mut unreadable = Vec::new();
-    for entry in entries {
-        let file = entry?.path();
-        if file.extension().and_then(|extension| extension.to_str()) != Some("json") {
-            continue;
-        }
+    for file in files::json_files(&blueprints_dir(root))? {
         match read(&file) {
             Ok(blueprint) => blueprints.push(blueprint),
             Err(error) => unreadable.push(Unreadable {
@@ -77,18 +59,7 @@ pub fn load(root: &Path, id: &str) -> io::Result<Blueprint> {
 }
 
 fn read(file: &Path) -> io::Result<Blueprint> {
-    let text = fs::read_to_string(file).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot read {}: {error}", file.display()),
-        )
-    })?;
-    let blueprint: Blueprint = serde_json::from_str(&text).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is not a blueprint: {error}", file.display()),
-        )
-    })?;
+    let blueprint: Blueprint = files::read_json(file, "a blueprint")?;
     let expected = file
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -109,38 +80,11 @@ fn read(file: &Path) -> io::Result<Blueprint> {
 
 /// Writes `blueprint`, replacing the one with the same id.
 pub fn save(root: &Path, blueprint: &Blueprint) -> io::Result<()> {
-    let file = blueprint_file(root, &blueprint.id)?;
-    let dir = blueprints_dir(root);
-    fs::create_dir_all(&dir).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot create {}: {error}", dir.display()),
-        )
-    })?;
-    let text = serde_json::to_string_pretty(blueprint).map_err(io::Error::other)?;
-    let temporary = dir.join(format!(".{}.json.tmp", blueprint.id));
-    fs::write(&temporary, text).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot write {}: {error}", temporary.display()),
-        )
-    })?;
-    fs::rename(&temporary, &file).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot write {}: {error}", file.display()),
-        )
-    })
+    files::write_json(&blueprint_file(root, &blueprint.id)?, blueprint)
 }
 
 pub fn delete(root: &Path, id: &str) -> io::Result<()> {
-    let file = blueprint_file(root, id)?;
-    fs::remove_file(&file).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot remove {}: {error}", file.display()),
-        )
-    })
+    files::remove(&blueprint_file(root, id)?)
 }
 
 /// An id made from `name` that no blueprint has yet: « Sentry triage → PR » gives
@@ -175,6 +119,7 @@ pub fn new_id(root: &Path, name: &str) -> io::Result<String> {
 mod tests {
     use super::*;
     use crate::blueprint::{Field, Kind, Node};
+    use std::fs;
 
     struct Folder(PathBuf);
 
