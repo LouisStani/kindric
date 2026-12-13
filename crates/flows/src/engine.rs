@@ -267,16 +267,19 @@ impl<'a> Replay<'a> {
                 )
             })
             .collect();
-        for (index, to, takes) in edges {
-            if self.graph.back_edges.contains(&index) {
-                if takes {
-                    self.restart(to, seq);
-                }
-            } else {
-                self.fired.insert(index, takes);
-                if !takes {
-                    self.skip_if_dead(to);
-                }
+        // Forward edges first: a new pass sent by an edge back clears what they resolved.
+        let (back, forward): (Vec<_>, Vec<_>) = edges
+            .into_iter()
+            .partition(|(index, _, _)| self.graph.back_edges.contains(index));
+        for (index, to, takes) in forward {
+            self.fired.insert(index, takes);
+            if !takes {
+                self.skip_if_dead(to);
+            }
+        }
+        for (_, to, takes) in back {
+            if takes {
+                self.restart(to, seq);
             }
         }
     }
@@ -632,6 +635,67 @@ mod tests {
             }
         });
         assert_eq!(seen, vec!["start#1", "x#1", "if#1", "yes#1", "after#1"]);
+    }
+
+    #[test]
+    fn an_answer_with_no_edge_ends_its_branch() {
+        let mut run = run_of(
+            vec![
+                start(),
+                agent("x", &["x"]),
+                condition("if", "x"),
+                command("yes"),
+            ],
+            vec![
+                edge("start", "x"),
+                edge("x", "if"),
+                branch("if", "yes", Branch::Yes),
+            ],
+        );
+        let seen = drive(&mut run, |run, launch| {
+            if launch.node == "x" {
+                gave(&[("x", "1")])
+            } else {
+                default_outcome(run, launch)
+            }
+        });
+        assert_eq!(seen, vec!["start#1", "x#1", "if#1"]);
+        assert!(plan(&run).finished);
+    }
+
+    #[test]
+    fn an_edge_back_listed_first_does_not_close_the_way_forward() {
+        let mut run = run_of(
+            vec![
+                start(),
+                agent("fix", &[]),
+                agent("tests", &["exit_code"]),
+                condition("pass", "exit_code"),
+                command("pr"),
+            ],
+            vec![
+                edge("start", "fix"),
+                edge("fix", "tests"),
+                edge("tests", "pass"),
+                branch("pass", "fix", Branch::No),
+                branch("pass", "pr", Branch::Yes),
+            ],
+        );
+        let mut tries = 0;
+        let seen = drive(&mut run, |run, launch| {
+            if launch.node == "tests" {
+                tries += 1;
+                gave(&[("exit_code", if tries < 2 { "1" } else { "0" })])
+            } else {
+                default_outcome(run, launch)
+            }
+        });
+        assert_eq!(
+            seen,
+            vec![
+                "start#1", "fix#1", "tests#1", "pass#1", "fix#2", "tests#2", "pass#2", "pr#1"
+            ]
+        );
     }
 
     /// Fix, test, and back to the fix with the log until the tests pass.
