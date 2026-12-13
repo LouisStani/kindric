@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::blueprint::{
     Blueprint, Branch, Kind, SECRET_PREFIX, is_valid_field_name, is_valid_id, placeholders,
 };
+use crate::graph::{Graph, backward_reach, forward_reach};
 
 /// Past this many conditions, every combination of their answers is too many to go through.
 pub const MAX_CONDITIONS: usize = 16;
@@ -276,66 +277,6 @@ fn bad_field_name(name: &str) -> String {
     )
 }
 
-/// The graph split into edges that go forward and edges that go back to an earlier node, found
-/// by a walk from Start: an edge to a node still on the walk's path closes a loop.
-struct Graph<'a> {
-    start: &'a str,
-    forward: Vec<(&'a str, &'a str, Option<Branch>)>,
-    back: Vec<(&'a str, &'a str)>,
-    /// Nodes in an order where each comes after every node with a forward edge to it.
-    order: Vec<&'a str>,
-}
-
-impl<'a> Graph<'a> {
-    fn new(blueprint: &'a Blueprint) -> Self {
-        let start = blueprint.start().map_or("", |node| node.id.as_str());
-        let mut forward = Vec::new();
-        let mut back = Vec::new();
-        let mut on_path = HashSet::new();
-        let mut done = HashSet::new();
-        let mut finished = Vec::new();
-        // Iterative depth-first walk: (node, index of the next edge to follow).
-        let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
-        on_path.insert(start);
-        while let Some((node, next)) = stack.last_mut() {
-            let node: &str = node;
-            let edge = blueprint.edges_from(node).nth(*next);
-            *next += 1;
-            match edge {
-                Some(edge) => {
-                    let to = edge.to.as_str();
-                    if on_path.contains(to) {
-                        back.push((node, to));
-                    } else {
-                        forward.push((node, to, edge.branch));
-                        if !done.contains(to) {
-                            on_path.insert(to);
-                            stack.push((to, 0));
-                        }
-                    }
-                }
-                None => {
-                    on_path.remove(node);
-                    done.insert(node);
-                    finished.push(node);
-                    stack.pop();
-                }
-            }
-        }
-        finished.reverse();
-        Self {
-            start,
-            forward,
-            back,
-            order: finished,
-        }
-    }
-
-    fn reached(&self) -> HashSet<&'a str> {
-        self.order.iter().copied().collect()
-    }
-}
-
 fn check_reach(blueprint: &Blueprint, graph: &Graph, problems: &mut Vec<Problem>) {
     let reached = graph.reached();
     for node in &blueprint.nodes {
@@ -364,32 +305,6 @@ fn check_loops(blueprint: &Blueprint, graph: &Graph, problems: &mut Vec<Problem>
             ));
         }
     }
-}
-
-fn forward_reach<'a>(graph: &Graph<'a>, from: &'a str) -> HashSet<&'a str> {
-    let mut seen = HashSet::from([from]);
-    let mut queue = vec![from];
-    while let Some(node) = queue.pop() {
-        for &(a, b, _) in &graph.forward {
-            if a == node && seen.insert(b) {
-                queue.push(b);
-            }
-        }
-    }
-    seen
-}
-
-fn backward_reach<'a>(graph: &Graph<'a>, to: &'a str) -> HashSet<&'a str> {
-    let mut seen = HashSet::from([to]);
-    let mut queue = vec![to];
-    while let Some(node) = queue.pop() {
-        for &(a, b, _) in &graph.forward {
-            if b == node && seen.insert(a) {
-                queue.push(a);
-            }
-        }
-    }
-    seen
 }
 
 /// A need must be met on every way a run can reach the node, going forward from Start: for each

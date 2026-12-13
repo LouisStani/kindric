@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::blueprint::{Blueprint, Kind, is_valid_id};
+use crate::blueprint::{Blueprint, Branch, Kind, is_valid_id};
 use crate::files;
 use crate::store::Unreadable;
 
@@ -85,6 +85,9 @@ pub struct Step {
     /// the run back to it.
     pub pass: u32,
     pub started: i64,
+    /// Order of the run's events: each start and each end of a step takes the next number.
+    #[serde(default)]
+    pub seq: u64,
     pub state: StepState,
     /// The fields the node gave.
     #[serde(default)]
@@ -95,6 +98,40 @@ pub struct Step {
     /// The account an Agent node runs on.
     #[serde(default)]
     pub account: Option<String>,
+    #[serde(default)]
+    pub purpose: Purpose,
+    /// The edge a condition took.
+    #[serde(default)]
+    pub branch: Option<Branch>,
+    /// What an agent said it lacked to give its fields.
+    #[serde(default)]
+    pub missing: Option<Missing>,
+}
+
+/// Why a node runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "for", rename_all = "snake_case")]
+pub enum Purpose {
+    /// The run reached it along the edges.
+    #[default]
+    Flow,
+    /// `asker`, further on, lacks something this node can give: it is asked again, in its own
+    /// session, and its edges do not fire.
+    Answer { asker: String, ask: String },
+    /// It lacked something; now it has what was asked for, or no node before it can give it.
+    Again {
+        ask: String,
+        answered_by: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missing {
+    /// The fields it lacks, when it named some.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// What it lacks, in its own words.
+    pub ask: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +145,8 @@ pub enum StepState {
     },
     Done {
         at: i64,
+        #[serde(default)]
+        seq: u64,
     },
 }
 
@@ -130,6 +169,18 @@ impl Run {
             return Some(account.clone());
         }
         self.account.clone()
+    }
+
+    /// The number the next start or end of a step takes.
+    pub fn next_seq(&self) -> u64 {
+        self.steps
+            .iter()
+            .map(|step| match step.state {
+                StepState::Done { seq, .. } => seq.max(step.seq),
+                _ => step.seq,
+            })
+            .max()
+            .map_or(1, |last| last + 1)
     }
 
     /// The last pass of `node`, if it ran.
@@ -360,6 +411,7 @@ mod tests {
             node: "fix".into(),
             pass: 2,
             started: 10,
+            seq: 3,
             state: StepState::Waiting {
                 until: 20,
                 why: "account louis at its limit".into(),
@@ -367,6 +419,9 @@ mod tests {
             gives: BTreeMap::new(),
             session: None,
             account: Some("louis".into()),
+            purpose: Purpose::Flow,
+            branch: None,
+            missing: None,
         };
         let json = serde_json::to_value(&step).expect("json");
         assert_eq!(json["state"]["state"], "waiting");
