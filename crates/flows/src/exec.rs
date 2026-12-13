@@ -149,6 +149,7 @@ pub fn command(
         .current_dir(dir)
         .envs(env.into_iter().map(|(var, (_, value))| (var, value)))
         .stdin(std::process::Stdio::null());
+    hide_console(&mut command);
     Ok(command)
 }
 
@@ -318,6 +319,18 @@ pub fn send(request: &Request) -> BTreeMap<String, String> {
         ),
     }
 }
+
+/// A program started by the service, which has no window, would open a console window of its
+/// own on Windows.
+#[cfg(windows)]
+pub(crate) fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_console(_command: &mut Command) {}
 
 #[cfg(test)]
 mod tests {

@@ -82,6 +82,7 @@ $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.
 
 #[cfg(any(target_os = "macos", windows))]
 fn run(command: &mut Command, program: &str) -> Result<(), String> {
+    crate::exec::hide_console(command);
     let output = command
         .stdin(Stdio::null())
         .output()
