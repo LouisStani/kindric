@@ -1537,6 +1537,14 @@ fn ui_code_approve(shown: String) -> Result<(), String> {
     ui_code::approve(&mailbox::data_dir().map_err(|error| format!("{}: {error}", ui_code::FILE))?, &shown)
 }
 
+/// kindric 1.0's skill for its workflows, whose tools are gone: removed where kindric wrote it.
+fn remove_old_workflow_skill() -> Vec<String> {
+    match std::env::home_dir() {
+        Some(home) => ui_skill::remove_named(&ui_skill::folders_of(&home, ui_skill::OLD_WORKFLOWS), ui_skill::OLD_WORKFLOWS),
+        None => Vec::new(),
+    }
+}
+
 /// The skill that tells agents about `ui.json`, written again for this version (`ui_skill`).
 fn write_ui_skill() -> Vec<String> {
     let not_written = |why: String| vec![format!("the skill {} for agents was not written: {why}", ui_skill::NAME)];
@@ -2421,6 +2429,7 @@ fn main() -> ExitCode {
     let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));
     let ui_watch = ui_watch.map_err(|error| startup_errors.push(error)).ok();
     startup_errors.extend(write_ui_skill());
+    startup_errors.extend(remove_old_workflow_skill());
     let mut restored = Tabs::with_projects(projects);
     restored.restore(&saved);
     let workspace = Workspace { tabs: restored, ..Workspace::default() };
