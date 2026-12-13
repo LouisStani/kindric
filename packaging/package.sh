@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Puts the three programs of one target, built in release, into the archive the installers download:
+# Puts the programs of one target, built in release, into the archive the installers download:
 # kindric-<target>.tar.gz on Linux and macOS, kindric-<target>.zip on Windows.
 #
 # usage: packaging/package.sh <target> <release dir> <out dir>
-#   <release dir> holds kindric, kindric-accounts and kindric-desktop (target/<target>/release)
+#   <release dir> holds kindric, kindric-accounts and kindric-desktop (target/<target>/release), and on
+#   Windows kindric-flows, which starts the workflows' service with no window
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
@@ -64,6 +65,7 @@ case "$target" in
         copy_program kindric.exe kindric
         copy_program kindric-accounts.exe kindric-accounts
         copy_program kindric-desktop.exe kindric-desktop
+        copy_program kindric-flows.exe kindric
         (cd "$work" && 7z a -tzip -bso0 "$out_dir/$name.zip" "$name")
         echo "$out_dir/$name.zip"
         ;;

@@ -10,8 +10,12 @@
 # The script is read from the repository, served as text: a release serves its files as bytes, which
 # irm may not hand to iex as text. It installs the latest release, or the one given.
 #
+# It also starts the service that runs the workflows at each login, by kindric-flows.exe, which runs
+# `kindric flow-service` with no window.
+#
 # KINDRIC_INSTALL_DIR changes where the programs go (default %LOCALAPPDATA%\Programs\kindric).
-# KINDRIC_DOWNLOAD_URL replaces the folder of the release (used by the tests).
+# KINDRIC_DOWNLOAD_URL replaces the folder of the release, and KINDRIC_NO_SERVICE_START=1 writes the start
+# at login without starting the service (both used by the tests).
 param(
     [string]$Version = "",
     [switch]$Uninstall
@@ -25,11 +29,15 @@ param(
 
     $Repo = 'LouisStani/kindric'
     $Target = 'x86_64-pc-windows-msvc'
-    $Programs = @('kindric.exe', 'kindric-accounts.exe', 'kindric-desktop.exe')
+    $Programs = @('kindric.exe', 'kindric-accounts.exe', 'kindric-desktop.exe', 'kindric-flows.exe')
     $WebView2 = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
 
     $BinDir = if ($env:KINDRIC_INSTALL_DIR) { $env:KINDRIC_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\kindric' }
     $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'kindric.lnk'
+    # The start at login of the workflows' service, and where the service writes.
+    $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $RunName = 'kindric-flows'
+    $FlowsLog = Join-Path $env:APPDATA 'kindric\flows\service.log'
 
     # throw, not exit: run through iex, exit would close the user's PowerShell window.
     function Fail([string]$Message) {
@@ -73,6 +81,43 @@ param(
         return Test-SameDir (Split-Path $link.TargetPath) $BinDir
     }
 
+    function Get-RunCommand {
+        return (Get-ItemProperty -Path $RunKey -Name $RunName -ErrorAction SilentlyContinue).$RunName
+    }
+
+    function Test-OurRun {
+        $command = Get-RunCommand
+        if (-not $command) { return $false }
+        return Test-SameDir (Split-Path $command.Trim('"')) $BinDir
+    }
+
+    # kindric-flows.exe from this folder, and the service it started: ending the first ends the second
+    # and what it runs, but the files are freed a moment later.
+    function Stop-Flows {
+        $launchers = @(Get-Process -Name 'kindric-flows' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and (Test-SameDir (Split-Path $_.Path) $BinDir) })
+        if ($launchers.Count -eq 0) { return }
+        $kindric = Join-Path $BinDir 'kindric.exe'
+        $services = @(Get-CimInstance Win32_Process -Filter "Name = 'kindric.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -ieq $kindric -and $_.CommandLine -match 'flow-service' })
+        $launchers | Stop-Process -Force -ErrorAction SilentlyContinue
+        $launchers | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+        foreach ($service in $services) {
+            Wait-Process -Id $service.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+        }
+    }
+
+    function Start-Flows {
+        if ((Get-RunCommand) -and -not (Test-OurRun)) {
+            Write-Host "warning: the start at login named $RunName was not made by this script: left as it is, the workflows' service is not started"
+            return $false
+        }
+        $flows = Join-Path $BinDir 'kindric-flows.exe'
+        New-Item -Path $RunKey -Force -ErrorAction SilentlyContinue | Out-Null
+        Set-ItemProperty -Path $RunKey -Name $RunName -Value ('"' + $flows + '"')
+        if ($env:KINDRIC_NO_SERVICE_START) { return $false }
+        Start-Process -FilePath $flows -WorkingDirectory $env:USERPROFILE
+        return $true
+    }
+
     # A running program cannot be replaced on Windows, but it can be renamed: the old file is moved aside
     # and removed at the next install, once nothing runs it.
     function Remove-OldPrograms {
@@ -83,6 +128,8 @@ param(
 
     function Install-Programs([string]$From) {
         New-Item -ItemType Directory -Force $BinDir | Out-Null
+        # Started again on the new programs once they are in place.
+        Stop-Flows
         Remove-OldPrograms
         $moved = @()
         try {
@@ -160,9 +207,14 @@ param(
             $link.Save()
         }
 
+        $flowsStarted = Start-Flows
+
         $installed = & (Join-Path $BinDir 'kindric.exe') --version
         Write-Host "$installed installed in $BinDir."
         Write-Host "Open kindric from the Start menu, or run kindric-desktop in a new terminal."
+        if ($flowsStarted) {
+            Write-Host "The service that runs your workflows is started, and starts at each login (its log: $FlowsLog)."
+        }
 
         $hasWebView = $false
         foreach ($key in @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$WebView2", "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$WebView2", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$WebView2")) {
@@ -194,6 +246,12 @@ param(
 
     function Uninstall-Kindric {
         $removed = @()
+        # The service first, so that nothing runs the programs any more.
+        Stop-Flows
+        if (Test-OurRun) {
+            Remove-ItemProperty -Path $RunKey -Name $RunName
+            $removed += 'workflows service'
+        }
         foreach ($name in $Programs) {
             $file = Join-Path $BinDir $name
             if (Test-Path $file) {

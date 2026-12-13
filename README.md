@@ -45,7 +45,7 @@ curl -fsSL https://github.com/LouisStani/kindric/releases/latest/download/instal
 irm https://raw.githubusercontent.com/LouisStani/kindric/main/packaging/install.ps1 | iex
 ```
 
-This installs the app, `kindric` and `kindric-accounts`, puts them on your `PATH` and adds kindric to your applications menu. Run it again to update. On Linux, the app needs WebKitGTK 4.1: the installer tells you if it is missing.
+This installs the app, `kindric` and `kindric-accounts`, puts them on your `PATH`, adds kindric to your applications menu and starts the service of the workflows at each login. Run it again to update. On Linux, the app needs WebKitGTK 4.1: the installer tells you if it is missing.
 
 The [installation guide](docs/install.md) covers what the installer does, updates, uninstalling, problems, and building from source. kindric is used daily on Linux; CI builds and tests it, and its installers, on Linux, macOS and Windows.
 

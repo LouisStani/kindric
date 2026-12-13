@@ -1,5 +1,5 @@
 # Runs packaging/install.ps1 against an archive served on localhost: a damaged download, an install,
-# an update, the uninstall.
+# an update, the uninstall, and the workflows' service it starts at login, really started here.
 #
 # usage: packaging/ci/test-install.ps1 <dir with kindric-x86_64-pc-windows-msvc.zip and SHA256SUMS>
 param([Parameter(Mandatory)][string]$Dist)
@@ -24,6 +24,30 @@ function Set-RawUserPath($Value) {
     try {
         if ($null -eq $Value) { $key.DeleteValue('Path', $false) } else { $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
     } finally { $key.Close() }
+}
+
+$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+
+function Get-RunValue {
+    return (Get-ItemProperty -Path $RunKey -Name 'kindric-flows' -ErrorAction SilentlyContinue).'kindric-flows'
+}
+
+# kindric-flows.exe of the test folder, and the kindric flow-service it runs.
+function Get-Flows {
+    return @(Get-Process -Name 'kindric-flows' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq (Join-Path $bin 'kindric-flows.exe') })
+}
+
+function Get-FlowService {
+    return @(Get-CimInstance Win32_Process -Filter "Name = 'kindric.exe'" | Where-Object { $_.ExecutablePath -ieq (Join-Path $bin 'kindric.exe') -and $_.CommandLine -match 'flow-service' })
+}
+
+# What a process started a moment ago shows, within 15 seconds.
+function Wait-Until([scriptblock]$Condition) {
+    foreach ($try in 1..75) {
+        if (& $Condition) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
 }
 
 $runnerPath = Get-RawUserPath
@@ -56,7 +80,7 @@ try {
     Set-RawUserPath $one
     & $Installer
     Check ((Get-RawUserPath) -eq "$one;$bin") 'a PATH of one entry gets the folder after it, its variable kept'
-    foreach ($name in 'kindric.exe', 'kindric-accounts.exe', 'kindric-desktop.exe') {
+    foreach ($name in 'kindric.exe', 'kindric-accounts.exe', 'kindric-desktop.exe', 'kindric-flows.exe') {
         Check (Test-Path (Join-Path $bin $name)) "$name is installed"
     }
     Check ((& (Join-Path $bin 'kindric.exe') --version) -match '^kindric ') 'kindric runs'
@@ -66,6 +90,12 @@ try {
     Check (Test-Path $shortcut) 'the Start menu entry is made'
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     Check ($link.TargetPath -eq (Join-Path $bin 'kindric-desktop.exe')) 'it starts kindric-desktop'
+    Check ((Get-RunValue) -eq ('"' + (Join-Path $bin 'kindric-flows.exe') + '"')) 'the workflows service starts at login'
+    Check (Wait-Until { (Get-Flows).Count -eq 1 -and (Get-FlowService).Count -eq 1 }) 'it is started: kindric-flows runs kindric flow-service'
+    $log = Join-Path $env:APPDATA 'kindric\flows\service.log'
+    Check (Test-Path $log) 'the service writes into its log'
+    Check ((Get-FlowService)[0].ParentProcessId -eq (Get-Flows)[0].Id) 'kindric flow-service is the child of kindric-flows'
+    $firstService = (Get-FlowService)[0].ProcessId
 
     # Run as the README runs it, through iex: it updates, and leaves the session as it was.
     $left = & {
@@ -78,6 +108,7 @@ try {
     Check (-not $left[-1]) 'and defines no function in it'
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
     Check (@($userPath | Where-Object { $_ -eq $bin }).Count -eq 1) 'a second run updates without adding the folder twice'
+    Check (Wait-Until { (Get-Flows).Count -eq 1 -and (Get-FlowService).Count -eq 1 -and (Get-FlowService)[0].ProcessId -ne $firstService }) 'the update starts the service again, once'
 
     & $Installer -Uninstall
     Check (-not (Test-Path (Join-Path $bin 'kindric.exe'))) 'uninstall removes the programs'
@@ -85,7 +116,21 @@ try {
     Check (-not (Test-Path $shortcut)) 'and the Start menu entry'
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
     Check (-not ($userPath -contains $bin)) 'and the PATH entry'
+    Check ($null -eq (Get-RunValue)) 'and the start at login'
+    Check (Wait-Until { (Get-Flows).Count -eq 0 -and (Get-FlowService).Count -eq 0 }) 'the service is stopped, with what kindric-flows ran'
+
+    # A start at login of the same name, not made by the installer, is left as it is.
+    $foreign = '"C:\elsewhere\kindric-flows.exe"'
+    Set-ItemProperty -Path $RunKey -Name 'kindric-flows' -Value $foreign
+    $output = & $Installer 6>&1 | Out-String
+    Check ((Get-RunValue) -eq $foreign) 'a start at login not made by the installer is kept'
+    Check ($output -match 'was not made by this script') 'and the installer says so'
+    Check ((Get-Flows).Count -eq 0) 'and the service is not started'
+    & $Installer -Uninstall
+    Check ((Get-RunValue) -eq $foreign) 'uninstall leaves it too'
 } finally {
+    Get-Flows | Stop-Process -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $RunKey -Name 'kindric-flows' -ErrorAction SilentlyContinue
     Set-RawUserPath $runnerPath
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
 }

@@ -8,12 +8,18 @@
 #   --version <x.y.z>   install this release instead of the latest
 #   --uninstall         remove what this script installed; your accounts, sessions and settings stay
 #
+# It also starts the service that runs the workflows, `kindric flow-service`, at each login: a user unit
+# of systemd on Linux, a LaunchAgent on macOS.
+#
 # KINDRIC_INSTALL_DIR changes where the programs go (default ~/.local/bin, where Claude Code's own
-# installer puts claude). KINDRIC_DOWNLOAD_URL replaces the folder of the release (used by the tests).
+# installer puts claude). KINDRIC_DOWNLOAD_URL replaces the folder of the release, and
+# KINDRIC_NO_SERVICE_START=1 writes the start at login without telling systemd or launchd (both used by
+# the tests).
 set -eu
 
 repo="LouisStani/kindric"
 bundle_id="io.github.louisstani.kindric"
+flows_label="$bundle_id.flows"
 desktop_marker="X-Kindric-Installer=true"
 
 say() { printf '%s\n' "$*"; }
@@ -47,6 +53,10 @@ state_dir="$data_home/kindric-installer"
 manifest="$state_dir/installed"
 launcher="$state_dir/launch"
 app_dir="$HOME/Applications/kindric.app"
+# The start at login of the workflows' service.
+unit_file="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/kindric-flows.service"
+agent_file="$HOME/Library/LaunchAgents/$flows_label.plist"
+flows_log="$HOME/Library/Logs/kindric-flows.log"
 
 detect_target() {
     os=$(uname -s)
@@ -133,18 +143,26 @@ put_program() {
 ours_desktop_file() { [ -f "$desktop_file" ] && grep -qx "$desktop_marker" "$desktop_file"; }
 ours_app() { [ -f "$app_dir/Contents/Info.plist" ] && grep -q "<string>$bundle_id</string>" "$app_dir/Contents/Info.plist"; }
 
+ours_unit() { [ -f "$unit_file" ] && grep -qx "$desktop_marker" "$unit_file"; }
+ours_agent() { [ -f "$agent_file" ] && grep -q "<string>$flows_label</string>" "$agent_file"; }
+service_start() { [ -z "${KINDRIC_NO_SERVICE_START:-}" ]; }
+
+# The menu entry and the service run the launcher, which gives them the PATH of the user's shell; the
+# link next to it tells it where the programs are.
+install_linux_launcher() {
+    mkdir -p "$state_dir"
+    cp "$1/kindric-launch" "$launcher.new"
+    chmod 755 "$launcher.new"
+    mv -f "$launcher.new" "$launcher"
+    ln -sfn "$bin_dir/kindric-desktop" "$state_dir/kindric-desktop"
+}
+
 install_linux_menu() {
     if [ -e "$desktop_file" ] && ! ours_desktop_file; then
         say "warning: $desktop_file was not made by this script: left as it is, kindric gets no menu entry"
         return
     fi
-    # The menu runs the launcher, which gives the app the PATH of the user's shell; the link next to it
-    # tells it where the programs are.
-    mkdir -p "$state_dir" "$(dirname "$desktop_file")" "$(dirname "$icon_file")"
-    cp "$1/kindric-launch" "$launcher.new"
-    chmod 755 "$launcher.new"
-    mv -f "$launcher.new" "$launcher"
-    ln -sfn "$bin_dir/kindric-desktop" "$state_dir/kindric-desktop"
+    mkdir -p "$(dirname "$desktop_file")" "$(dirname "$icon_file")"
     cp "$1/kindric.png" "$icon_file"
     cat > "$desktop_file" <<EOF
 [Desktop Entry]
@@ -161,6 +179,116 @@ EOF
     if command -v update-desktop-database > /dev/null 2>&1; then
         update-desktop-database "$(dirname "$desktop_file")" > /dev/null 2>&1 || true
     fi
+}
+
+# A path in a unit of systemd: % and $ would be read as its own specifiers and variables.
+unit_path() { printf '%s' "$1" | sed -e 's/%/%%/g' -e 's/[$]/$$/g'; }
+
+install_linux_service() {
+    if ! command -v systemctl > /dev/null 2>&1; then
+        say "warning: no systemd here: start kindric flow-service with your session to run your workflows"
+        return
+    fi
+    if [ -e "$unit_file" ] && ! ours_unit; then
+        say "warning: $unit_file was not made by this script: left as it is, the workflows' service is not started"
+        return
+    fi
+    mkdir -p "$(dirname "$unit_file")"
+    cat > "$unit_file.new" <<UNIT
+[Unit]
+Description=kindric: runs the workflows
+$desktop_marker
+
+[Service]
+ExecStart="$(unit_path "$launcher")" --program "$(unit_path "$bin_dir/kindric")" flow-service
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+    mv -f "$unit_file.new" "$unit_file"
+    service_start || return 0
+    # restart, not start: a service already running takes the programs just installed.
+    if systemctl --user daemon-reload > /dev/null 2>&1 \
+        && systemctl --user enable kindric-flows.service > /dev/null 2>&1 \
+        && systemctl --user restart kindric-flows.service > /dev/null 2>&1; then
+        flows_started="journalctl --user -u kindric-flows"
+    else
+        say "warning: systemd did not start the workflows' service: try systemctl --user enable --now kindric-flows"
+    fi
+}
+
+uninstall_linux_service() {
+    ours_unit || return 0
+    if service_start; then
+        systemctl --user disable --now kindric-flows.service > /dev/null 2>&1 || true
+    fi
+    rm -f "$unit_file"
+    if service_start; then
+        systemctl --user daemon-reload > /dev/null 2>&1 || true
+    fi
+    removed="$removed workflows-service"
+}
+
+# A path in a property list, which is XML.
+xml_text() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+install_macos_service() {
+    if [ -e "$agent_file" ] && ! ours_agent; then
+        say "warning: $agent_file was not made by this script: left as it is, the workflows' service is not started"
+        return
+    fi
+    mkdir -p "$(dirname "$agent_file")" "$(dirname "$flows_log")"
+    cat > "$agent_file.new" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Made by the kindric installer: starts the service of kindric's workflows at login. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$flows_label</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$(xml_text "$app_dir/Contents/MacOS/kindric")</string>
+        <string>--program</string>
+        <string>$(xml_text "$bin_dir/kindric")</string>
+        <string>flow-service</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>$(xml_text "$flows_log")</string>
+    <key>StandardErrorPath</key>
+    <string>$(xml_text "$flows_log")</string>
+</dict>
+</plist>
+PLIST
+    mv -f "$agent_file.new" "$agent_file"
+    service_start || return 0
+    # Taken out first, so that a service already running takes the programs just installed.
+    launchctl bootout "gui/$(id -u)/$flows_label" > /dev/null 2>&1 || true
+    if launchctl bootstrap "gui/$(id -u)" "$agent_file" > /dev/null 2>&1; then
+        flows_started="$flows_log"
+    else
+        say "warning: launchd did not start the workflows' service: try launchctl bootstrap gui/$(id -u) $agent_file"
+    fi
+}
+
+uninstall_macos_service() {
+    ours_agent || return 0
+    if service_start; then
+        launchctl bootout "gui/$(id -u)/$flows_label" > /dev/null 2>&1 || true
+    fi
+    rm -f "$agent_file"
+    removed="$removed workflows-service"
 }
 
 install_macos_app() {
@@ -259,11 +387,17 @@ install() {
     mkdir -p "$bin_dir"
     put_program "$unpacked/kindric" kindric
     put_program "$unpacked/kindric-accounts" kindric-accounts
+    flows_started=""
     case "$target" in
-        *apple*) install_macos_app "$unpacked" ;;
+        *apple*)
+            install_macos_app "$unpacked"
+            install_macos_service
+            ;;
         *)
             put_program "$unpacked/kindric-desktop" kindric-desktop
+            install_linux_launcher "$unpacked"
             install_linux_menu "$unpacked"
+            install_linux_service
             ;;
     esac
 
@@ -276,6 +410,9 @@ install() {
             say "Open kindric from your applications menu, or run kindric-desktop."
             ;;
     esac
+    if [ -n "$flows_started" ]; then
+        say "The service that runs your workflows is started, and starts at each login (its log: $flows_started)."
+    fi
     check_claude
     check_path
     say ""
@@ -285,6 +422,11 @@ install() {
 uninstall() {
     # Only what this script put there: the programs and the app it wrote down, the menu entry with its mark.
     removed=""
+    # The service first, so that nothing runs the programs any more.
+    case "$(uname -s)" in
+        Darwin) uninstall_macos_service ;;
+        *) uninstall_linux_service ;;
+    esac
     if [ -f "$manifest" ]; then
         while IFS= read -r file; do
             if [ "$file" = "$app_dir" ]; then
