@@ -21,6 +21,7 @@ use crate::agent::Ended;
 use crate::blueprint::{Blueprint, Kind};
 use crate::check;
 use crate::engine;
+use crate::event::{self, Event, Listen, PullRequest, SeenPullRequests};
 use crate::files;
 use crate::runs::{self, End, Run, StartedBy, StepState, Worktree};
 use crate::schedule::{self, Due};
@@ -53,6 +54,9 @@ pub trait World: Send + Sync {
     fn project_account(&self, project: &Path) -> Option<String>;
     /// The user's home folder, that a project written `~/…` is read against.
     fn home(&self) -> Option<PathBuf>;
+    /// The open pull requests of the repository in `folder`; Err says why they could not be
+    /// listed, in a sentence the user can act on.
+    fn open_pull_requests(&self, folder: &Path) -> Result<Vec<PullRequest>, String>;
 }
 
 /// The folder of a project as it is written: `~` and `~/…` read against `home`, anything else
@@ -167,7 +171,13 @@ impl Service {
                 problems.push(format!("The end of a step of {id} was not kept: {error}"));
             }
         }
-        self.start_scheduled(now, &mut problems);
+        match store::list(&self.root) {
+            Ok((blueprints, _)) => {
+                self.start_scheduled(&blueprints, now, &mut problems);
+                self.start_on_pull_requests(&blueprints, now, &mut problems);
+            }
+            Err(error) => problems.push(format!("The blueprints could not be listed: {error}")),
+        }
         match runs::list(&self.root) {
             Ok((all, unreadable)) => {
                 for run in all.into_iter().filter(Run::is_going) {
@@ -278,25 +288,18 @@ impl Service {
 
     /// Starts a run for each schedule that fell since it was last looked at. A schedule seen for
     /// the first time starts nothing: what fell before was before it existed.
-    fn start_scheduled(&mut self, now: i64, problems: &mut Vec<String>) {
+    fn start_scheduled(&mut self, blueprints: &[Blueprint], now: i64, problems: &mut Vec<String>) {
         let file = self.root.join("schedules.json");
         let checked: BTreeMap<String, i64> = if file.exists() {
             files::read_json(&file, "the schedules' last look").unwrap_or_default()
         } else {
             BTreeMap::new()
         };
-        let blueprints = match store::list(&self.root) {
-            Ok((blueprints, _)) => blueprints,
-            Err(error) => {
-                problems.push(format!("The blueprints could not be listed: {error}"));
-                return;
-            }
-        };
         let (Ok(now_at), zone) = (Timestamp::from_second(now), self.world.time_zone()) else {
             return;
         };
         let mut looked = BTreeMap::new();
-        for blueprint in &blueprints {
+        for blueprint in blueprints {
             for (number, schedule) in schedules(blueprint).iter().enumerate() {
                 let key = format!("{}/{number}", blueprint.id);
                 let due = checked
@@ -331,6 +334,129 @@ impl Service {
             problems.push(format!("The schedules' last look was not kept: {error}"));
         }
     }
+}
+
+impl Service {
+    /// Starts a run for each pull request opened since the last look in a project some blueprint
+    /// listens to, every `PR_EVERY_SECONDS`. A project looked at for the first time starts
+    /// nothing; one whose pull requests could not be listed is looked at again next time.
+    fn start_on_pull_requests(
+        &mut self,
+        blueprints: &[Blueprint],
+        now: i64,
+        problems: &mut Vec<String>,
+    ) {
+        let home = self.world.home();
+        let mut by_project: BTreeMap<String, Vec<(&Blueprint, &Listen)>> = BTreeMap::new();
+        for blueprint in blueprints {
+            for listen in listeners(blueprint) {
+                if listen.on == Event::PrOpened {
+                    let folder = project_folder(&listen.project, home.as_deref());
+                    by_project
+                        .entry(folder.to_string_lossy().into_owned())
+                        .or_default()
+                        .push((blueprint, listen));
+                }
+            }
+        }
+        if by_project.is_empty() {
+            return;
+        }
+        let file = self.root.join("events.json");
+        let mut seen: event::Seen = if file.exists() {
+            match files::read_json(&file, "the events seen") {
+                Ok(seen) => seen,
+                Err(error) => {
+                    problems.push(error.to_string());
+                    return;
+                }
+            }
+        } else {
+            event::Seen::default()
+        };
+        let mut changed = false;
+        for (folder, listening) in by_project {
+            let before = seen.pull_requests.get_mut(&folder);
+            if before
+                .as_ref()
+                .is_some_and(|before| now - before.asked_at < event::PR_EVERY_SECONDS)
+            {
+                continue;
+            }
+            let open = match self.world.open_pull_requests(Path::new(&folder)) {
+                Ok(open) => open,
+                Err(why) => {
+                    problems.push(why);
+                    continue;
+                }
+            };
+            let (kept, fresh) = SeenPullRequests::fresh(before, open, now);
+            seen.pull_requests.insert(folder, kept);
+            changed = true;
+            for pr in &fresh {
+                for (blueprint, listen) in &listening {
+                    self.start_on_event(
+                        blueprint,
+                        listen,
+                        format!("pull request #{} opened: {}", pr.number, pr.title),
+                        pr.fields(),
+                        problems,
+                    );
+                }
+            }
+        }
+        if changed && let Err(error) = files::write_json(&file, &seen) {
+            problems.push(format!("The events seen were not kept: {error}"));
+        }
+    }
+
+    /// Starts `blueprint` for `listen`, on the event that `what` says and that gave `fields`.
+    fn start_on_event(
+        &mut self,
+        blueprint: &Blueprint,
+        listen: &Listen,
+        what: String,
+        fields: BTreeMap<String, String>,
+        problems: &mut Vec<String>,
+    ) {
+        let inputs = start_inputs(blueprint);
+        let new = NewRun {
+            project: listen.project.clone(),
+            account: listen.account.clone(),
+            node_accounts: BTreeMap::new(),
+            started_by: StartedBy::Event { what },
+            values: event::values(listen, fields, &inputs),
+        };
+        if let Err(why) = self.start(blueprint, new) {
+            let title = format!("« {} » did not start", blueprint.name);
+            let _ = self.world.notify(&title, &why);
+            problems.push(format!("{title}: {why}"));
+        }
+    }
+}
+
+fn listeners(blueprint: &Blueprint) -> &[Listen] {
+    blueprint
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            Kind::Start { events, .. } => Some(events.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn start_inputs(blueprint: &Blueprint) -> Vec<&str> {
+    blueprint
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            Kind::Start { inputs, .. } => {
+                Some(inputs.iter().map(|input| input.name.as_str()).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn schedules(blueprint: &Blueprint) -> &[schedule::Schedule] {
@@ -382,6 +508,8 @@ mod tests {
         shown: Mutex<Vec<String>>,
         turns: Mutex<Vec<Option<String>>>,
         panics: bool,
+        pull_requests: Mutex<Result<Vec<PullRequest>, String>>,
+        asked: Mutex<Vec<PathBuf>>,
     }
 
     impl World for Fake {
@@ -427,6 +555,10 @@ mod tests {
         fn home(&self) -> Option<PathBuf> {
             Some(PathBuf::from("/home/louis"))
         }
+        fn open_pull_requests(&self, folder: &Path) -> Result<Vec<PullRequest>, String> {
+            self.asked.lock().expect("asked").push(folder.to_path_buf());
+            self.pull_requests.lock().expect("pull requests").clone()
+        }
     }
 
     struct Folder(PathBuf);
@@ -453,6 +585,8 @@ mod tests {
             shown: Mutex::new(Vec::new()),
             turns: Mutex::new(Vec::new()),
             panics,
+            pull_requests: Mutex::new(Ok(Vec::new())),
+            asked: Mutex::new(Vec::new()),
         })
     }
 
@@ -722,5 +856,109 @@ mod tests {
         let all = runs::list(&folder.0).expect("runs").0;
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].started_by, StartedBy::Schedule { late: true });
+    }
+
+    fn pull_request(number: u64) -> PullRequest {
+        PullRequest {
+            number,
+            title: format!("Fix {number}"),
+            branch: format!("fix-{number}"),
+            url: format!("https://github.com/o/r/pull/{number}"),
+        }
+    }
+
+    #[test]
+    fn a_pull_request_opened_after_the_first_look_starts_one_run() {
+        let folder = Folder::new("pull-request");
+        let world = fake(false);
+        let mut listening = blueprint(Vec::new());
+        let Kind::Start { inputs, events, .. } = &mut listening.nodes[0].kind else {
+            panic!("start first")
+        };
+        inputs.extend(["number", "goal"].map(|name| Field {
+            name: name.into(),
+            description: String::new(),
+        }));
+        events.push(Listen {
+            on: Event::PrOpened,
+            project: "~/api".into(),
+            account: Some("pro".into()),
+            values: [("goal".to_owned(), "review".to_owned())].into(),
+        });
+        store::save(&folder.0, &listening).expect("saved");
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        *world.pull_requests.lock().expect("prs") = Ok(vec![pull_request(1)]);
+        assert!(service.tick().is_empty());
+        assert!(runs::list(&folder.0).expect("runs").0.is_empty());
+        // Opened since, but asked for again only five minutes after.
+        *world.pull_requests.lock().expect("prs") = Ok(vec![pull_request(1), pull_request(2)]);
+        world.now.store(MIDNIGHT + 60, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        assert!(runs::list(&folder.0).expect("runs").0.is_empty());
+        world.now.store(MIDNIGHT + 5 * 60, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        let all = runs::list(&folder.0).expect("runs").0;
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            all[0].started_by,
+            StartedBy::Event {
+                what: "pull request #2 opened: Fix 2".into()
+            }
+        );
+        assert_eq!(all[0].account.as_deref(), Some("pro"));
+        assert_eq!(Path::new(&all[0].project), Path::new("/home/louis/api"));
+        assert_eq!(
+            all[0].values,
+            [
+                ("goal".to_owned(), "review".to_owned()),
+                ("number".to_owned(), "2".to_owned())
+            ]
+            .into()
+        );
+        // Still open later: no second run.
+        world.now.store(MIDNIGHT + 10 * 60, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        assert_eq!(runs::list(&folder.0).expect("runs").0.len(), 1);
+        assert_eq!(
+            world.asked.lock().expect("asked").as_slice(),
+            [Path::new("/home/louis/api")].repeat(3)
+        );
+    }
+
+    #[test]
+    fn pull_requests_that_cannot_be_listed_are_asked_for_again_and_said() {
+        let folder = Folder::new("pull-request-broken");
+        let world = fake(false);
+        let mut listening = blueprint(Vec::new());
+        let Kind::Start { events, .. } = &mut listening.nodes[0].kind else {
+            panic!("start first")
+        };
+        events.push(Listen {
+            on: Event::PrOpened,
+            project: "/srv/api".into(),
+            account: None,
+            values: BTreeMap::new(),
+        });
+        store::save(&folder.0, &listening).expect("saved");
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        *world.pull_requests.lock().expect("prs") = Err("gh is not logged in".into());
+        assert_eq!(service.tick(), vec!["gh is not logged in".to_owned()]);
+        assert!(!folder.0.join("events.json").exists());
+        *world.pull_requests.lock().expect("prs") = Ok(vec![pull_request(4)]);
+        world.now.store(MIDNIGHT + 20, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        assert!(folder.0.join("events.json").exists());
+        assert!(runs::list(&folder.0).expect("runs").0.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_asked_for_when_no_blueprint_listens() {
+        let folder = Folder::new("pull-request-none");
+        let world = fake(false);
+        store::save(&folder.0, &blueprint(Vec::new())).expect("saved");
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        assert!(service.tick().is_empty());
+        assert!(world.asked.lock().expect("asked").is_empty());
+        assert!(!folder.0.join("events.json").exists());
     }
 }

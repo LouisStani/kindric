@@ -3,8 +3,13 @@
 //! the names of its fields; the listener's own values fill the others.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+
+use crate::exec::hide_console;
 
 /// One sentence that says what happened, given by every event: what 1.0 gave as `{{input}}`.
 pub const SAID: &str = "input";
@@ -77,6 +82,145 @@ pub fn problems(which: usize, listen: &Listen, inputs: &[&str]) -> Vec<String> {
     found
 }
 
+/// How often the pull requests of a project are asked for, in seconds.
+pub const PR_EVERY_SECONDS: i64 = 5 * 60;
+
+/// The most pull requests asked for at once.
+const PR_LIMIT: &str = "100";
+
+/// An open pull request, as `gh pr list --json number,title,headRefName,url` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    #[serde(rename = "headRefName")]
+    pub branch: String,
+    pub url: String,
+}
+
+impl PullRequest {
+    /// The fields of `Event::PrOpened` for this pull request.
+    pub fn fields(&self) -> BTreeMap<String, String> {
+        let said = format!(
+            "Pull request #{} opened: {}\nbranch: {}\n{}",
+            self.number, self.title, self.branch, self.url
+        );
+        [
+            (SAID, said),
+            ("number", self.number.to_string()),
+            ("title", self.title.clone()),
+            ("branch", self.branch.clone()),
+            ("url", self.url.clone()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+    }
+}
+
+/// What the service keeps of the events between two looks: `<root>/events.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Seen {
+    /// By project folder.
+    #[serde(default)]
+    pub pull_requests: BTreeMap<String, SeenPullRequests>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SeenPullRequests {
+    /// The pull requests already seen, by number.
+    #[serde(default)]
+    pub numbers: Vec<u64>,
+    /// When they were last asked for, in seconds since the Unix epoch.
+    #[serde(default)]
+    pub asked_at: i64,
+}
+
+impl SeenPullRequests {
+    /// The pull requests of `open` not seen yet, now kept as seen. The first look starts
+    /// nothing: what is open then was there before anything listened.
+    pub fn fresh(
+        seen: Option<&mut Self>,
+        open: Vec<PullRequest>,
+        now: i64,
+    ) -> (Self, Vec<PullRequest>) {
+        let first = seen.is_none();
+        let mut kept = seen.map(std::mem::take).unwrap_or_default();
+        kept.asked_at = now;
+        let fresh: Vec<PullRequest> = open
+            .into_iter()
+            .filter(|pr| !kept.numbers.contains(&pr.number))
+            .collect();
+        kept.numbers.extend(fresh.iter().map(|pr| pr.number));
+        kept.numbers.sort_unstable();
+        (kept, if first { Vec::new() } else { fresh })
+    }
+}
+
+/// The values a run started by `listen` begins with: those of the event's `fields` that are
+/// inputs of Start, and the listener's own.
+pub fn values(
+    listen: &Listen,
+    fields: BTreeMap<String, String>,
+    inputs: &[&str],
+) -> BTreeMap<String, String> {
+    let mut values = listen.values.clone();
+    values.extend(
+        fields
+            .into_iter()
+            .filter(|(name, _)| inputs.contains(&name.as_str())),
+    );
+    values
+}
+
+/// The open pull requests of the repository in `folder`, asked of `gh`. Err: why not, in a
+/// sentence the user can act on.
+pub fn open_pull_requests(gh: &str, folder: &Path) -> Result<Vec<PullRequest>, String> {
+    let mut command = Command::new(gh);
+    command
+        .args([
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--json",
+            "number,title,headRefName,url",
+        ])
+        .args(["--limit", PR_LIMIT])
+        .current_dir(folder)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1");
+    hide_console(&mut command);
+    let output = command.output().map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound if !folder.is_dir() => {
+            format!(
+                "{} does not exist: no pull request can be asked for there.",
+                folder.display()
+            )
+        }
+        io::ErrorKind::NotFound => "gh, GitHub's command, is not installed: install it \
+            (https://cli.github.com) and run `gh auth login`, for the workflows started by a pull \
+            request."
+            .to_owned(),
+        _ => format!("gh could not run in {}: {error}", folder.display()),
+    })?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let said = said
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no reason given")
+            .trim()
+            .to_owned();
+        return Err(format!(
+            "gh cannot list the pull requests of {}: {said}",
+            folder.display()
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("gh gave pull requests kindric cannot read: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +267,55 @@ mod tests {
         );
         let back = serde_json::to_value(listen(Event::PrOpened, "~/p", &[])).unwrap();
         assert_eq!(back["on"], "pr_opened");
+    }
+
+    fn pr(number: u64) -> PullRequest {
+        PullRequest {
+            number,
+            title: format!("Fix {number}"),
+            branch: format!("fix-{number}"),
+            url: format!("https://github.com/o/r/pull/{number}"),
+        }
+    }
+
+    #[test]
+    fn only_pull_requests_opened_after_the_first_look_are_fresh() {
+        let (mut seen, fresh) = SeenPullRequests::fresh(None, vec![pr(1), pr(2)], 10);
+        assert_eq!(fresh, Vec::new());
+        assert_eq!((seen.numbers.clone(), seen.asked_at), (vec![1, 2], 10));
+        let (mut seen, fresh) = SeenPullRequests::fresh(Some(&mut seen), vec![pr(3), pr(2)], 20);
+        assert_eq!(fresh, vec![pr(3)]);
+        assert_eq!(seen.numbers, vec![1, 2, 3]);
+        let (seen, fresh) = SeenPullRequests::fresh(Some(&mut seen), vec![pr(3)], 30);
+        assert_eq!(fresh, Vec::new());
+        assert_eq!((seen.numbers, seen.asked_at), (vec![1, 2, 3], 30));
+    }
+
+    #[test]
+    fn a_run_begins_with_the_fields_its_start_takes_and_the_listener_values() {
+        let pr_listen = listen(Event::PrOpened, "~/api", &[("goal", "review")]);
+        let values = values(&pr_listen, pr(7).fields(), &["goal", "number", SAID]);
+        assert_eq!(
+            values.into_iter().collect::<Vec<_>>(),
+            vec![
+                ("goal".to_owned(), "review".to_owned()),
+                (
+                    SAID.to_owned(),
+                    "Pull request #7 opened: Fix 7\nbranch: fix-7\nhttps://github.com/o/r/pull/7"
+                        .to_owned()
+                ),
+                ("number".to_owned(), "7".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn gh_says_what_to_do_when_it_cannot_run() {
+        let here = std::env::temp_dir();
+        let missing = open_pull_requests("kindric-no-such-gh", &here).unwrap_err();
+        assert!(missing.contains("gh auth login"), "{missing}");
+        let gone = here.join("kindric-no-such-project");
+        let nowhere = open_pull_requests("kindric-no-such-gh", &gone).unwrap_err();
+        assert!(nowhere.contains("does not exist"), "{nowhere}");
     }
 }

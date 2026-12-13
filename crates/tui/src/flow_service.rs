@@ -19,6 +19,7 @@ use kindric_accounts::{Paths, launch, registry};
 use kindric_core::{accounts, mailbox, worktrees};
 use kindric_flows::agent::{Ended, Launcher};
 use kindric_flows::blueprint::Agent;
+use kindric_flows::event::{self, PullRequest};
 use kindric_flows::runs::{Run, Worktree};
 use kindric_flows::service::{Service, World};
 use kindric_flows::step::Turn;
@@ -28,6 +29,9 @@ use serde::Deserialize;
 /// How long the service sleeps between two passes when no step ends: the schedules are read to
 /// the minute.
 const PASS: Duration = Duration::from_secs(20);
+
+/// GitHub's command, asked for the pull requests of the projects that workflows listen to.
+const GH_PROGRAM: &str = "gh";
 
 /// The program that starts an agent with an account.
 const ACCOUNTS_PROGRAM: &str = "kindric-accounts";
@@ -267,6 +271,10 @@ impl World for System {
 
     fn home(&self) -> Option<PathBuf> {
         self.paths.home().map(Path::to_path_buf)
+    }
+
+    fn open_pull_requests(&self, folder: &Path) -> Result<Vec<PullRequest>, String> {
+        event::open_pull_requests(GH_PROGRAM, folder)
     }
 }
 
