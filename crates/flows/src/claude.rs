@@ -53,7 +53,7 @@ pub fn command(
     writable: &Path,
     session: Option<&str>,
 ) -> Command {
-    let mut command = base_command(launcher, folder);
+    let mut command = base_command(launcher, folder, writable);
     command.args([
         "-p",
         "--output-format",
@@ -66,7 +66,6 @@ pub fn command(
     if let Some(session) = session {
         command.args(["--resume", session]);
     }
-    command.env(FOLDER_VARIABLE, writable);
     command
 }
 

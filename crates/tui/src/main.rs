@@ -36,8 +36,31 @@ pub enum AppEvent {
     Created(Result<(String, Launched), String>),
 }
 
+/// The hooks kindric gives the sessions kindric-accounts starts. A workflow's agent node gets them
+/// too, through its account, and they do nothing there: it asks no one and waits for no one. The
+/// guard stays, for git alone: a node of the workflow commits, not its agents.
+const SESSION_HOOKS: [&str; 9] = [
+    "unread",
+    "wait-message",
+    "away-hook",
+    "permission-hook",
+    "artifact-check",
+    "task-check",
+    "question-check",
+    "overview-start",
+    "manage-start",
+];
+
+/// Whether `args` run a session's hook that does nothing for a workflow's agent node.
+fn quiet(args: &[String], in_an_agent_node: bool) -> bool {
+    in_an_agent_node && args.len() == 1 && SESSION_HOOKS.contains(&args[0].as_str())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if quiet(&args, kindric_flows::agent::in_an_agent_node()) {
+        return ExitCode::SUCCESS;
+    }
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => run_ui(),
         ["mcp"] => mcp::run(None),
@@ -84,7 +107,7 @@ fn main() -> ExitCode {
         // The PreToolUse hook of the sessions kindric-accounts starts: refuses what a rule of the
         // user forbids and a program can tell (environment, decisions, git that writes, model servers).
         ["guard-hook"] => {
-            kindric_core::guard::run_hook();
+            kindric_core::guard::run_hook(kindric_flows::agent::in_an_agent_node());
             Ok(())
         },
         // The service of the workflows, with no window: started at login, runs until stopped.
@@ -180,4 +203,29 @@ fn spawn_input_reader(events: Sender<AppEvent>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn the_hooks_of_the_sessions_keep_quiet_in_an_agent_node_alone() {
+        for hook in SESSION_HOOKS {
+            assert!(quiet(&args(&[hook]), true), "{hook} in a node");
+            assert!(!quiet(&args(&[hook]), false), "{hook} in a session");
+        }
+        // The node's own hook and shell, and what a node runs on purpose, still work.
+        for words in [&["guard-hook"][..], &["flow-hook"], &["flow-shell", "-c", "ls"], &["mcp"], &["ask", "q", "c"], &[]] {
+            assert!(!quiet(&args(words), true), "{words:?}");
+        }
+        // Every hook a session gets is in the list.
+        for hook in USAGE.split(['[', '|', ']']).map(str::trim).filter(|word| word.ends_with("-hook") || word.ends_with("-check") || word.ends_with("-start")) {
+            assert!(SESSION_HOOKS.contains(&hook) || ["flow-hook", "guard-hook"].contains(&hook), "{hook} is not in SESSION_HOOKS");
+        }
+    }
 }

@@ -50,9 +50,16 @@ pub enum Ended {
     },
 }
 
-/// The agent's program with the account, in `folder`, talked to through pipes, with no console
-/// window: the agent's own arguments come after.
-pub(crate) fn base_command(launcher: &Launcher, folder: &Path) -> Command {
+/// Whether this process runs for a workflow's agent node: the hooks kindric gives the sessions
+/// (questions to the overview, its guard, its reminders) then do nothing, for a node never waits
+/// for the user and works only in its run's worktree.
+pub fn in_an_agent_node() -> bool {
+    std::env::var_os(FOLDER_VARIABLE).is_some()
+}
+
+/// The agent's program with the account, in `folder`, writing only in `writable`, talked to
+/// through pipes, with no console window: the agent's own arguments come after.
+pub(crate) fn base_command(launcher: &Launcher, folder: &Path, writable: &Path) -> Command {
     let mut command = Command::new(&launcher.program);
     command.args(&launcher.args);
     for variable in &launcher.env_remove {
@@ -60,6 +67,7 @@ pub(crate) fn base_command(launcher: &Launcher, folder: &Path) -> Command {
     }
     command
         .current_dir(folder)
+        .env(FOLDER_VARIABLE, writable)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

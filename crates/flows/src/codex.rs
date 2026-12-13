@@ -38,7 +38,7 @@ pub fn command(
     writable: &Path,
     session: Option<&str>,
 ) -> Command {
-    let mut command = base_command(launcher, folder);
+    let mut command = base_command(launcher, folder, writable);
     command.arg("exec");
     if let Some(session) = session {
         command.args(["resume", session]);
@@ -249,6 +249,13 @@ mod tests {
             command
                 .get_envs()
                 .any(|(name, value)| name == "CODEX_HOME" && value.is_none())
+        );
+        // The hooks of the account know they run for a node, and keep quiet.
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == crate::agent::FOLDER_VARIABLE
+                    && value == Some(writable.as_os_str()))
         );
         let fresh = super::command(&launcher, Path::new("/w"), writable, None);
         assert_eq!(

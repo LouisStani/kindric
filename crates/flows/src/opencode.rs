@@ -17,7 +17,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-use crate::agent::{Ended, FOLDER_VARIABLE, Launcher, base_command, tail, take_turn};
+use crate::agent::{Ended, Launcher, base_command, tail, take_turn};
 use crate::stop::Stop;
 
 /// The variable OpenCode reads its settings from, over every file of settings.
@@ -68,14 +68,12 @@ pub fn command(
     writable: &Path,
     session: Option<&str>,
 ) -> Command {
-    let mut command = base_command(launcher, folder);
+    let mut command = base_command(launcher, folder, writable);
     command.args(["run", "--standalone", "--format", "json"]);
     if let Some(session) = session {
         command.args(["--session", session]);
     }
-    command
-        .env(CONFIG_VARIABLE, settings(writable, shell))
-        .env(FOLDER_VARIABLE, writable);
+    command.env(CONFIG_VARIABLE, settings(writable, shell));
     command
 }
 
@@ -353,7 +351,7 @@ mod tests {
                 .and_then(|(_, value)| value?.to_str())
         };
         assert_eq!(env(CONFIG_VARIABLE), Some(settings.as_str()));
-        assert_eq!(env(FOLDER_VARIABLE), Some("/w"));
+        assert_eq!(env(crate::agent::FOLDER_VARIABLE), Some("/w"));
         let fresh = super::command(&launcher, None, writable, writable, None);
         assert_eq!(fresh.get_args().count(), 6);
     }

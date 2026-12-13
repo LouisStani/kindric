@@ -17,12 +17,15 @@ use crate::away::{self, SHELL_DEPTH, git_subcommand, program, shell_script, simp
 /// The tools of Claude Code that write the file they name.
 const FILE_WRITERS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
-/// What the guard knows of the session: where the memory and the home are, and whether the user
-/// is away from it (git is then left to `away-hook`, decision 249).
+/// What the guard knows of the session: where the memory and the home are, whether the user is
+/// away from it (git is then left to `away-hook`, decision 249), and whether it is a workflow's
+/// agent node, which may do anything in its run's worktree but write with git or start a model
+/// server.
 pub struct Guard {
     pub memory: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub away: bool,
+    pub node: bool,
 }
 
 impl Guard {
@@ -48,6 +51,23 @@ impl Guard {
             let Some((name, args)) = program(&words) else {
                 continue;
             };
+            if let Some(server) = model_server(name, args) {
+                return Some(format!(
+                    "Refused by kindric's guard: {server} is started only by its systemd unit, which loads one model at a time. \
+                     Start it with systemctl, or ask the user."
+                ));
+            }
+            if self.node {
+                if name == "git"
+                    && let Some(sub) = git_writes(args)
+                {
+                    return Some(format!(
+                        "Refused by kindric: `git {sub}` writes, and a workflow's agent leaves git to the workflow. \
+                         Leave your changes in the folder: a node of the workflow commits them."
+                    ));
+                }
+                continue;
+            }
             if matches!(name, "cd" | "pushd") {
                 cwd = args.iter().find(|arg| !arg.starts_with('-')).map(|dir| self.resolve(dir, cwd.as_deref()));
                 continue;
@@ -56,12 +76,6 @@ impl Guard {
                 return Some(format!(
                     "Refused by kindric's guard: {what} changes the environment (packages, tools or a virtual environment). \
                      Do not run it: give the user the exact command, they run it themselves."
-                ));
-            }
-            if let Some(server) = model_server(name, args) {
-                return Some(format!(
-                    "Refused by kindric's guard: {server} is started only by its systemd unit, which loads one model at a time. \
-                     Start it with systemctl, or ask the user."
                 ));
             }
             if name == "git"
@@ -302,9 +316,10 @@ fn is_away(input: &str) -> bool {
     away::default_root().ok().and_then(|root| away::until(&root, &session)).is_some_and(|until| until > away::now())
 }
 
-/// `kindric guard-hook`: reads Claude Code's input and prints the refusal. Nothing that goes wrong
-/// may disturb the session: it prints nothing then, and the tool runs.
-pub fn run_hook() {
+/// `kindric guard-hook`: reads Claude Code's input and prints the refusal; `node` says it runs for
+/// a workflow's agent node. Nothing that goes wrong may disturb the session: it prints nothing
+/// then, and the tool runs.
+pub fn run_hook(node: bool) {
     let mut input = String::new();
     if io::Read::read_to_string(&mut io::stdin(), &mut input).is_err() {
         return;
@@ -314,6 +329,7 @@ pub fn run_hook() {
         memory: paths.as_ref().and_then(|paths| Memory::default_root_for(paths).ok()),
         home: paths.as_ref().and_then(|paths| paths.home().map(Path::to_path_buf)),
         away: is_away(&input),
+        node,
     };
     if let Some(answer) = hook_answer(&guard, &input) {
         println!("{answer}");
@@ -333,7 +349,7 @@ mod tests {
     }
 
     fn guard(away: bool) -> Guard {
-        Guard { memory: None, home: None, away }
+        Guard { memory: None, home: None, away, node: false }
     }
 
     fn bash(command: &str) -> Value {
@@ -444,6 +460,20 @@ mod tests {
     }
 
     #[test]
+    fn a_workflow_agent_may_do_anything_in_its_worktree_but_write_with_git() {
+        let node = Guard { node: true, ..guard(false) };
+        for command in ["git commit -m x", "cd sub && git add -A", "git push", "git update-ref refs/heads/main HEAD"] {
+            assert!(refused(&node, command), "{command} is left to a node of the workflow");
+        }
+        let reason = node.command_refusal("git commit -m x", None).unwrap();
+        assert!(reason.contains("a node of the workflow commits them"), "{reason}");
+        for command in ["git status", "git diff", "pip install x", "npm install"] {
+            assert!(!refused(&node, command), "{command} is the sandbox's business in a node");
+        }
+        assert!(refused(&node, "ollama serve"), "a model server stays with its unit");
+    }
+
+    #[test]
     fn model_servers_start_only_through_their_unit() {
         let guard = guard(false);
         for command in ["ollama serve", "OLLAMA_MAX_LOADED_MODELS=1 nohup ollama serve", "llama-server -m x.gguf", "~/.local/bin/qwen4-server -c 4096"] {
@@ -462,7 +492,7 @@ mod tests {
         fs::create_dir_all(memory.join("projets/app/knowledge")).unwrap();
         fs::write(memory.join("projets/app/decisions/2026-12-08-1.md"), "decided").unwrap();
         fs::write(memory.join("projets/app/knowledge/note.md"), "note").unwrap();
-        let guard = Guard { memory: Some(memory), home: Some(root.clone()), away: false };
+        let guard = Guard { memory: Some(memory), home: Some(root.clone()), away: false, node: false };
         (root, guard)
     }
 
