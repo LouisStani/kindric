@@ -8,7 +8,8 @@ use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
@@ -16,10 +17,12 @@ use kindric_accounts::agent::{self as account_agent, Agent as AccountAgent};
 use kindric_accounts::secrets::{SystemVault, Vault};
 use kindric_accounts::usage::{self, Usage};
 use kindric_accounts::{Paths, launch, registry};
-use kindric_core::{accounts, mailbox, worktrees};
+use kindric_core::accounts::{SessionInfo, SessionState};
+use kindric_core::refresher::{self, Update};
+use kindric_core::{accounts, images, mailbox, worktrees};
 use kindric_flows::agent::{Ended, Launcher};
 use kindric_flows::blueprint::Agent;
-use kindric_flows::event::{self, PullRequest};
+use kindric_flows::event::{self, PullRequest, SessionTurn};
 use kindric_flows::runs::{Run, Worktree};
 use kindric_flows::service::{Service, World};
 use kindric_flows::step::Turn;
@@ -50,7 +53,7 @@ pub fn run() -> io::Result<()> {
     let kindric = std::env::current_exe()
         .map_err(|error| io::Error::other(format!("cannot tell where kindric is: {error}")))?;
     let shell = envelope(&root, &kindric);
-    let world = System { paths, data_dir, hook: hook_command(&kindric), shell };
+    let world = System { paths, data_dir, hook: hook_command(&kindric), shell, watch: Mutex::new(None) };
     let mut service = Service::new(root, Arc::new(world));
     let mut told = HashSet::new();
     loop {
@@ -202,6 +205,45 @@ struct System {
     data_dir: PathBuf,
     hook: String,
     shell: Option<PathBuf>,
+    /// The sessions, watched while a blueprint listens to the turns they finish.
+    watch: Mutex<Option<Watch>>,
+}
+
+/// The lists of sessions kindric's refresher gives, and the last one read.
+struct Watch {
+    updates: Receiver<Update>,
+    /// With whether `default` is Claude Code's own configuration.
+    sessions: Option<(Vec<SessionInfo>, bool)>,
+}
+
+/// The sessions of `after` that finished a turn since `before`: working, or waiting for an answer,
+/// then at rest. A session first seen at rest finished nothing here.
+fn turns_of(before: &[SessionInfo], after: &[SessionInfo]) -> Vec<SessionInfo> {
+    after
+        .iter()
+        .filter(|session| session.state != SessionState::Working && session.waiting_for.is_none())
+        .filter(|session| {
+            before.iter().any(|old| {
+                old.session_id == session.session_id && (old.state == SessionState::Working || old.waiting_for.is_some())
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+impl System {
+    fn session_turn(&self, session: SessionInfo, implicit_default: bool) -> SessionTurn {
+        let dir = accounts::dir_of(&self.paths, &session.account, implicit_default);
+        let reply = images::last_reply(session.agent, &dir, &session.session_id);
+        let short = session.short_id.as_deref().unwrap_or(&session.session_id);
+        SessionTurn {
+            key: format!("{}/{short}", session.account),
+            folder: PathBuf::from(&session.cwd),
+            session_id: session.session_id,
+            name: session.name,
+            reply,
+        }
+    }
 }
 
 impl World for System {
@@ -275,6 +317,32 @@ impl World for System {
 
     fn open_pull_requests(&self, folder: &Path) -> Result<Vec<PullRequest>, String> {
         event::open_pull_requests(GH_PROGRAM, folder)
+    }
+
+    fn turns_ended(&self, watch: bool) -> Vec<SessionTurn> {
+        let mut slot = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
+        if !watch {
+            // The refresher stops at its next list, which no one takes.
+            *slot = None;
+            return Vec::new();
+        }
+        let watching = slot.get_or_insert_with(|| {
+            let (sender, updates) = mpsc::channel();
+            refresher::spawn(false, move |update| sender.send(update).is_ok());
+            Watch { updates, sessions: None }
+        });
+        let mut ended = Vec::new();
+        for update in watching.updates.try_iter() {
+            let Ok((snapshot, _)) = update else {
+                continue;
+            };
+            if let Some((before, _)) = &watching.sessions {
+                ended.extend(turns_of(before, &snapshot.sessions).into_iter().map(|session| (session, snapshot.implicit_default)));
+            }
+            watching.sessions = Some((snapshot.sessions, snapshot.implicit_default));
+        }
+        drop(slot);
+        ended.into_iter().map(|(session, implicit_default)| self.session_turn(session, implicit_default)).collect()
     }
 }
 
@@ -400,5 +468,60 @@ mod tests {
             "the workflow b.json of kindric 1.0 was not taken: bad"
         ]);
         assert_eq!(import_lines(Err(io::Error::other("x"))), ["the workflows of kindric 1.0 were not taken: x"]);
+    }
+
+    fn session(id: &str, state: SessionState, waiting_for: Option<&str>) -> SessionInfo {
+        SessionInfo {
+            account: "louis".into(),
+            short_id: Some(format!("{id}-short")),
+            session_id: id.into(),
+            name: id.into(),
+            cwd: "/home/louis/web".into(),
+            state,
+            isolated: false,
+            progress: None,
+            tasks: None,
+            doing: None,
+            waiting_for: waiting_for.map(str::to_owned),
+            agent: AccountAgent::ClaudeCode,
+        }
+    }
+
+    #[test]
+    fn a_turn_ends_when_a_session_working_or_asking_comes_to_rest() {
+        let before = [
+            session("worked", SessionState::Working, None),
+            session("asked", SessionState::Waiting, Some("permission prompt")),
+            session("still", SessionState::Working, None),
+            session("rested", SessionState::Waiting, None),
+        ];
+        let after = [
+            session("worked", SessionState::Waiting, None),
+            session("asked", SessionState::Paused, None),
+            session("still", SessionState::Working, None),
+            session("rested", SessionState::Waiting, None),
+            session("new", SessionState::Waiting, None),
+        ];
+        let ended: Vec<String> = turns_of(&before, &after).into_iter().map(|session| session.session_id).collect();
+        assert_eq!(ended, ["worked", "asked"]);
+        assert!(turns_of(&after, &after).is_empty(), "each turn once");
+        let asking = [session("worked", SessionState::Waiting, Some("input needed"))];
+        assert!(turns_of(&before, &asking).is_empty(), "a question is not the end of a turn");
+    }
+
+    #[test]
+    fn a_turn_is_named_with_its_account_and_short_id() {
+        let folder = Folder::new("turn-name");
+        let system = System {
+            paths: paths_with_accounts(&folder.0),
+            data_dir: folder.0.clone(),
+            hook: String::new(),
+            shell: None,
+            watch: Mutex::new(None),
+        };
+        let turn = system.session_turn(session("abc", SessionState::Waiting, None), false);
+        assert_eq!(turn.key, "louis/abc-short");
+        assert_eq!(turn.folder, PathBuf::from("/home/louis/web"));
+        assert_eq!(turn.reply, "", "no transcript, no reply");
     }
 }

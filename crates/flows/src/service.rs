@@ -21,7 +21,7 @@ use crate::agent::Ended;
 use crate::blueprint::{Blueprint, Kind};
 use crate::check;
 use crate::engine;
-use crate::event::{self, Event, Listen, PullRequest, SeenPullRequests};
+use crate::event::{self, Event, Listen, PullRequest, SeenPullRequests, SessionTurn};
 use crate::files;
 use crate::runs::{self, End, Run, StartedBy, StepState, Worktree};
 use crate::schedule::{self, Due};
@@ -57,6 +57,9 @@ pub trait World: Send + Sync {
     /// The open pull requests of the repository in `folder`; Err says why they could not be
     /// listed, in a sentence the user can act on.
     fn open_pull_requests(&self, folder: &Path) -> Result<Vec<PullRequest>, String>;
+    /// The sessions that finished a turn since the last call, while `watch`; when not, the
+    /// sessions are not watched (it costs) and none is given.
+    fn turns_ended(&self, watch: bool) -> Vec<SessionTurn>;
 }
 
 /// The folder of a project as it is written: `~` and `~/…` read against `home`, anything else
@@ -175,6 +178,7 @@ impl Service {
             Ok((blueprints, _)) => {
                 self.start_scheduled(&blueprints, now, &mut problems);
                 self.start_on_pull_requests(&blueprints, now, &mut problems);
+                self.start_on_turns(&blueprints, &mut problems);
             }
             Err(error) => problems.push(format!("The blueprints could not be listed: {error}")),
         }
@@ -410,6 +414,52 @@ impl Service {
         }
     }
 
+    /// Starts a run for each session of a listened project that finished a turn: one whose folder
+    /// is the project's or inside it. The sessions of the runs start nothing.
+    fn start_on_turns(&mut self, blueprints: &[Blueprint], problems: &mut Vec<String>) {
+        let home = self.world.home();
+        let listening: Vec<(&Blueprint, &Listen, PathBuf)> = blueprints
+            .iter()
+            .flat_map(|blueprint| {
+                listeners(blueprint)
+                    .iter()
+                    .map(move |listen| (blueprint, listen))
+            })
+            .filter(|(_, listen)| listen.on == Event::SessionDone)
+            .map(|(blueprint, listen)| {
+                let folder = project_folder(&listen.project, home.as_deref());
+                (blueprint, listen, folder)
+            })
+            .collect();
+        let turns = self.world.turns_ended(!listening.is_empty());
+        if turns.is_empty() {
+            return;
+        }
+        let worktrees = self.root.join("worktrees");
+        let of_runs: HashSet<String> = runs::list(&self.root)
+            .map(|(all, _)| all)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|run| run.steps.into_iter().filter_map(|step| step.session))
+            .collect();
+        for turn in turns {
+            if turn.folder.starts_with(&worktrees) || of_runs.contains(&turn.session_id) {
+                continue;
+            }
+            for (blueprint, listen, folder) in &listening {
+                if turn.folder.starts_with(folder) {
+                    self.start_on_event(
+                        blueprint,
+                        listen,
+                        format!("session « {} » finished a turn", turn.name),
+                        turn.fields(),
+                        problems,
+                    );
+                }
+            }
+        }
+    }
+
     /// Starts `blueprint` for `listen`, on the event that `what` says and that gave `fields`.
     fn start_on_event(
         &mut self,
@@ -510,6 +560,8 @@ mod tests {
         panics: bool,
         pull_requests: Mutex<Result<Vec<PullRequest>, String>>,
         asked: Mutex<Vec<PathBuf>>,
+        turns_ended: Mutex<Vec<SessionTurn>>,
+        watched: Mutex<Vec<bool>>,
     }
 
     impl World for Fake {
@@ -559,6 +611,10 @@ mod tests {
             self.asked.lock().expect("asked").push(folder.to_path_buf());
             self.pull_requests.lock().expect("pull requests").clone()
         }
+        fn turns_ended(&self, watch: bool) -> Vec<SessionTurn> {
+            self.watched.lock().expect("watched").push(watch);
+            mem::take(&mut *self.turns_ended.lock().expect("turns ended"))
+        }
     }
 
     struct Folder(PathBuf);
@@ -587,6 +643,8 @@ mod tests {
             panics,
             pull_requests: Mutex::new(Ok(Vec::new())),
             asked: Mutex::new(Vec::new()),
+            turns_ended: Mutex::new(Vec::new()),
+            watched: Mutex::new(Vec::new()),
         })
     }
 
@@ -960,5 +1018,76 @@ mod tests {
         assert!(service.tick().is_empty());
         assert!(world.asked.lock().expect("asked").is_empty());
         assert!(!folder.0.join("events.json").exists());
+    }
+
+    fn turn(session_id: &str, folder: &str) -> SessionTurn {
+        SessionTurn {
+            session_id: session_id.into(),
+            key: format!("louis/{session_id}"),
+            name: format!("Session {session_id}"),
+            folder: PathBuf::from(folder),
+            reply: "Done.".into(),
+        }
+    }
+
+    #[test]
+    fn a_session_of_the_project_that_finished_a_turn_starts_one_run() {
+        let folder = Folder::new("turn");
+        let world = fake(false);
+        // Nothing listens: the sessions are not watched.
+        store::save(&folder.0, &blueprint(Vec::new())).expect("saved");
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        assert!(service.tick().is_empty());
+        let mut listening = blueprint(Vec::new());
+        listening.id = "listening".into();
+        let Kind::Start { inputs, events, .. } = &mut listening.nodes[0].kind else {
+            panic!("start first")
+        };
+        inputs.extend(["reply", "goal"].map(|name| Field {
+            name: name.into(),
+            description: String::new(),
+        }));
+        events.push(Listen {
+            on: Event::SessionDone,
+            project: "~/web".into(),
+            account: None,
+            values: [("goal".to_owned(), "check".to_owned())].into(),
+        });
+        store::save(&folder.0, &listening).expect("saved");
+        let run_folder = folder.0.join("worktrees").join("x").join("web");
+        *world.turns_ended.lock().expect("turns") = vec![
+            turn("in", "/home/louis/web/src"),
+            turn("out", "/home/louis/webshop"),
+            turn("run", &run_folder.display().to_string()),
+        ];
+        assert!(service.tick().is_empty());
+        assert_eq!(*world.watched.lock().expect("watched"), vec![false, true]);
+        let all = runs::list(&folder.0).expect("runs").0;
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            all[0].started_by,
+            StartedBy::Event {
+                what: "session « Session in » finished a turn".into()
+            }
+        );
+        assert_eq!(Path::new(&all[0].project), Path::new("/home/louis/web"));
+        assert_eq!(
+            all[0].values,
+            [
+                ("goal".to_owned(), "check".to_owned()),
+                ("reply".to_owned(), "Done.".to_owned())
+            ]
+            .into()
+        );
+        // The session of an agent of a run starts nothing.
+        let mut run = all[0].clone();
+        run.steps.push(crate::runs::Step {
+            session: Some("agent".into()),
+            ..run.steps[0].clone()
+        });
+        runs::save(&folder.0, &run).expect("saved");
+        *world.turns_ended.lock().expect("turns") = vec![turn("agent", "/home/louis/web")];
+        assert!(service.tick().is_empty());
+        assert_eq!(runs::list(&folder.0).expect("runs").0.len(), 1);
     }
 }

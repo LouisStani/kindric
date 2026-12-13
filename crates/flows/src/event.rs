@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,49 @@ impl PullRequest {
             ("title", self.title.clone()),
             ("branch", self.branch.clone()),
             ("url", self.url.clone()),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+    }
+}
+
+/// The longest reply of a session an event gives; the rest is cut.
+pub const REPLY_CHARS: usize = 4000;
+
+/// A session that finished a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTurn {
+    pub session_id: String,
+    /// `account/short id` (or `account/session id`), as kindric names it.
+    pub key: String,
+    pub name: String,
+    /// The folder it works in.
+    pub folder: PathBuf,
+    /// Its last reply.
+    pub reply: String,
+}
+
+impl SessionTurn {
+    /// The fields of `Event::SessionDone` for this turn.
+    pub fn fields(&self) -> BTreeMap<String, String> {
+        let reply = self.reply.trim();
+        let mut cut: String = reply.chars().take(REPLY_CHARS).collect();
+        if cut.len() < reply.len() {
+            cut.push_str(" […]");
+        }
+        let folder = self.folder.display().to_string();
+        let said = format!(
+            "Session « {} » ({}) finished a turn in {folder}. Its last reply:\n\n{}",
+            self.name,
+            self.key,
+            if cut.is_empty() { "(no text)" } else { &cut }
+        );
+        [
+            (SAID, said),
+            ("session", self.key.clone()),
+            ("folder", folder),
+            ("reply", cut),
         ]
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value))
@@ -317,5 +360,30 @@ mod tests {
         let gone = here.join("kindric-no-such-project");
         let nowhere = open_pull_requests("kindric-no-such-gh", &gone).unwrap_err();
         assert!(nowhere.contains("does not exist"), "{nowhere}");
+    }
+
+    #[test]
+    fn a_turn_says_who_finished_where_and_its_reply_cut() {
+        let turn = SessionTurn {
+            session_id: "abc".into(),
+            key: "louis/ab12".into(),
+            name: "Fix the build".into(),
+            folder: PathBuf::from("/home/louis/web"),
+            reply: format!("  {}é  ", "a".repeat(REPLY_CHARS)),
+        };
+        let fields = turn.fields();
+        assert_eq!(fields["session"], "louis/ab12");
+        assert_eq!(fields["folder"], "/home/louis/web");
+        assert_eq!(fields["reply"], format!("{} […]", "a".repeat(REPLY_CHARS)));
+        assert!(fields[SAID].starts_with(
+            "Session « Fix the build » (louis/ab12) finished a turn in /home/louis/web. \
+             Its last reply:\n\naaa"
+        ));
+        let silent = SessionTurn {
+            reply: " ".into(),
+            ..turn
+        };
+        assert!(silent.fields()[SAID].ends_with("Its last reply:\n\n(no text)"));
+        assert_eq!(silent.fields()["reply"], "");
     }
 }
