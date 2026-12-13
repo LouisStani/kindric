@@ -15,6 +15,7 @@ use crate::blueprint::{Blueprint, Field, Node, placeholders};
 use crate::engine::Outcome;
 use crate::exec::{fill, hide_console};
 use crate::runs::{Missing, Purpose};
+use crate::stop::Stop;
 
 /// The key of the JSON block that says what the agent lacks instead of giving its fields.
 pub const MISSING: &str = "missing";
@@ -66,22 +67,25 @@ pub(crate) fn base_command(launcher: &Launcher, folder: &Path) -> Command {
     command
 }
 
-/// Runs `command` (the agent `name`) with `message` on stdin until it ends, or until `stop` says
-/// so of a line it wrote, and reads how the turn ended with `read` (session, stdout, stderr).
+/// Runs `command` (the agent `name`) with `message` on stdin until it ends, until `enough` says
+/// so of a line it wrote, or until the run is stopped, and reads how the turn ended with `read`
+/// (session, stdout, stderr).
 pub(crate) fn take_turn(
     mut command: Command,
     name: &str,
     session: Option<&str>,
     message: &str,
     read: fn(Option<&str>, &[u8], &[u8]) -> Ended,
-    stop: fn(&[u8]) -> bool,
+    enough: fn(&[u8]) -> bool,
+    stop: &Stop,
 ) -> Ended {
     let broke = |message: String| Ended::Broke {
         session: session.map(str::to_owned),
         message,
     };
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    // Dropped at the end, once the agent was waited for.
+    let (mut child, _watched) = match stop.spawn(&mut command) {
+        Ok(started) => started,
         Err(error) => {
             return broke(format!(
                 "{name} could not start ({}): {error}",
@@ -109,7 +113,7 @@ pub(crate) fn take_turn(
             let start = stdout.len();
             match lines.read_until(b'\n', &mut stdout) {
                 Ok(0) => break,
-                Ok(_) if stop(&stdout[start..]) => {
+                Ok(_) if enough(&stdout[start..]) => {
                     // Already gone if it ended meanwhile.
                     let _ = child.kill();
                     break;

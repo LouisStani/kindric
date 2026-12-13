@@ -11,6 +11,7 @@ use crate::blueprint::{Agent, Branch, Kind, Node};
 use crate::engine::{self, Outcome};
 use crate::exec::{self, Secrets};
 use crate::runs::{Run, Step, StepState};
+use crate::stop::Stop;
 
 /// How long a step waits when its agent could not do its turn, before it tries again.
 pub const BROKE_WAIT_SECONDS: i64 = 5 * 60;
@@ -29,6 +30,8 @@ pub struct Turn<'a> {
     /// The node's session in this run, resumed.
     pub session: Option<&'a str>,
     pub message: &'a str,
+    /// Asked when the run is stopped: the agent is killed with all it started.
+    pub stop: &'a Stop,
 }
 
 /// What a step needs from the world, given by the service.
@@ -40,6 +43,8 @@ pub struct Context<'a> {
     pub reset_of: &'a dyn Fn(Option<&str>) -> Option<i64>,
     /// Seconds since the Unix epoch.
     pub now: &'a dyn Fn() -> i64,
+    /// The run's stop, that kills what its steps started.
+    pub stop: &'a Stop,
 }
 
 /// How a step ended.
@@ -83,9 +88,14 @@ pub fn run(run: &Run, index: usize, context: &Context) -> Done {
         } else {
             Branch::No
         }),
-        Kind::Command { command } => {
-            Outcome::Gave(run_command(node, command, &fields, context.secrets, folder))
-        }
+        Kind::Command { command } => Outcome::Gave(run_command(
+            node,
+            command,
+            &fields,
+            context.secrets,
+            folder,
+            context.stop,
+        )),
         Kind::Api { .. } => Outcome::Gave(match exec::request(node, &fields, context.secrets) {
             Ok(Some(request)) => exec::send(&request),
             Ok(None) => BTreeMap::new(),
@@ -153,12 +163,19 @@ fn run_command(
     fields: &BTreeMap<String, String>,
     secrets: Secrets,
     folder: &Path,
+    stop: &Stop,
 ) -> BTreeMap<String, String> {
     let mut command = match exec::command(text, &node.needs, fields, secrets, folder) {
         Ok(command) => command,
         Err(why) => return exec::could_not_run(node, &why),
     };
-    match command.output() {
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let output = stop
+        .spawn(&mut command)
+        .and_then(|(child, _watched)| child.wait_with_output());
+    match output {
         Ok(output) => exec::command_gives(output.status.code(), &output.stdout, &output.stderr),
         Err(error) => exec::could_not_run(
             node,
@@ -200,6 +217,7 @@ fn run_agent(
             writable,
             session,
             message,
+            stop: context.stop,
         })
     };
     let (session, reply) = match turn(session.as_deref(), &message) {
@@ -427,6 +445,7 @@ mod tests {
                     notify: &notify,
                     reset_of: &reset,
                     now: &now,
+                    stop: &Stop::default(),
                 },
             )
         }

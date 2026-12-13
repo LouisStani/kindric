@@ -5,7 +5,7 @@
 //!
 //! On disk, besides the runs: `<root>/schedules.json`, when each schedule was last looked at.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ use crate::files;
 use crate::runs::{self, End, Run, StartedBy, StepState, Worktree};
 use crate::schedule::{self, Due};
 use crate::step::{self, BROKE_WAIT_SECONDS, Context, Done, Turn};
+use crate::stop::Stop;
 use crate::store;
 
 /// What the service needs from the system.
@@ -100,6 +101,8 @@ pub struct Service {
     receiver: Receiver<StepEnd>,
     /// Steps that ended and are not recorded yet.
     ended: Vec<StepEnd>,
+    /// The stop of each run with a step on a thread.
+    stops: HashMap<String, Stop>,
 }
 
 impl Service {
@@ -113,6 +116,7 @@ impl Service {
             sender,
             receiver,
             ended: Vec::new(),
+            stops: HashMap::new(),
         }
     }
 
@@ -172,13 +176,22 @@ impl Service {
         for (id, index, done) in mem::take(&mut self.ended) {
             self.running.remove(&(id.clone(), index));
             let recorded = runs::load(&self.root, &id).and_then(|mut run| {
-                step::record(&mut run, index, now, done);
+                if run.is_going() {
+                    step::record(&mut run, index, now, done);
+                } else {
+                    // Cut by the stop: only its agent's session is kept, to read its thread.
+                    let (Done::Ended { session, .. } | Done::Wait { session, .. }) = done;
+                    if let (Some(step), Some(session)) = (run.steps.get_mut(index), session) {
+                        step.session = Some(session);
+                    }
+                }
                 runs::save(&self.root, &run)
             });
             if let Err(error) = recorded {
                 problems.push(format!("The end of a step of {id} was not kept: {error}"));
             }
         }
+        self.stop_asked(now, &mut problems);
         match store::list(&self.root) {
             Ok((blueprints, _)) => {
                 self.start_scheduled(&blueprints, now, &mut problems);
@@ -210,7 +223,49 @@ impl Service {
             ),
             Err(error) => problems.push(format!("The old runs were not removed: {error}")),
         }
+        let running = &self.running;
+        self.stops
+            .retain(|id, _| running.iter().any(|(run, _)| run == id));
         problems
+    }
+
+    /// Stops the runs a stop was asked for: what their steps started is killed, the steps cut
+    /// and those waiting end as stopped, and so does the run. Its worktree stays, to look at.
+    fn stop_asked(&mut self, now: i64, problems: &mut Vec<String>) {
+        let asked = match runs::stops_asked(&self.root) {
+            Ok(asked) => asked,
+            Err(error) => {
+                problems.push(format!("The stops asked could not be read: {error}"));
+                return;
+            }
+        };
+        for (id, file) in asked {
+            if let Some(stop) = self.stops.get(&id) {
+                stop.ask();
+            }
+            let stopped = runs::load(&self.root, &id).and_then(|mut run| {
+                if !run.is_going() {
+                    return Ok(());
+                }
+                for step in &mut run.steps {
+                    if matches!(step.state, StepState::Running | StepState::Waiting { .. }) {
+                        step.state = StepState::Stopped { at: now };
+                    }
+                }
+                run.ended = Some(runs::Ended {
+                    at: now,
+                    end: End::Stopped,
+                });
+                runs::save(&self.root, &run)
+            });
+            // A run gone or unreadable is not stopped again at each pass.
+            if let Err(error) = stopped {
+                problems.push(format!("The run {id} could not be stopped: {error}"));
+            }
+            if let Err(error) = files::remove(&file) {
+                problems.push(format!("The stop of {id} stays asked: {error}"));
+            }
+        }
     }
 
     /// Starts the steps of `run` that wait no more, those cut by a stop, and the nodes ready;
@@ -269,6 +324,7 @@ impl Service {
             now: world.now(),
         };
         let run = run.clone();
+        let stop = self.stops.entry(run.id.clone()).or_default().clone();
         let spawned = thread::Builder::new()
             .name(format!("flow {} {index}", run.id))
             .spawn(move || {
@@ -287,6 +343,7 @@ impl Service {
                         notify: &notify,
                         reset_of: &reset_of,
                         now: &now,
+                        stop: &stop,
                     },
                 ));
             });
@@ -742,6 +799,53 @@ mod tests {
                 edge("agent", "tell"),
             ],
         }
+    }
+
+    #[test]
+    fn a_stopped_run_kills_what_its_steps_started_and_ends() {
+        let root = Folder::new("stop");
+        let mut service = Service::new(root.0.clone(), fake(false));
+        let mut slow = blueprint(Vec::new());
+        // sh and PowerShell both know it.
+        slow.nodes[1].kind = Kind::Command {
+            command: "sleep 30".into(),
+        };
+        let id = service.start(&slow, by_hand(&root.0)).expect("started");
+        let sleeping = |run: &Run| {
+            run.steps
+                .iter()
+                .any(|step| step.node == "say" && step.state == StepState::Running)
+        };
+        let begun = std::time::Instant::now();
+        while !(sleeping(&runs::load(&root.0, &id).expect("run")) && service.running() == 1) {
+            assert!(
+                begun.elapsed() < Duration::from_secs(10),
+                "the command starts"
+            );
+            assert!(service.tick().is_empty());
+            service.wait(Duration::from_millis(50));
+        }
+        runs::ask_stop(&root.0, &id).expect("asked");
+        let asked = std::time::Instant::now();
+        assert!(service.tick().is_empty());
+        let stopped = |run: &Run| {
+            assert_eq!(run.ended.map(|ended| ended.end), Some(End::Stopped));
+            let say = run.last_step("say").expect("say");
+            assert_eq!(say.state, StepState::Stopped { at: MIDNIGHT });
+            assert!(run.last_step("agent").is_none());
+        };
+        stopped(&runs::load(&root.0, &id).expect("run"));
+        while service.running() > 0 {
+            assert!(
+                asked.elapsed() < Duration::from_secs(10),
+                "the command is killed"
+            );
+            service.wait(Duration::from_millis(50));
+            assert!(service.tick().is_empty());
+        }
+        stopped(&runs::load(&root.0, &id).expect("run"));
+        assert!(runs::stops_asked(&root.0).expect("stops").is_empty());
+        assert!(runs::ask_stop(&root.0, &id).is_err(), "it already ended");
     }
 
     #[test]

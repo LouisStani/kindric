@@ -20,4 +20,5 @@ pub mod schedule;
 pub mod service;
 pub mod shell;
 pub mod step;
+pub mod stop;
 pub mod store;

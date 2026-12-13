@@ -269,9 +269,9 @@ impl World for System {
             Err(message) => return broke(message),
         };
         match agent {
-            Agent::ClaudeCode => claude::turn(&launcher, &self.hook, turn.folder, turn.writable, turn.session, turn.message),
-            Agent::Codex => codex::turn(&launcher, turn.folder, turn.writable, turn.session, turn.message),
-            Agent::OpenCode => opencode::turn(&launcher, self.shell.as_deref(), turn.folder, turn.writable, turn.session, turn.message),
+            Agent::ClaudeCode => claude::turn(&launcher, &self.hook, turn.folder, turn.writable, turn.session, turn.message, turn.stop),
+            Agent::Codex => codex::turn(&launcher, turn.folder, turn.writable, turn.session, turn.message, turn.stop),
+            Agent::OpenCode => opencode::turn(&launcher, self.shell.as_deref(), turn.folder, turn.writable, turn.session, turn.message, turn.stop),
         }
     }
 

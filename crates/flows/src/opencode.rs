@@ -18,6 +18,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::agent::{Ended, FOLDER_VARIABLE, Launcher, base_command, tail, take_turn};
+use crate::stop::Stop;
 
 /// The variable OpenCode reads its settings from, over every file of settings.
 pub const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
@@ -87,6 +88,7 @@ pub fn turn(
     writable: &Path,
     session: Option<&str>,
     message: &str,
+    stop: &Stop,
 ) -> Ended {
     if let Some(shell) = shell.filter(|shell| !shell.is_file()) {
         return Ended::Broke {
@@ -98,7 +100,15 @@ pub fn turn(
         };
     }
     let command = command(launcher, shell, folder, writable, session);
-    take_turn(command, "OpenCode", session, message, read_output, gives_up)
+    take_turn(
+        command,
+        "OpenCode",
+        session,
+        message,
+        read_output,
+        gives_up,
+        stop,
+    )
 }
 
 /// Whether OpenCode is retrying for so long that the turn is to be stopped.
@@ -389,7 +399,15 @@ mod tests {
         };
         let message = "-- line one\n```json\n{}\n```";
         assert_eq!(
-            turn(&launcher, None, &folder, &folder, None, message),
+            turn(
+                &launcher,
+                None,
+                &folder,
+                &folder,
+                None,
+                message,
+                &Stop::default()
+            ),
             Ended::Replied {
                 session: "ses_1".into(),
                 reply: "ok".into()
@@ -429,7 +447,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         assert!(matches!(
-            turn(&launcher, None, &folder, &folder, None, "go"),
+            turn(&launcher, None, &folder, &folder, None, "go", &Stop::default()),
             Ended::Limited { session: Some(s), .. } if s == "ses_1"
         ));
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
@@ -447,7 +465,7 @@ mod tests {
         let folder = std::env::temp_dir();
         let shell = folder.join("kindric-flows-no-such-shell");
         assert!(matches!(
-            turn(&launcher, Some(&shell), &folder, &folder, None, "go"),
+            turn(&launcher, Some(&shell), &folder, &folder, None, "go", &Stop::default()),
             Ended::Broke { message, .. } if message.contains("kindric-flows-no-such-shell")
         ));
     }
@@ -461,7 +479,7 @@ mod tests {
         };
         let folder = std::env::temp_dir();
         assert!(matches!(
-            turn(&launcher, None, &folder, &folder, Some("ses_1"), "go"),
+            turn(&launcher, None, &folder, &folder, Some("ses_1"), "go", &Stop::default()),
             Ended::Broke { session: Some(s), message } if s == "ses_1" && message.contains("could not start")
         ));
     }

@@ -159,6 +159,10 @@ pub enum StepState {
         #[serde(default)]
         seq: u64,
     },
+    /// Cut by a stop of the run, at `at`.
+    Stopped {
+        at: i64,
+    },
 }
 
 impl Run {
@@ -219,6 +223,31 @@ fn run_file(root: &Path, id: &str) -> io::Result<PathBuf> {
         ));
     }
     Ok(runs_dir(root).join(format!("{id}.json")))
+}
+
+fn stops_dir(root: &Path) -> PathBuf {
+    root.join("stops")
+}
+
+/// Asks the service to stop the run `id`: at its next pass it kills what the run's steps started
+/// and ends the run. Asking twice changes nothing.
+pub fn ask_stop(root: &Path, id: &str) -> io::Result<()> {
+    let run = load(root, id)?;
+    if !run.is_going() {
+        return Err(io::Error::other(format!("The run {id} already ended.")));
+    }
+    files::write_json(&stops_dir(root).join(format!("{id}.json")), &())
+}
+
+/// The runs a stop was asked for, and each one's file, to remove once it is stopped.
+pub fn stops_asked(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    Ok(files::json_files(&stops_dir(root))?
+        .into_iter()
+        .filter_map(|file| {
+            let id = file.file_stem()?.to_str()?.to_owned();
+            Some((id, file))
+        })
+        .collect())
 }
 
 /// The branches of the runs' worktrees start with this.

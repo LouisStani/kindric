@@ -15,6 +15,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::agent::{Ended, Launcher, base_command, never_stop, tail, take_turn};
+use crate::stop::Stop;
 
 /// The only permission mode of an agent node: nothing to grant, as no one would answer.
 pub const PERMISSION_MODE: &str = "bypassPermissions";
@@ -77,6 +78,7 @@ pub fn turn(
     writable: &Path,
     session: Option<&str>,
     message: &str,
+    stop: &Stop,
 ) -> Ended {
     let command = command(launcher, hook, folder, writable, session);
     take_turn(
@@ -86,6 +88,7 @@ pub fn turn(
         message,
         read_output,
         never_stop,
+        stop,
     )
 }
 
@@ -338,7 +341,15 @@ mod tests {
         };
         let message = "-- line one\n```json\n{}\n```";
         assert_eq!(
-            turn(&launcher, "", &folder, &folder, None, message),
+            turn(
+                &launcher,
+                "",
+                &folder,
+                &folder,
+                None,
+                message,
+                &Stop::default()
+            ),
             Ended::Replied {
                 session: "s1".into(),
                 reply: "ok".into()
@@ -365,7 +376,15 @@ mod tests {
             env_remove: Vec::new(),
         };
         let temp = std::env::temp_dir();
-        let ended = turn(&launcher, "", &temp, &temp, Some("s"), "hi");
+        let ended = turn(
+            &launcher,
+            "",
+            &temp,
+            &temp,
+            Some("s"),
+            "hi",
+            &Stop::default(),
+        );
         assert!(
             matches!(&ended, Ended::Broke { session: Some(s), message } if s == "s" && message.contains("could not start")),
             "{ended:?}"
