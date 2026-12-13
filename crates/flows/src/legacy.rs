@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::blueprint::{
     Agent, Blueprint, Branch, Edge, Field, Kind, Method, Need, Node, Op, Test, placeholders,
 };
+use crate::event::{Event, Listen};
 use crate::exec::env_name;
 use crate::schedule::{Missed, Schedule, When};
 use crate::{files, store};
@@ -841,7 +842,7 @@ fn convert(
         .map(|block| convert.ids[block].clone())
         .collect();
     let mut schedules = Vec::new();
-    let events = Vec::new();
+    let mut events = Vec::new();
     let mut values = BTreeMap::new();
     match &workflow.schedule {
         Some(old::Schedule::Every {
@@ -867,9 +868,31 @@ fn convert(
                 )),
             }
         }
-        Some(old::Schedule::On { on }) => convert.notes.push(format!(
-            "It started on the event « {on} », which blueprints do not take yet: launch it by hand or on a schedule meanwhile."
-        )),
+        Some(old::Schedule::On { on }) => {
+            // 1.0 listened to the sessions of all its folders, and to the pull requests of the
+            // first.
+            let (event, listened) = match on.as_str() {
+                "session_done" => (Some(Event::SessionDone), folders.as_slice()),
+                "pr_opened" => (Some(Event::PrOpened), &folders[..folders.len().min(1)]),
+                _ => (None, &[][..]),
+            };
+            match event {
+                Some(_) if listened.is_empty() => convert.notes.push(format!(
+                    "It started on the event « {on} », with no folder to listen to: give the event a project."
+                )),
+                Some(event) => {
+                    events.extend(listened.iter().map(|project| Listen {
+                        on: event,
+                        project: project.clone(),
+                        account: None,
+                        values: BTreeMap::new(),
+                    }));
+                }
+                None => convert.notes.push(format!(
+                    "It started on the event « {on} », which kindric does not know: launch it by hand or on a schedule."
+                )),
+            }
+        }
         None => {}
     }
     let first = nodes.iter().find(|node| entries.first() == Some(&node.id));
@@ -1279,5 +1302,52 @@ mod tests {
         let data = std::env::temp_dir().join(format!("kindric-legacy-none-{}", std::process::id()));
         assert_eq!(import(&data, &|_| None).expect("import"), Vec::new());
         assert!(!data.exists());
+    }
+
+    fn on_event(on: &str) -> Blueprint {
+        let text = REVIEW.replace(
+            r#""schedule": {"every_minutes": 60, "input": "the last commit"}"#,
+            &format!(r#""schedule": {{"on": "{on}"}}"#),
+        );
+        let workflow: old::Workflow = serde_json::from_str(&text).expect("1.0 workflow");
+        convert(&workflow, "review-fix", "review-fix.json", &|_| None)
+    }
+
+    fn events_of(blueprint: &Blueprint) -> Vec<(Event, String)> {
+        let Kind::Start {
+            events, schedules, ..
+        } = &blueprint.nodes[0].kind
+        else {
+            panic!("start");
+        };
+        assert!(schedules.is_empty());
+        events
+            .iter()
+            .map(|listen| (listen.on, listen.project.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_workflow_started_by_an_event_keeps_it() {
+        let session = on_event("session_done");
+        assert_eq!(
+            events_of(&session),
+            [(Event::SessionDone, "~/p".to_owned())]
+        );
+        assert!(check(&session).is_empty(), "{:?}", check(&session));
+        assert!(!session.description.contains("event"));
+        let pull_request = on_event("pr_opened");
+        assert_eq!(
+            events_of(&pull_request),
+            [(Event::PrOpened, "~/p".to_owned())]
+        );
+        assert!(check(&pull_request).is_empty());
+        let unknown = on_event("tag_pushed");
+        assert!(events_of(&unknown).is_empty());
+        assert!(
+            unknown
+                .description
+                .contains("It started on the event « tag_pushed », which kindric does not know")
+        );
     }
 }
