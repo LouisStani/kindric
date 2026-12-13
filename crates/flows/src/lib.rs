@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod blueprint;
 pub mod check;
+pub mod claude;
 pub mod engine;
 pub mod exec;
 mod files;
