@@ -19,7 +19,8 @@ use kindric_accounts::usage::{self, Usage};
 use kindric_accounts::{Paths, launch, registry};
 use kindric_core::accounts::{SessionInfo, SessionState};
 use kindric_core::refresher::{self, Update};
-use kindric_core::{accounts, images, mailbox, worktrees};
+use kindric_core::worktrees::{self, StartAt};
+use kindric_core::{accounts, images, mailbox};
 use kindric_flows::agent::{Ended, Launcher};
 use kindric_flows::blueprint::Agent;
 use kindric_flows::event::{self, PullRequest, SessionTurn};
@@ -286,8 +287,18 @@ impl World for System {
         SystemVault.get(&exec::secret_key(name))
     }
 
-    fn add_worktree(&self, project: &Path, path: &Path, branch: &str) -> Result<Option<Worktree>, String> {
-        Ok(worktrees::add(project, path, branch)?.map(|added| Worktree {
+    fn add_worktree(
+        &self,
+        project: &Path,
+        path: &Path,
+        branch: &str,
+        pull_request: Option<&PullRequest>,
+    ) -> Result<Option<Worktree>, String> {
+        let start = match pull_request {
+            Some(pr) => StartAt::PullRequest { number: pr.number, url: &pr.url },
+            None => StartAt::Head,
+        };
+        Ok(worktrees::add(project, path, branch, start)?.map(|added| Worktree {
             path: added.path.to_string_lossy().into_owned(),
             folder: added.folder.to_string_lossy().into_owned(),
             branch: added.branch,

@@ -40,13 +40,14 @@ pub trait World: Send + Sync {
     /// When the account's limit resets, in seconds since the Unix epoch, when it is known.
     fn reset_of(&self, account: Option<&str>) -> Option<i64>;
     fn secret(&self, name: &str) -> io::Result<Option<String>>;
-    /// Makes the run's worktree of `project` at `path`, on the new branch `branch`; none when
-    /// the project is in no git repository.
+    /// Makes the run's worktree of `project` at `path`, on the new branch `branch`, from the last
+    /// commit or from the head of `pull_request`; none when the project is in no git repository.
     fn add_worktree(
         &self,
         project: &Path,
         path: &Path,
         branch: &str,
+        pull_request: Option<&PullRequest>,
     ) -> Result<Option<Worktree>, String>;
     /// Removes what a run removed for its age left: its worktree.
     fn remove_worktree(&self, run: &Run) -> Result<(), String>;
@@ -83,6 +84,8 @@ pub struct NewRun {
     pub started_by: StartedBy,
     /// Values of the Start node's inputs.
     pub values: BTreeMap<String, String>,
+    /// The pull request that started it: its worktree starts at its head.
+    pub pull_request: Option<PullRequest>,
 }
 
 /// How a step on its thread ended: run id, step index, how.
@@ -128,7 +131,9 @@ impl Service {
             .map_err(|error| format!("No id could be made for the run: {error}"))?;
         let (path, branch) = runs::worktree_place(&self.root, &id);
         let project = project_folder(&new.project, self.world.home().as_deref());
-        let worktree = self.world.add_worktree(&project, &path, &branch)?;
+        let worktree =
+            self.world
+                .add_worktree(&project, &path, &branch, new.pull_request.as_ref())?;
         let run = Run {
             id,
             blueprint: blueprint.clone(),
@@ -324,6 +329,7 @@ impl Service {
                     node_accounts: BTreeMap::new(),
                     started_by: StartedBy::Schedule { late },
                     values: schedule.values.clone(),
+                    pull_request: None,
                 };
                 if let Err(why) = self.start(blueprint, new) {
                     let title = format!("« {} » did not start", blueprint.name);
@@ -404,6 +410,7 @@ impl Service {
                         listen,
                         format!("pull request #{} opened: {}", pr.number, pr.title),
                         pr.fields(),
+                        Some(pr),
                         problems,
                     );
                 }
@@ -453,6 +460,7 @@ impl Service {
                         listen,
                         format!("session « {} » finished a turn", turn.name),
                         turn.fields(),
+                        None,
                         problems,
                     );
                 }
@@ -467,6 +475,7 @@ impl Service {
         listen: &Listen,
         what: String,
         fields: BTreeMap<String, String>,
+        pull_request: Option<&PullRequest>,
         problems: &mut Vec<String>,
     ) {
         let inputs = start_inputs(blueprint);
@@ -476,6 +485,7 @@ impl Service {
             node_accounts: BTreeMap::new(),
             started_by: StartedBy::Event { what },
             values: event::values(listen, fields, &inputs),
+            pull_request: pull_request.cloned(),
         };
         if let Err(why) = self.start(blueprint, new) {
             let title = format!("« {} » did not start", blueprint.name);
@@ -562,6 +572,8 @@ mod tests {
         asked: Mutex<Vec<PathBuf>>,
         turns_ended: Mutex<Vec<SessionTurn>>,
         watched: Mutex<Vec<bool>>,
+        /// The pull request each worktree was asked from.
+        from: Mutex<Vec<Option<u64>>>,
     }
 
     impl World for Fake {
@@ -595,7 +607,17 @@ mod tests {
         fn secret(&self, _: &str) -> io::Result<Option<String>> {
             Ok(None)
         }
-        fn add_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<Option<Worktree>, String> {
+        fn add_worktree(
+            &self,
+            _: &Path,
+            _: &Path,
+            _: &str,
+            pull_request: Option<&PullRequest>,
+        ) -> Result<Option<Worktree>, String> {
+            self.from
+                .lock()
+                .expect("from")
+                .push(pull_request.map(|pr| pr.number));
             Ok(None)
         }
         fn remove_worktree(&self, _: &Run) -> Result<(), String> {
@@ -645,6 +667,7 @@ mod tests {
             asked: Mutex::new(Vec::new()),
             turns_ended: Mutex::new(Vec::new()),
             watched: Mutex::new(Vec::new()),
+            from: Mutex::new(Vec::new()),
         })
     }
 
@@ -753,6 +776,7 @@ mod tests {
             node_accounts: BTreeMap::new(),
             started_by: StartedBy::Hand,
             values: BTreeMap::new(),
+            pull_request: None,
         }
     }
 
@@ -965,6 +989,7 @@ mod tests {
         );
         assert_eq!(all[0].account.as_deref(), Some("pro"));
         assert_eq!(Path::new(&all[0].project), Path::new("/home/louis/api"));
+        assert_eq!(*world.from.lock().expect("from"), [Some(2)]);
         assert_eq!(
             all[0].values,
             [
