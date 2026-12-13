@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::blueprint::{Blueprint, Kind};
 use crate::check;
 use crate::files::{self, failed};
-use crate::runs::{self, StartedBy};
+use crate::runs::{self, End, Run, StartedBy, Step};
 use crate::store::Unreadable;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,6 +162,96 @@ pub fn is_waiting(root: &Path, id: &str) -> bool {
     crate::blueprint::is_valid_id(id) && file(root, id).exists()
 }
 
+/// A message to the session that launched a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub session: String,
+    /// Stands for the sender: the run's id.
+    pub from: String,
+    /// The sender's title: the workflow's name.
+    pub title: String,
+    pub account: Option<String>,
+    pub text: String,
+}
+
+/// Each value at most this long in the message; `read_run` gives it whole.
+const VALUE_CHARS: usize = 600;
+/// The values together at most this long.
+const VALUES_CHARS: usize = 6000;
+
+fn cut(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn told(run: &Run, text: String) -> Option<Told> {
+    let StartedBy::Session { session } = &run.started_by else {
+        return None;
+    };
+    Some(Told {
+        session: session.clone(),
+        from: run.id.clone(),
+        title: format!("workflow « {} »", run.blueprint.name),
+        account: run.account.clone(),
+        text,
+    })
+}
+
+/// What the session that launched `run` is told when it ended: how, and the fields of the last
+/// pass of each node. None when no session launched it or it has not ended.
+pub fn result(run: &Run) -> Option<Told> {
+    let ended = run.ended?;
+    let how = match ended.end {
+        End::Finished => "finished",
+        End::Stopped => "was stopped",
+    };
+    let mut text = format!("The run {} of « {} » {how}.", run.id, run.blueprint.name);
+    let mut last: Vec<&Step> = Vec::new();
+    for step in &run.steps {
+        match last.iter_mut().find(|kept| kept.node == step.node) {
+            Some(kept) => *kept = step,
+            None => last.push(step),
+        }
+    }
+    let mut room = VALUES_CHARS;
+    let mut cut_any = false;
+    for step in last.iter().filter(|step| !step.gives.is_empty()) {
+        text.push_str(&format!("\n{}:", step.node));
+        for (name, value) in &step.gives {
+            let shown = cut(value, VALUE_CHARS.min(room));
+            cut_any |= shown.len() < value.len();
+            room = room.saturating_sub(shown.chars().count());
+            text.push_str(&format!("\n  {name}: {shown}"));
+        }
+    }
+    if cut_any {
+        text.push_str(&format!(
+            "\nSome values are cut: read_run {} gives them whole.",
+            run.id
+        ));
+    }
+    told(run, text)
+}
+
+/// What the session that asked `run_id` is told when it could not start.
+pub fn not_started(run_id: &str, launch: &Launch, why: &str) -> Option<Told> {
+    let StartedBy::Session { session } = &launch.started_by else {
+        return None;
+    };
+    Some(Told {
+        session: session.clone(),
+        from: run_id.to_owned(),
+        title: format!("workflow « {} »", launch.blueprint.name),
+        account: launch.account.clone(),
+        text: format!(
+            "The run {run_id} of « {} » could not start: {why}",
+            launch.blueprint.name
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +327,77 @@ mod tests {
             fs::read_dir(launches_dir(&folder.0)).expect("dir").count(),
             2
         );
+    }
+
+    #[test]
+    fn the_session_is_told_how_its_run_ended_and_what_its_nodes_gave() {
+        let mut run = Run {
+            id: "triage-100".into(),
+            blueprint: launch(Path::new("/p")).blueprint,
+            project: "/p".into(),
+            account: Some("louis".into()),
+            node_accounts: BTreeMap::new(),
+            started_by: StartedBy::Session {
+                session: "s1".into(),
+            },
+            values: BTreeMap::new(),
+            started: 100,
+            ended: None,
+            worktree: None,
+            steps: Vec::new(),
+        };
+        assert_eq!(result(&run), None, "not ended");
+        let step = |node: &str, gives: &[(&str, &str)]| Step {
+            node: node.into(),
+            pass: 1,
+            started: 100,
+            seq: 0,
+            state: crate::runs::StepState::Done { at: 101, seq: 0 },
+            gives: gives
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into()))
+                .collect(),
+            session: None,
+            account: None,
+            purpose: Default::default(),
+            branch: None,
+            missing: None,
+        };
+        let long = "x".repeat(VALUE_CHARS + 5);
+        run.steps = vec![
+            step("start", &[("issue", "42")]),
+            step("fix", &[("summary", "first")]),
+            step("tell", &[]),
+            step("fix", &[("summary", "second"), ("log", &long)]),
+        ];
+        run.ended = Some(crate::runs::Ended {
+            at: 200,
+            end: End::Finished,
+        });
+        let told = result(&run).expect("told");
+        assert_eq!(
+            (told.session.as_str(), told.from.as_str()),
+            ("s1", "triage-100")
+        );
+        assert_eq!(told.title, "workflow « Triage »");
+        let shown = format!("x{}…", "x".repeat(VALUE_CHARS - 1));
+        assert_eq!(
+            told.text,
+            format!(
+                "The run triage-100 of « Triage » finished.\nstart:\n  issue: 42\nfix:\n  log: {shown}\n  summary: second\nSome values are cut: read_run triage-100 gives them whole."
+            )
+        );
+        run.ended = Some(crate::runs::Ended {
+            at: 200,
+            end: End::Stopped,
+        });
+        run.steps.clear();
+        assert_eq!(
+            result(&run).expect("told").text,
+            "The run triage-100 of « Triage » was stopped."
+        );
+        run.started_by = StartedBy::Hand;
+        assert_eq!(result(&run), None, "no session to tell");
     }
 
     #[test]

@@ -65,6 +65,8 @@ pub trait World: Send + Sync {
     /// The sessions that finished a turn since the last call, while `watch`; when not, the
     /// sessions are not watched (it costs) and none is given.
     fn turns_ended(&self, watch: bool) -> Vec<SessionTurn>;
+    /// Sends `told` to its session through kindric's messaging.
+    fn tell(&self, told: &launch::Told) -> Result<(), String>;
 }
 
 /// The folder of a project as it is written: `~` and `~/…` read against `home`, anything else
@@ -269,22 +271,35 @@ impl Service {
                     .map_or(Ok(()), |problem| Err(problem.clone()))
                     .and_then(|()| {
                         let new = NewRun {
-                            project: asked.project,
-                            account: asked.account,
-                            node_accounts: asked.node_accounts,
-                            started_by: asked.started_by,
-                            values: asked.values,
+                            project: asked.project.clone(),
+                            account: asked.account.clone(),
+                            node_accounts: asked.node_accounts.clone(),
+                            started_by: asked.started_by.clone(),
+                            values: asked.values.clone(),
                             pull_request: None,
                         };
                         self.start_as(id.clone(), &asked.blueprint, new)
                     });
                 if let Err(why) = started {
+                    if let Some(told) = launch::not_started(&id, &asked, &why) {
+                        self.tell(&told, problems);
+                    }
                     problems.push(format!("The run {id} could not start: {why}"));
                 }
             }
             if let Err(error) = files::remove(&file) {
                 problems.push(format!("The launch of {id} stays asked: {error}"));
             }
+        }
+    }
+
+    /// Tells a session how the run it launched went; said when it cannot be told.
+    fn tell(&self, told: &launch::Told, problems: &mut Vec<String>) {
+        if let Err(error) = self.world.tell(told) {
+            problems.push(format!(
+                "The session {} was not told how {} went: {error}",
+                told.session, told.from
+            ));
         }
     }
 
@@ -304,7 +319,7 @@ impl Service {
             }
             let stopped = runs::load(&self.root, &id).and_then(|mut run| {
                 if !run.is_going() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 for step in &mut run.steps {
                     if matches!(step.state, StepState::Running | StepState::Waiting { .. }) {
@@ -315,9 +330,13 @@ impl Service {
                     at: now,
                     end: End::Stopped,
                 });
-                runs::save(&self.root, &run)
+                runs::save(&self.root, &run)?;
+                Ok(launch::result(&run))
             });
             // A run gone or unreadable is not stopped again at each pass.
+            if let Ok(Some(told)) = &stopped {
+                self.tell(told, problems);
+            }
             if let Err(error) = stopped {
                 problems.push(format!("The run {id} could not be stopped: {error}"));
             }
@@ -365,6 +384,15 @@ impl Service {
         if changed {
             runs::save(&self.root, &run)
                 .map_err(|error| format!("The run {} was not kept: {error}", run.id))?;
+        }
+        if plan.finished
+            && let Some(told) = launch::result(&run)
+        {
+            let mut problems = Vec::new();
+            self.tell(&told, &mut problems);
+            if let Some(problem) = problems.pop() {
+                return Err(problem);
+            }
         }
         for index in to_run {
             self.spawn(&run, index);
@@ -691,6 +719,7 @@ mod tests {
         watched: Mutex<Vec<bool>>,
         /// The pull request each worktree was asked from.
         from: Mutex<Vec<Option<u64>>>,
+        told: Mutex<Vec<launch::Told>>,
     }
 
     impl World for Fake {
@@ -757,6 +786,10 @@ mod tests {
             self.watched.lock().expect("watched").push(watch);
             mem::take(&mut *self.turns_ended.lock().expect("turns ended"))
         }
+        fn tell(&self, told: &launch::Told) -> Result<(), String> {
+            self.told.lock().expect("told").push(told.clone());
+            Ok(())
+        }
     }
 
     struct Folder(PathBuf);
@@ -788,6 +821,7 @@ mod tests {
             turns_ended: Mutex::new(Vec::new()),
             watched: Mutex::new(Vec::new()),
             from: Mutex::new(Vec::new()),
+            told: Mutex::new(Vec::new()),
         })
     }
 
@@ -867,13 +901,18 @@ mod tests {
     #[test]
     fn a_stopped_run_kills_what_its_steps_started_and_ends() {
         let root = Folder::new("stop");
-        let mut service = Service::new(root.0.clone(), fake(false));
+        let world = fake(false);
+        let mut service = Service::new(root.0.clone(), world.clone());
         let mut slow = blueprint(Vec::new());
         // sh and PowerShell both know it.
         slow.nodes[1].kind = Kind::Command {
             command: "sleep 30".into(),
         };
-        let id = service.start(&slow, by_hand(&root.0)).expect("started");
+        let mut new = by_hand(&root.0);
+        new.started_by = StartedBy::Session {
+            session: "s2".into(),
+        };
+        let id = service.start(&slow, new).expect("started");
         let sleeping = |run: &Run| {
             run.steps
                 .iter()
@@ -909,6 +948,16 @@ mod tests {
         stopped(&runs::load(&root.0, &id).expect("run"));
         assert!(runs::stops_asked(&root.0).expect("stops").is_empty());
         assert!(runs::ask_stop(&root.0, &id).is_err(), "it already ended");
+        let told = world.told.lock().expect("told").clone();
+        assert_eq!(told.len(), 1, "told once");
+        assert_eq!(told[0].session, "s2");
+        assert!(
+            told[0]
+                .text
+                .starts_with(&format!("The run {id} of « Chain » was stopped.")),
+            "{}",
+            told[0].text
+        );
     }
 
     #[test]
@@ -984,7 +1033,8 @@ mod tests {
     #[test]
     fn a_launch_asked_starts_its_run_under_the_id_it_was_given() {
         let folder = Folder::new("launch");
-        let mut service = Service::new(folder.0.clone(), fake(false));
+        let world = fake(false);
+        let mut service = Service::new(folder.0.clone(), world.clone());
         let asked = launch::Launch {
             blueprint: blueprint(Vec::new()),
             project: folder.0.display().to_string(),
@@ -1002,6 +1052,21 @@ mod tests {
         assert_eq!(all[0].id, id);
         assert_eq!(all[0].ended.map(|ended| ended.end), Some(End::Finished));
         assert!(!launch::is_waiting(&folder.0, &id));
+        let told = world.told.lock().expect("told").clone();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].session, "s9");
+        assert!(
+            told[0]
+                .text
+                .starts_with(&format!("The run {id} of « Chain » finished.\n")),
+            "{}",
+            told[0].text
+        );
+        assert!(
+            told[0].text.contains("\nagent:\n  y: done"),
+            "{}",
+            told[0].text
+        );
         // The id of the run is taken: the next launch has another one.
         let next = launch::ask(&folder.0, &asked, MIDNIGHT).expect("asked");
         assert_ne!(next, id);
@@ -1010,7 +1075,8 @@ mod tests {
     #[test]
     fn a_launch_that_can_no_longer_start_is_said_and_dropped() {
         let folder = Folder::new("launch-broken");
-        let mut service = Service::new(folder.0.clone(), fake(false));
+        let world = fake(false);
+        let mut service = Service::new(folder.0.clone(), world.clone());
         let mut broken = blueprint(Vec::new());
         broken.edges.clear();
         let asked = launch::Launch {
@@ -1018,7 +1084,9 @@ mod tests {
             project: folder.0.display().to_string(),
             account: None,
             node_accounts: BTreeMap::new(),
-            started_by: StartedBy::Hand,
+            started_by: StartedBy::Session {
+                session: "s9".into(),
+            },
             values: BTreeMap::new(),
         };
         // Written by hand: the tool would refuse it.
@@ -1033,6 +1101,19 @@ mod tests {
         );
         assert!(!file.exists());
         assert!(runs::list(&folder.0).expect("runs").0.is_empty());
+        let told = world.told.lock().expect("told").clone();
+        assert_eq!(told.len(), 1);
+        assert_eq!(
+            (told[0].session.as_str(), told[0].from.as_str()),
+            ("s9", "chain-1")
+        );
+        assert!(
+            told[0]
+                .text
+                .starts_with("The run chain-1 of « Chain » could not start: "),
+            "{}",
+            told[0].text
+        );
     }
 
     #[test]

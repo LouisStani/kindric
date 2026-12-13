@@ -24,6 +24,7 @@ use kindric_core::{accounts, images, mailbox};
 use kindric_flows::agent::{Ended, Launcher};
 use kindric_flows::blueprint::Agent;
 use kindric_flows::event::{self, PullRequest, SessionTurn};
+use kindric_flows::launch::Told;
 use kindric_flows::runs::{Run, Worktree};
 use kindric_flows::service::{Service, World};
 use kindric_flows::step::Turn;
@@ -334,6 +335,21 @@ impl World for System {
         event::open_pull_requests(GH_PROGRAM, folder)
     }
 
+    fn tell(&self, told: &Told) -> Result<(), String> {
+        let message = mailbox::Message {
+            from_session: told.from.clone(),
+            from_title: told.title.clone(),
+            from_account: told.account.clone().unwrap_or_default(),
+            sent_at: mailbox::now_secs(),
+            text: told.text.clone(),
+            // The session waits for it: one at rest reads it at once.
+            wake: true,
+        };
+        mailbox::Mailbox::new(self.data_dir.join("mailbox"))
+            .send(&told.session, &message)
+            .map_err(|error| error.to_string())
+    }
+
     fn turns_ended(&self, watch: bool) -> Vec<SessionTurn> {
         let mut slot = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
         if !watch {
@@ -538,5 +554,33 @@ mod tests {
         assert_eq!(turn.key, "louis/abc-short");
         assert_eq!(turn.folder, PathBuf::from("/home/louis/web"));
         assert_eq!(turn.reply, "", "no transcript, no reply");
+    }
+
+    #[test]
+    fn a_session_is_told_in_its_inbox_and_woken() {
+        let folder = Folder::new("tell");
+        let system = System {
+            paths: paths_with_accounts(&folder.0),
+            data_dir: folder.0.clone(),
+            hook: String::new(),
+            shell: None,
+            watch: Mutex::new(None),
+        };
+        let told = Told {
+            session: "abc-123".into(),
+            from: "triage-100".into(),
+            title: "workflow « Triage »".into(),
+            account: Some("louis".into()),
+            text: "The run triage-100 of « Triage » finished.".into(),
+        };
+        system.tell(&told).expect("told");
+        let entries = mailbox::Mailbox::new(folder.0.join("mailbox")).conversation("abc-123").expect("read");
+        assert_eq!(entries.len(), 1);
+        let message = &entries[0].message;
+        assert!(entries[0].unread && message.wake);
+        assert_eq!(
+            (message.from_session.as_str(), message.from_title.as_str(), message.from_account.as_str(), message.text.as_str()),
+            ("triage-100", "workflow « Triage »", "louis", "The run triage-100 of « Triage » finished.")
+        );
     }
 }
