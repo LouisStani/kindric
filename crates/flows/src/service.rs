@@ -1,0 +1,679 @@
+//! The service: what starts the runs and moves them on, with no window. Each step runs on a
+//! thread of its own, so that the nodes ready together run together; the service alone writes
+//! the runs' files. A step found going when the service starts was cut by a stop of the computer
+//! or of the service: it runs again, as it was begun.
+//!
+//! On disk, besides the runs: `<root>/schedules.json`, when each schedule was last looked at.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io;
+use std::mem;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+use crate::agent::Ended;
+use crate::blueprint::{Blueprint, Kind};
+use crate::check;
+use crate::engine;
+use crate::files;
+use crate::runs::{self, End, Run, StartedBy, StepState, Worktree};
+use crate::schedule::{self, Due};
+use crate::step::{self, BROKE_WAIT_SECONDS, Context, Done, Turn};
+use crate::store;
+
+/// What the service needs from the system.
+pub trait World: Send + Sync {
+    /// Seconds since the Unix epoch.
+    fn now(&self) -> i64;
+    /// The zone the schedules are read in.
+    fn time_zone(&self) -> TimeZone;
+    /// Runs one turn of an agent with its account.
+    fn turn(&self, turn: &Turn<'_>) -> Ended;
+    fn notify(&self, title: &str, body: &str) -> Result<(), String>;
+    /// When the account's limit resets, in seconds since the Unix epoch, when it is known.
+    fn reset_of(&self, account: Option<&str>) -> Option<i64>;
+    fn secret(&self, name: &str) -> io::Result<Option<String>>;
+    /// Makes the run's worktree of `project` at `path`, on the new branch `branch`; none when
+    /// the project is in no git repository.
+    fn add_worktree(
+        &self,
+        project: &Path,
+        path: &Path,
+        branch: &str,
+    ) -> Result<Option<Worktree>, String>;
+    /// Removes what a run removed for its age left: its worktree.
+    fn remove_worktree(&self, run: &Run) -> Result<(), String>;
+}
+
+/// A run to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRun {
+    pub project: String,
+    /// None: the one kindric would pick in that project.
+    pub account: Option<String>,
+    pub node_accounts: BTreeMap<String, String>,
+    pub started_by: StartedBy,
+    /// Values of the Start node's inputs.
+    pub values: BTreeMap<String, String>,
+}
+
+/// How a step on its thread ended: run id, step index, how.
+type StepEnd = (String, usize, Done);
+
+pub struct Service {
+    root: PathBuf,
+    world: Arc<dyn World>,
+    /// The steps on a thread now: run id, step index.
+    running: HashSet<(String, usize)>,
+    sender: Sender<StepEnd>,
+    receiver: Receiver<StepEnd>,
+    /// Steps that ended and are not recorded yet.
+    ended: Vec<StepEnd>,
+}
+
+impl Service {
+    /// The service of kindric's workflows folder `root` (see `store::root`).
+    pub fn new(root: PathBuf, world: Arc<dyn World>) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self {
+            root,
+            world,
+            running: HashSet::new(),
+            sender,
+            receiver,
+            ended: Vec::new(),
+        }
+    }
+
+    /// Starts a run of `blueprint`, in its own worktree of the project; gives its id. Its nodes
+    /// start at the next `tick`.
+    pub fn start(&mut self, blueprint: &Blueprint, new: NewRun) -> Result<String, String> {
+        let problems = check::check(blueprint);
+        if let Some(problem) = problems.first() {
+            return Err(format!(
+                "« {} » cannot start until it is fixed: {}",
+                blueprint.name, problem.message
+            ));
+        }
+        let now = self.world.now();
+        let id = runs::new_id(&self.root, &blueprint.id, now)
+            .map_err(|error| format!("No id could be made for the run: {error}"))?;
+        let (path, branch) = runs::worktree_place(&self.root, &id);
+        let worktree = self
+            .world
+            .add_worktree(Path::new(&new.project), &path, &branch)?;
+        let run = Run {
+            id,
+            blueprint: blueprint.clone(),
+            project: new.project,
+            account: new.account,
+            node_accounts: new.node_accounts,
+            started_by: new.started_by,
+            values: new.values,
+            started: now,
+            ended: None,
+            worktree,
+            steps: Vec::new(),
+        };
+        runs::save(&self.root, &run).map_err(|error| format!("The run was not kept: {error}"))?;
+        Ok(run.id)
+    }
+
+    /// Waits at most `timeout` for a step to end.
+    pub fn wait(&mut self, timeout: Duration) {
+        if let Ok(end) = self.receiver.recv_timeout(timeout) {
+            self.ended.push(end);
+        }
+    }
+
+    /// How many steps are on a thread now.
+    pub fn running(&self) -> usize {
+        self.running.len()
+    }
+
+    /// One pass: records the steps that ended, starts the schedules due, moves each run on, and
+    /// removes the runs too old. Gives what went wrong, to log; nothing stops the pass.
+    pub fn tick(&mut self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let now = self.world.now();
+        self.ended.extend(self.receiver.try_iter());
+        for (id, index, done) in mem::take(&mut self.ended) {
+            self.running.remove(&(id.clone(), index));
+            let recorded = runs::load(&self.root, &id).and_then(|mut run| {
+                step::record(&mut run, index, now, done);
+                runs::save(&self.root, &run)
+            });
+            if let Err(error) = recorded {
+                problems.push(format!("The end of a step of {id} was not kept: {error}"));
+            }
+        }
+        self.start_scheduled(now, &mut problems);
+        match runs::list(&self.root) {
+            Ok((all, unreadable)) => {
+                for run in all.into_iter().filter(Run::is_going) {
+                    if let Err(error) = self.move_on(run, now) {
+                        problems.push(error);
+                    }
+                }
+                problems.extend(
+                    unreadable
+                        .into_iter()
+                        .map(|file| format!("{}: {}", file.file.display(), file.error)),
+                );
+            }
+            Err(error) => problems.push(format!("The runs could not be listed: {error}")),
+        }
+        match runs::remove_old(&self.root, now) {
+            Ok(removed) => problems.extend(
+                removed
+                    .iter()
+                    .filter_map(|run| self.world.remove_worktree(run).err()),
+            ),
+            Err(error) => problems.push(format!("The old runs were not removed: {error}")),
+        }
+        problems
+    }
+
+    /// Starts the steps of `run` that wait no more, those cut by a stop, and the nodes ready;
+    /// ends the run when nothing is left to do.
+    fn move_on(&mut self, mut run: Run, now: i64) -> Result<(), String> {
+        let mut changed = false;
+        let mut to_run = Vec::new();
+        for (index, step) in run.steps.iter_mut().enumerate() {
+            if self.running.contains(&(run.id.clone(), index)) {
+                continue;
+            }
+            match step.state {
+                StepState::Running => to_run.push(index),
+                StepState::Waiting { until, .. } if until <= now => {
+                    step.state = StepState::Running;
+                    changed = true;
+                    to_run.push(index);
+                }
+                _ => {}
+            }
+        }
+        let plan = engine::plan(&run);
+        for launch in &plan.launch {
+            let account = match run.blueprint.node(&launch.node).map(|node| &node.kind) {
+                Some(Kind::Agent { .. }) => run.account_for(&launch.node),
+                _ => None,
+            };
+            to_run.push(engine::begin(&mut run, launch, now, account));
+            changed = true;
+        }
+        if plan.finished {
+            run.ended = Some(runs::Ended {
+                at: now,
+                end: End::Finished,
+            });
+            changed = true;
+        }
+        if changed {
+            runs::save(&self.root, &run)
+                .map_err(|error| format!("The run {} was not kept: {error}", run.id))?;
+        }
+        for index in to_run {
+            self.spawn(&run, index);
+        }
+        Ok(())
+    }
+
+    fn spawn(&mut self, run: &Run, index: usize) {
+        self.running.insert((run.id.clone(), index));
+        let world = Arc::clone(&self.world);
+        let guard = Guard {
+            sender: self.sender.clone(),
+            end: None,
+            id: run.id.clone(),
+            index,
+            now: world.now(),
+        };
+        let run = run.clone();
+        let spawned = thread::Builder::new()
+            .name(format!("flow {} {index}", run.id))
+            .spawn(move || {
+                let mut guard = guard;
+                let secrets = |name: &str| world.secret(name);
+                let turn = |turn: &Turn| world.turn(turn);
+                let notify = |title: &str, body: &str| world.notify(title, body);
+                let reset_of = |account: Option<&str>| world.reset_of(account);
+                let now = || world.now();
+                guard.end = Some(step::run(
+                    &run,
+                    index,
+                    &Context {
+                        secrets: &secrets,
+                        turn: &turn,
+                        notify: &notify,
+                        reset_of: &reset_of,
+                        now: &now,
+                    },
+                ));
+            });
+        // A thread that could not start dropped its closure, and so its guard: the step waits a
+        // few minutes and runs again.
+        drop(spawned);
+    }
+
+    /// Starts a run for each schedule that fell since it was last looked at. A schedule seen for
+    /// the first time starts nothing: what fell before was before it existed.
+    fn start_scheduled(&mut self, now: i64, problems: &mut Vec<String>) {
+        let file = self.root.join("schedules.json");
+        let checked: BTreeMap<String, i64> = if file.exists() {
+            files::read_json(&file, "the schedules' last look").unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        let blueprints = match store::list(&self.root) {
+            Ok((blueprints, _)) => blueprints,
+            Err(error) => {
+                problems.push(format!("The blueprints could not be listed: {error}"));
+                return;
+            }
+        };
+        let (Ok(now_at), zone) = (Timestamp::from_second(now), self.world.time_zone()) else {
+            return;
+        };
+        let mut looked = BTreeMap::new();
+        for blueprint in &blueprints {
+            for (number, schedule) in schedules(blueprint).iter().enumerate() {
+                let key = format!("{}/{number}", blueprint.id);
+                let due = checked
+                    .get(&key)
+                    .and_then(|at| Timestamp::from_second(*at).ok())
+                    .map_or(Due::Nothing, |at| {
+                        schedule::due(&schedule.when, schedule.missed, at, now_at, &zone)
+                    });
+                looked.insert(key, now);
+                let late = match due {
+                    Due::Nothing => continue,
+                    Due::Now(_) => false,
+                    Due::Late(_) => true,
+                };
+                let new = NewRun {
+                    project: schedule.project.clone(),
+                    account: schedule.account.clone(),
+                    node_accounts: BTreeMap::new(),
+                    started_by: StartedBy::Schedule { late },
+                    values: schedule.values.clone(),
+                };
+                if let Err(why) = self.start(blueprint, new) {
+                    let title = format!("« {} » did not start", blueprint.name);
+                    let _ = self.world.notify(&title, &why);
+                    problems.push(format!("{title}: {why}"));
+                }
+            }
+        }
+        if looked != checked
+            && let Err(error) = files::write_json(&file, &looked)
+        {
+            problems.push(format!("The schedules' last look was not kept: {error}"));
+        }
+    }
+}
+
+fn schedules(blueprint: &Blueprint) -> &[schedule::Schedule] {
+    blueprint
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            Kind::Start { schedules, .. } => Some(schedules.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Sends how its step ended when the thread ends, even when it panicked: then the step waits a
+/// few minutes and runs again.
+struct Guard {
+    sender: Sender<StepEnd>,
+    end: Option<Done>,
+    id: String,
+    index: usize,
+    now: i64,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let end = self.end.take().unwrap_or_else(|| Done::Wait {
+            until: self.now + BROKE_WAIT_SECONDS,
+            why: "The step stopped short.".into(),
+            session: None,
+        });
+        let _ = self.sender.send((mem::take(&mut self.id), self.index, end));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use super::*;
+    use crate::blueprint::{Agent, Edge, Field, Node};
+    use crate::schedule::{Missed, Schedule, When};
+
+    /// 2026-12-14 00:00:00 UTC, a Monday.
+    const MIDNIGHT: i64 = 1_797_206_400;
+
+    struct Fake {
+        now: AtomicI64,
+        shown: Mutex<Vec<String>>,
+        turns: Mutex<Vec<Option<String>>>,
+        panics: bool,
+    }
+
+    impl World for Fake {
+        fn now(&self) -> i64 {
+            self.now.load(Ordering::SeqCst)
+        }
+        fn time_zone(&self) -> TimeZone {
+            TimeZone::UTC
+        }
+        fn turn(&self, turn: &Turn<'_>) -> Ended {
+            assert!(!self.panics, "the agent broke");
+            self.turns
+                .lock()
+                .expect("turns")
+                .push(turn.session.map(str::to_owned));
+            Ended::Replied {
+                session: "s1".into(),
+                reply: "```json\n{\"y\": \"done\"}\n```".into(),
+            }
+        }
+        fn notify(&self, title: &str, body: &str) -> Result<(), String> {
+            self.shown
+                .lock()
+                .expect("shown")
+                .push(format!("{title}|{body}"));
+            Ok(())
+        }
+        fn reset_of(&self, _: Option<&str>) -> Option<i64> {
+            None
+        }
+        fn secret(&self, _: &str) -> io::Result<Option<String>> {
+            Ok(None)
+        }
+        fn add_worktree(&self, _: &Path, _: &Path, _: &str) -> Result<Option<Worktree>, String> {
+            Ok(None)
+        }
+        fn remove_worktree(&self, _: &Run) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("kindric-service-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fake(panics: bool) -> Arc<Fake> {
+        Arc::new(Fake {
+            now: AtomicI64::new(MIDNIGHT),
+            shown: Mutex::new(Vec::new()),
+            turns: Mutex::new(Vec::new()),
+            panics,
+        })
+    }
+
+    fn node(id: &str, kind: Kind) -> Node {
+        Node {
+            id: id.into(),
+            title: id.into(),
+            kind,
+            needs: Vec::new(),
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    fn edge(from: &str, to: &str) -> Edge {
+        Edge {
+            from: from.into(),
+            to: to.into(),
+            branch: None,
+        }
+    }
+
+    /// Start → a command → an agent → a notification of what the agent gave.
+    fn blueprint(schedules: Vec<Schedule>) -> Blueprint {
+        let mut notify = node(
+            "tell",
+            Kind::Notify {
+                heading: "Done".into(),
+                body: "{y}".into(),
+            },
+        );
+        notify.needs.push(crate::blueprint::Need {
+            name: "y".into(),
+            optional: false,
+        });
+        Blueprint {
+            id: "chain".into(),
+            name: "Chain".into(),
+            description: String::new(),
+            nodes: vec![
+                node(
+                    "start",
+                    Kind::Start {
+                        inputs: Vec::new(),
+                        schedules,
+                    },
+                ),
+                node(
+                    "say",
+                    Kind::Command {
+                        command: "echo hi".into(),
+                    },
+                ),
+                node(
+                    "agent",
+                    Kind::Agent {
+                        agent: Agent::ClaudeCode,
+                        account: None,
+                        prompt: "Do it.".into(),
+                        gives: vec![Field {
+                            name: "y".into(),
+                            description: String::new(),
+                        }],
+                    },
+                ),
+                notify,
+            ],
+            edges: vec![
+                edge("start", "say"),
+                edge("say", "agent"),
+                edge("agent", "tell"),
+            ],
+        }
+    }
+
+    fn by_hand(project: &Path) -> NewRun {
+        NewRun {
+            project: project.display().to_string(),
+            account: None,
+            node_accounts: BTreeMap::new(),
+            started_by: StartedBy::Hand,
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// Ticks until every run ended, at most a few seconds.
+    fn drive(service: &mut Service, root: &Path) -> Vec<Run> {
+        for _ in 0..200 {
+            assert_eq!(service.tick(), Vec::<String>::new());
+            let all = runs::list(root).expect("runs").0;
+            if all.iter().all(|run| !run.is_going()) && service.running() == 0 {
+                return all;
+            }
+            service.wait(Duration::from_millis(50));
+        }
+        panic!("the runs did not end");
+    }
+
+    #[test]
+    fn a_run_goes_from_its_start_to_its_last_node_and_ends() {
+        let folder = Folder::new("chain");
+        let world = fake(false);
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        let id = service
+            .start(&blueprint(Vec::new()), by_hand(&folder.0))
+            .expect("starts");
+        let all = drive(&mut service, &folder.0);
+        assert_eq!(all.len(), 1);
+        let run = &all[0];
+        assert_eq!(run.id, id);
+        assert_eq!(run.ended.map(|ended| ended.end), Some(End::Finished));
+        let nodes: Vec<&str> = run.steps.iter().map(|step| step.node.as_str()).collect();
+        assert_eq!(nodes, ["start", "say", "agent", "tell"]);
+        assert_eq!(run.steps[1].gives["output"], "hi\n");
+        assert_eq!(run.steps[2].session.as_deref(), Some("s1"));
+        assert_eq!(*world.shown.lock().expect("shown"), ["Done|done"]);
+    }
+
+    #[test]
+    fn a_blueprint_with_a_problem_does_not_start() {
+        let folder = Folder::new("problem");
+        let mut broken = blueprint(Vec::new());
+        broken.edges.pop();
+        let mut service = Service::new(folder.0.clone(), fake(false));
+        let error = service
+            .start(&broken, by_hand(&folder.0))
+            .expect_err("refused");
+        assert!(error.starts_with("« Chain » cannot start"), "{error}");
+        assert!(runs::list(&folder.0).expect("runs").0.is_empty());
+    }
+
+    #[test]
+    fn a_step_cut_by_a_stop_runs_again_and_one_that_waits_runs_at_its_time() {
+        let folder = Folder::new("again");
+        let world = fake(false);
+        let id = Service::new(folder.0.clone(), world.clone())
+            .start(&blueprint(Vec::new()), by_hand(&folder.0))
+            .expect("starts");
+        // The service stopped while the agent was going, after the command ended.
+        let mut run = runs::load(&folder.0, &id).expect("run");
+        for launch in ["start", "say"] {
+            let index = {
+                let launch = engine::plan(&run).launch[0].clone();
+                engine::begin(&mut run, &launch, MIDNIGHT, None)
+            };
+            assert_eq!(run.steps[index].node, launch);
+            engine::finish(
+                &mut run,
+                index,
+                MIDNIGHT,
+                engine::Outcome::Gave(BTreeMap::new()),
+            );
+        }
+        let index = {
+            let launch = engine::plan(&run).launch[0].clone();
+            engine::begin(&mut run, &launch, MIDNIGHT, None)
+        };
+        run.steps[index].state = StepState::Waiting {
+            until: MIDNIGHT + 600,
+            why: "limit".into(),
+        };
+        run.steps[index].session = Some("s0".into());
+        runs::save(&folder.0, &run).expect("saved");
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        assert!(service.tick().is_empty());
+        assert_eq!(service.running(), 0, "it waits");
+        world.now.store(MIDNIGHT + 600, Ordering::SeqCst);
+        let all = drive(&mut service, &folder.0);
+        assert_eq!(all[0].ended.map(|ended| ended.end), Some(End::Finished));
+        // The agent went on in its session, once.
+        assert_eq!(*world.turns.lock().expect("turns"), [Some("s0".to_owned())]);
+        // Cut while going: the notification runs again.
+        let mut run = all[0].clone();
+        let last = run.steps.len() - 1;
+        run.steps[last].state = StepState::Running;
+        run.ended = None;
+        runs::save(&folder.0, &run).expect("saved");
+        let all = drive(
+            &mut Service::new(folder.0.clone(), world.clone()),
+            &folder.0,
+        );
+        assert_eq!(all[0].steps.len(), run.steps.len());
+        assert_eq!(world.shown.lock().expect("shown").len(), 2);
+    }
+
+    #[test]
+    fn an_agent_that_panics_makes_its_step_wait() {
+        let folder = Folder::new("panic");
+        let world = fake(true);
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        let id = service
+            .start(&blueprint(Vec::new()), by_hand(&folder.0))
+            .expect("starts");
+        for _ in 0..200 {
+            assert!(service.tick().is_empty());
+            let run = runs::load(&folder.0, &id).expect("run");
+            if let Some(StepState::Waiting { until, why }) =
+                run.last_step("agent").map(|step| step.state.clone())
+            {
+                assert_eq!(until, MIDNIGHT + BROKE_WAIT_SECONDS);
+                assert_eq!(why, "The step stopped short.");
+                return;
+            }
+            service.wait(Duration::from_millis(50));
+        }
+        panic!("the step did not wait");
+    }
+
+    #[test]
+    fn a_schedule_starts_a_run_once_when_it_falls_and_never_for_what_fell_before() {
+        let folder = Folder::new("schedule");
+        let project = Folder::new("schedule-project");
+        let world = fake(false);
+        let every = Schedule {
+            when: When::Minutes { minutes: 15 },
+            missed: Missed::Once,
+            project: project.0.display().to_string(),
+            account: None,
+            values: BTreeMap::new(),
+        };
+        store::save(&folder.0, &blueprint(vec![every])).expect("saved");
+        let mut service = Service::new(folder.0.clone(), world.clone());
+        // Seen for the first time a minute after a start: nothing.
+        world.now.store(MIDNIGHT + 60, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        assert!(runs::list(&folder.0).expect("runs").0.is_empty());
+        world.now.store(MIDNIGHT + 15 * 60 + 5, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        assert!(service.tick().is_empty());
+        let all = runs::list(&folder.0).expect("runs").0;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].started_by, StartedBy::Schedule { late: false });
+        assert_eq!(all[0].project, project.0.display().to_string());
+        // Off for a day: run once, late.
+        drive(&mut service, &folder.0);
+        world
+            .now
+            .store(MIDNIGHT + 26 * 3600 + 10 * 60, Ordering::SeqCst);
+        assert!(service.tick().is_empty());
+        let all = runs::list(&folder.0).expect("runs").0;
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].started_by, StartedBy::Schedule { late: true });
+    }
+}

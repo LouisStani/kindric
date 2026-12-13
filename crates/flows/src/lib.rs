@@ -16,6 +16,7 @@ pub mod notify;
 pub mod opencode;
 pub mod runs;
 pub mod schedule;
+pub mod service;
 pub mod shell;
 pub mod step;
 pub mod store;
