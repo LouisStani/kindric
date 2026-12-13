@@ -131,16 +131,23 @@ fn check_shape(blueprint: &Blueprint, problems: &mut Vec<Problem>) -> bool {
             .map(|edge| edge.branch)
             .collect();
         if node.is_condition() {
+            // A branch with no edge ends there: nothing follows that answer.
+            if branches.is_empty() {
+                problems.push(Problem::at(
+                    &node.id,
+                    "A condition needs a « yes » or a « no » edge.".into(),
+                ));
+            }
             for branch in [Branch::Yes, Branch::No] {
                 let count = branches
                     .iter()
                     .filter(|other| **other == Some(branch))
                     .count();
-                if count != 1 {
+                if count > 1 {
                     let name = if branch == Branch::Yes { "yes" } else { "no" };
                     problems.push(Problem::at(
                         &node.id,
-                        format!("A condition needs exactly one « {name} » edge."),
+                        format!("A condition has one « {name} » edge at most."),
                     ));
                 }
             }
@@ -723,18 +730,38 @@ mod tests {
     }
 
     #[test]
-    fn a_condition_has_one_yes_and_one_no() {
-        let blueprint = blueprint(
+    fn a_condition_has_one_yes_and_one_no_at_most() {
+        let nodes = || {
             vec![
                 start(&["x"]),
                 condition("if", "x"),
                 command("a", "true", &[]),
-            ],
+                command("b", "true", &[]),
+            ]
+        };
+        // Nothing follows a « no ».
+        let one = blueprint(
+            nodes().into_iter().filter(|node| node.id != "b").collect(),
             vec![edge("start", "if"), branch("if", "a", Branch::Yes)],
         );
+        assert_eq!(messages(&one), Vec::<String>::new());
+        let two = blueprint(
+            nodes(),
+            vec![
+                edge("start", "if"),
+                branch("if", "a", Branch::Yes),
+                branch("if", "b", Branch::Yes),
+            ],
+        );
         assert_eq!(
-            messages(&blueprint),
-            vec!["A condition needs exactly one « no » edge."]
+            messages(&two),
+            vec!["A condition has one « yes » edge at most."]
+        );
+        let none = blueprint(nodes(), vec![edge("start", "if")]);
+        assert!(
+            messages(&none).contains(&"A condition needs a « yes » or a « no » edge.".to_owned()),
+            "{:?}",
+            messages(&none)
         );
     }
 

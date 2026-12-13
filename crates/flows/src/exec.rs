@@ -4,13 +4,14 @@
 //!
 //! Field values reach a command through environment variables, never as text of the command: a
 //! value is data, whatever it holds. Secrets are read from the keychain by name, `{secret.name}`.
+//! A field the node needs is in its variable too, `KINDRIC_<NAME>`, cited in the text or not.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::blueprint::{API_GIVES, COMMAND_GIVES, Kind, Method, Node, SECRET_PREFIX};
+use crate::blueprint::{API_GIVES, COMMAND_GIVES, Kind, Method, Need, Node, SECRET_PREFIX};
 
 /// The most of a command's output or a response's body a node gives, in bytes.
 pub const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -90,7 +91,7 @@ pub fn fill(
 }
 
 /// The environment variable that carries `name` to a command.
-fn env_name(name: &str) -> String {
+pub(crate) fn env_name(name: &str) -> String {
     let name: String = name
         .chars()
         .map(|c| {
@@ -114,15 +115,17 @@ fn reference(var: &str) -> String {
 }
 
 /// The command of a Command node, to run in `dir`: its text goes to the shell (`sh` on Linux and
-/// macOS, PowerShell on Windows) with each `{name}` turned into a variable holding the value.
+/// macOS, PowerShell on Windows) with each `{name}` turned into a variable holding the value. Each
+/// field the node needs is in its variable too, `KINDRIC_<NAME>`, cited in the text or not.
 pub fn command(
     text: &str,
+    needs: &[Need],
     fields: &BTreeMap<String, String>,
     secrets: Secrets,
     dir: &std::path::Path,
 ) -> Result<Command, String> {
     let mut env: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let script = replace(text, |name, _| {
+    let mut add = |name: &str| -> Result<String, String> {
         let var = env_name(name);
         let value = lookup(name, fields, secrets)?;
         match env.get(&var) {
@@ -134,8 +137,12 @@ pub fn command(
             _ => {}
         }
         env.insert(var.clone(), (name.to_owned(), value));
-        Ok(reference(&var))
-    })?;
+        Ok(var)
+    };
+    let script = replace(text, |name, _| Ok(reference(&add(name)?)))?;
+    for need in needs {
+        add(&need.name)?;
+    }
     let mut command = if cfg!(windows) {
         let mut command = Command::new("powershell");
         command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
@@ -383,8 +390,14 @@ mod tests {
     #[test]
     fn a_value_reaches_a_command_as_data() {
         let values = fields(&[("title", "x\"; echo pwned; \"$(id)")]);
-        let command =
-            command("echo {title}", &values, &vault, std::path::Path::new(".")).expect("command");
+        let command = command(
+            "echo {title}",
+            &[],
+            &values,
+            &vault,
+            std::path::Path::new("."),
+        )
+        .expect("command");
         let args: Vec<_> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -410,6 +423,7 @@ mod tests {
         let values = fields(&[("title", "a; echo b")]);
         let mut command = command(
             "echo {title}; echo {secret.token} >&2; pwd; exit 3",
+            &[],
             &values,
             &vault,
             &dir,
@@ -426,11 +440,40 @@ mod tests {
     }
 
     #[test]
+    fn a_needed_field_reaches_the_command_cited_or_not() {
+        let values = fields(&[("review_verdict", "ok"), ("title", "t")]);
+        let needs = [Need {
+            name: "review_verdict".into(),
+            optional: true,
+        }];
+        let command = command(
+            "echo $KINDRIC_REVIEW_VERDICT {title}",
+            &needs,
+            &values,
+            &vault,
+            std::path::Path::new("."),
+        )
+        .expect("command");
+        let env: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(env["KINDRIC_REVIEW_VERDICT"].as_deref(), Some("ok"));
+        assert_eq!(env["KINDRIC_TITLE"].as_deref(), Some("t"));
+    }
+
+    #[test]
     fn two_names_on_one_variable_are_refused() {
         // The field « secret_token » and the secret « token » would both be KINDRIC_SECRET_TOKEN.
         let values = fields(&[("secret_token", "1")]);
         let refused = command(
             "{secret_token} {secret.token}",
+            &[],
             &values,
             &|_| Ok(Some("2".into())),
             std::path::Path::new("."),

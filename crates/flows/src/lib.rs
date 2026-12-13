@@ -11,6 +11,7 @@ pub mod engine;
 pub mod exec;
 mod files;
 mod graph;
+pub mod legacy;
 pub mod notify;
 pub mod opencode;
 pub mod runs;
