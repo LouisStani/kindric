@@ -4,9 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
 
 use serde_json::Value;
 
@@ -17,6 +18,10 @@ use crate::runs::{Missing, Purpose};
 
 /// The key of the JSON block that says what the agent lacks instead of giving its fields.
 pub const MISSING: &str = "missing";
+
+/// The variable that gives a workflow agent's hook and shell the run's folder, the only one it
+/// writes in.
+pub const FOLDER_VARIABLE: &str = "KINDRIC_FLOW_FOLDER";
 
 /// How to start an agent with an account, given by whoever knows the accounts: its program, the
 /// arguments before the agent's own, and the variables to take away.
@@ -61,14 +66,15 @@ pub(crate) fn base_command(launcher: &Launcher, folder: &Path) -> Command {
     command
 }
 
-/// Runs `command` (the agent `name`) with `message` on stdin until it ends, and reads how the
-/// turn ended with `read` (session, stdout, stderr).
+/// Runs `command` (the agent `name`) with `message` on stdin until it ends, or until `stop` says
+/// so of a line it wrote, and reads how the turn ended with `read` (session, stdout, stderr).
 pub(crate) fn take_turn(
     mut command: Command,
     name: &str,
     session: Option<&str>,
     message: &str,
     read: fn(Option<&str>, &[u8], &[u8]) -> Ended,
+    stop: fn(&[u8]) -> bool,
 ) -> Ended {
     let broke = |message: String| Ended::Broke {
         session: session.map(str::to_owned),
@@ -87,10 +93,51 @@ pub(crate) fn take_turn(
         // A write that fails is seen in what the agent answers.
         let _ = stdin.write_all(message.as_bytes());
     }
-    match child.wait_with_output() {
-        Ok(output) => read(session, &output.stdout, &output.stderr),
-        Err(error) => broke(format!("{name} stopped answering: {error}")),
+    let stderr = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut said = Vec::new();
+            // What could be read is kept: the rest is lost with the pipe.
+            let _ = pipe.read_to_end(&mut said);
+            said
+        })
+    });
+    let mut stdout = Vec::new();
+    let mut failed = None;
+    if let Some(pipe) = child.stdout.take() {
+        let mut lines = BufReader::new(pipe);
+        loop {
+            let start = stdout.len();
+            match lines.read_until(b'\n', &mut stdout) {
+                Ok(0) => break,
+                Ok(_) if stop(&stdout[start..]) => {
+                    // Already gone if it ended meanwhile.
+                    let _ = child.kill();
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = child.kill();
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
     }
+    let waited = child.wait();
+    let stderr = stderr
+        .and_then(|reading| reading.join().ok())
+        .unwrap_or_default();
+    match (failed, waited) {
+        (Some(error), _) | (None, Err(error)) => {
+            broke(format!("{name} stopped answering: {error}"))
+        }
+        (None, Ok(_)) => read(session, &stdout, &stderr),
+    }
+}
+
+/// For an agent that ends its turn by itself.
+pub(crate) fn never_stop(_line: &[u8]) -> bool {
+    false
 }
 
 /// The end of a long text, where errors are.

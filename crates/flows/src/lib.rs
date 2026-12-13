@@ -12,6 +12,8 @@ pub mod exec;
 mod files;
 mod graph;
 pub mod notify;
+pub mod opencode;
 pub mod runs;
 pub mod schedule;
+pub mod shell;
 pub mod store;

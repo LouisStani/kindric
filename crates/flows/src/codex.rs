@@ -13,7 +13,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use crate::agent::{Ended, Launcher, base_command, tail, take_turn};
+use crate::agent::{Ended, Launcher, base_command, never_stop, tail, take_turn};
 
 /// The settings given with `-c` for an agent node that may write only in `writable`.
 pub fn settings(writable: &Path) -> Vec<String> {
@@ -59,7 +59,7 @@ pub fn turn(
     message: &str,
 ) -> Ended {
     let command = command(launcher, folder, writable, session);
-    take_turn(command, "Codex", session, message, read_output)
+    take_turn(command, "Codex", session, message, read_output, never_stop)
 }
 
 /// How the turn ended, from the events `codex exec --json` wrote.
