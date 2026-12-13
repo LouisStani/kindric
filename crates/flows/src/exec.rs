@@ -20,6 +20,11 @@ pub const API_TIMEOUT: Duration = Duration::from_secs(300);
 /// Prefix of the environment variables that carry values to a command.
 const ENV_PREFIX: &str = "KINDRIC_";
 
+/// The keychain entry of the workflow secret `name`, under kindric's service.
+pub fn secret_key(name: &str) -> String {
+    format!("flow/{name}")
+}
+
 /// Reads a secret by name: `None` when there is none of this name.
 pub type Secrets<'a> = &'a dyn Fn(&str) -> io::Result<Option<String>>;
 
@@ -344,6 +349,11 @@ mod tests {
     use super::*;
     use crate::blueprint::{Header, Node};
     use std::io::Write;
+
+    #[test]
+    fn a_secret_is_kept_under_its_name_among_the_workflows() {
+        assert_eq!(secret_key("github"), "flow/github");
+    }
     use std::net::TcpListener;
 
     fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

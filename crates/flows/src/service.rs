@@ -49,13 +49,15 @@ pub trait World: Send + Sync {
     ) -> Result<Option<Worktree>, String>;
     /// Removes what a run removed for its age left: its worktree.
     fn remove_worktree(&self, run: &Run) -> Result<(), String>;
+    /// The account kindric picks for a session in `project`, for a run launched without one.
+    fn project_account(&self, project: &Path) -> Option<String>;
 }
 
 /// A run to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRun {
     pub project: String,
-    /// None: the one kindric would pick in that project.
+    /// None: the one kindric picks in that project ([`World::project_account`]), kept in the run.
     pub account: Option<String>,
     pub node_accounts: BTreeMap<String, String>,
     pub started_by: StartedBy,
@@ -111,8 +113,10 @@ impl Service {
         let run = Run {
             id,
             blueprint: blueprint.clone(),
+            account: new
+                .account
+                .or_else(|| self.world.project_account(Path::new(&new.project))),
             project: new.project,
-            account: new.account,
             node_accounts: new.node_accounts,
             started_by: new.started_by,
             values: new.values,
@@ -407,6 +411,9 @@ mod tests {
         fn remove_worktree(&self, _: &Run) -> Result<(), String> {
             Ok(())
         }
+        fn project_account(&self, _: &Path) -> Option<String> {
+            Some("louis".into())
+        }
     }
 
     struct Folder(PathBuf);
@@ -543,6 +550,7 @@ mod tests {
         assert_eq!(all.len(), 1);
         let run = &all[0];
         assert_eq!(run.id, id);
+        assert_eq!(run.account.as_deref(), Some("louis"));
         assert_eq!(run.ended.map(|ended| ended.end), Some(End::Finished));
         let nodes: Vec<&str> = run.steps.iter().map(|step| step.node.as_str()).collect();
         assert_eq!(nodes, ["start", "say", "agent", "tell"]);
