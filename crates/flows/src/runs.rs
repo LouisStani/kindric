@@ -148,7 +148,8 @@ pub struct Missing {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum StepState {
     Running,
-    /// The account reached its limit; the node goes on at `until`.
+    /// The agent could not do its turn (its account at its limit, or it broke): the node goes on
+    /// at `until`.
     Waiting {
         until: i64,
         why: String,

@@ -247,15 +247,7 @@ pub fn read_reply(node: &Node, reply: &str) -> Result<Outcome, String> {
     }
     let gave: BTreeMap<String, String> = gives
         .iter()
-        .filter_map(|field| {
-            let value = object.get(&field.name)?;
-            let text = match value {
-                Value::Null => return None,
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
-            Some((field.name.clone(), text))
-        })
+        .filter_map(|field| Some((field.name.clone(), text_of(object.get(&field.name)?)?)))
         .collect();
     let absent: Vec<&str> = gives
         .iter()
@@ -273,6 +265,36 @@ pub fn read_reply(node: &Node, reply: &str) -> Result<Outcome, String> {
         ));
     }
     Ok(Outcome::Gave(gave))
+}
+
+/// What the node gave, read in a reply that still lacks fields after it was asked for them once:
+/// a field it did not give is empty, as when no node gave it.
+pub fn read_what_is_there(node: &Node, reply: &str) -> Outcome {
+    let Ok((_, gives)) = prompt_and_gives(node) else {
+        return Outcome::Gave(BTreeMap::new());
+    };
+    let object = last_object(reply).unwrap_or_default();
+    if let Some(missing) = object.get(MISSING).filter(|value| !value.is_null()) {
+        return Outcome::Lacked(read_missing(missing));
+    }
+    Outcome::Gave(
+        gives
+            .iter()
+            .map(|field| {
+                let text = object.get(&field.name).and_then(text_of);
+                (field.name.clone(), text.unwrap_or_default())
+            })
+            .collect(),
+    )
+}
+
+/// A value of the JSON block as text; null is no value.
+fn text_of(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
 }
 
 fn prompt_and_gives(node: &Node) -> Result<(&str, &[Field]), String> {
