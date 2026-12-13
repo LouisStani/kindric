@@ -67,8 +67,9 @@ pub enum Kind {
     Condition {
         test: Test,
     },
+    /// A desktop notification. Its title is `heading`: `title` is the node's own.
     Notify {
-        title: String,
+        heading: String,
         #[serde(default)]
         body: String,
     },
@@ -184,7 +185,7 @@ impl Node {
                 texts
             }
             Kind::Command { command } => vec![command],
-            Kind::Notify { title, body } => vec![title, body],
+            Kind::Notify { heading, body } => vec![heading, body],
         }
     }
 
@@ -266,6 +267,57 @@ pub fn is_valid_field_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field of a kind named like a field of the node would be written twice, and the file
+    /// could not be read again.
+    #[test]
+    fn a_node_of_each_kind_is_read_back_as_it_was_written() {
+        let kinds = [
+            Kind::Start {
+                inputs: Vec::new(),
+                schedules: Vec::new(),
+            },
+            Kind::Agent {
+                agent: Agent::Codex,
+                account: Some("work".into()),
+                prompt: "Do it.".into(),
+                gives: Vec::new(),
+            },
+            Kind::Api {
+                method: Method::Post,
+                url: "https://example.com".into(),
+                headers: Vec::new(),
+                body: "{}".into(),
+            },
+            Kind::Command {
+                command: "make".into(),
+            },
+            Kind::Condition {
+                test: Test {
+                    field: "x".into(),
+                    op: Op::Empty,
+                    value: String::new(),
+                },
+            },
+            Kind::Notify {
+                heading: "Done".into(),
+                body: "All done.".into(),
+            },
+        ];
+        for kind in kinds {
+            let node = Node {
+                id: "n".into(),
+                title: "The node".into(),
+                kind,
+                needs: Vec::new(),
+                x: 1.0,
+                y: 2.0,
+            };
+            let json = serde_json::to_string(&node).expect("json");
+            let back: Node = serde_json::from_str(&json).expect(&json);
+            assert_eq!(back, node);
+        }
+    }
 
     #[test]
     fn placeholders_are_read_once_each_in_order() {

@@ -91,7 +91,7 @@ pub fn run(run: &Run, index: usize, context: &Context) -> Done {
             Ok(None) => BTreeMap::new(),
             Err(why) => exec::could_not_run(node, &why),
         }),
-        Kind::Notify { title, body } => {
+        Kind::Notify { heading, body } => {
             let no_secret = |name: &str| {
                 Err(std::io::Error::other(format!(
                     "a notification cannot show the secret « {name} »"
@@ -99,7 +99,7 @@ pub fn run(run: &Run, index: usize, context: &Context) -> Done {
             };
             // A notification that cannot be shown changes nothing for the run.
             if let (Ok(title), Ok(body)) = (
-                exec::fill(title, &fields, &no_secret),
+                exec::fill(heading, &fields, &no_secret),
                 exec::fill(body, &fields, &no_secret),
             ) {
                 let _ = (context.notify)(&title, &body);
@@ -457,7 +457,7 @@ mod tests {
             node(
                 "y",
                 Kind::Notify {
-                    title: String::new(),
+                    heading: String::new(),
                     body: String::new(),
                 },
             ),
@@ -554,7 +554,7 @@ mod tests {
         let notify = node(
             "n",
             Kind::Notify {
-                title: "Done {x}".into(),
+                heading: "Done {x}".into(),
                 body: "topic {topic}".into(),
             },
         );

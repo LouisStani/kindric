@@ -215,7 +215,7 @@ fn check_node(node: &crate::blueprint::Node, problems: &mut Vec<Problem>) {
             }
             None
         }
-        Kind::Notify { title, .. } => title
+        Kind::Notify { heading, .. } => heading
             .trim()
             .is_empty()
             .then_some("The notification has no title."),
@@ -588,7 +588,7 @@ mod tests {
                 node(
                     "notify",
                     Kind::Notify {
-                        title: "PR ready".into(),
+                        heading: "PR ready".into(),
                         body: "{pr_url}".into(),
                     },
                     &[("pr_url", false)],
