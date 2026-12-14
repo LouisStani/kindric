@@ -83,6 +83,8 @@ kindric's MCP server gives every session four tools (see [Messages](messages.md#
 | `read_run` | Where a run is, its steps and what each gave, whole. Without an id, the runs the session launched |
 | `stop_workflow` | Stops a run, or a launch not yet taken by the service |
 
+Claude Code runs `list_workflows` and `read_run` without asking; `run_workflow` and `stop_workflow` ask for your permission, as any tool does. A Codex session uses the tools of kindric without asking (see [Messages](messages.md#the-tools)).
+
 The agent of a node, and the helper, cannot launch a run. The sessions of an account in a closed group get none of these tools.
 
 ## Files
