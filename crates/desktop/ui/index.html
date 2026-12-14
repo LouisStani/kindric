@@ -234,11 +234,34 @@
       <select class="wf-blueprint" aria-label="blueprint" hidden></select>
       <select class="wf-project" aria-label="project" hidden></select>
       <input class="wf-search" type="search" placeholder="search the blueprints" spellcheck="false" autocomplete="off" aria-label="search the blueprints">
+      <button class="wf-new" type="button">new blueprint</button>
     </div>
     <p class="wf-message" role="status" hidden></p>
     <section class="wf-box wf-blueprints-box" aria-label="blueprints"></section>
     <section class="wf-box wf-running-box" aria-label="running" hidden></section>
     <section class="wf-box wf-history-box" aria-label="history" hidden></section>
+    <section class="wf-editor" aria-label="blueprint editor" hidden>
+      <div class="wf-ed-main">
+        <div class="wf-ed-head">
+          <button class="wf-ed-back" type="button">Blueprints /</button>
+          <input class="wf-ed-name" type="text" spellcheck="false" autocomplete="off" aria-label="name of the blueprint">
+          <span class="wf-ed-state muted" role="status"></span>
+          <span class="wf-grow"></span>
+          <button class="wf-ed-delete" type="button">delete</button>
+        </div>
+        <div class="wf-canvas" tabindex="0" aria-label="canvas">
+          <div class="wf-banner wf-floating" hidden></div>
+          <div class="wf-palette wf-floating"></div>
+          <div class="wf-tools wf-floating">
+            <button class="wf-zoom-out" type="button" aria-label="zoom out">−</button>
+            <button class="wf-zoom" type="button" title="back to 100 %">100%</button>
+            <button class="wf-zoom-in" type="button" aria-label="zoom in">+</button>
+            <button class="wf-fit" type="button">fit</button>
+          </div>
+        </div>
+      </div>
+      <aside class="wf-panel" aria-label="settings"></aside>
+    </section>
     <p class="wf-hint muted">F7 the next view · esc close</p>
   </dialog>
   <dialog id="agents" tabindex="-1" aria-label="agents">

@@ -1452,7 +1452,7 @@ const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf 
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
 const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
-const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), document.getElementById("workflows-going"));
+const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), document.getElementById("workflows-going"), () => ({ accounts: lastView.accounts }));
 workflowsPage.start();
 const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {

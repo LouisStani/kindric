@@ -2,10 +2,12 @@
 // from the runs that go and from the history of the last 30 days. A run shows only its global
 // stage, never its sessions. What the rows say comes from workflows-board.js; the data from the
 // commands of crates/desktop/src/flows.rs. While the page is open, the runs are read again every
-// 2 s; the badge of the bar (« N workflows running ») every 5 s.
+// 2 s; the badge of the bar (« N workflows running ») every 5 s. A blueprint opens in the editor
+// (workflows-editor.js), in the same dialog: Esc there goes back to the list.
 
 import { VIEWS, KIND_LABELS, chain, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, runningCount, stage, startedByText, startsOf, when, endText } from "./workflows-board.js";
 import { namesShown, stepAmong } from "./ui-file.js";
+import { WorkflowEditor } from "./workflows-editor.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -29,8 +31,8 @@ function twoLines(main, sub, className) {
 }
 
 export class WorkflowsPage {
-  // `badge`: the button of the bar that counts the runs going.
-  constructor(dialog, badge) {
+  // `badge`: the button of the bar that counts the runs going. `context()` → { accounts }.
+  constructor(dialog, badge, context) {
     this.dialog = dialog;
     this.badge = badge;
     this.tabs = [...dialog.querySelectorAll(".wf-view-tab")];
@@ -39,6 +41,10 @@ export class WorkflowsPage {
     this.projectField = dialog.querySelector(".wf-project");
     this.blueprintField = dialog.querySelector(".wf-blueprint");
     this.message = dialog.querySelector(".wf-message");
+    this.newButton = dialog.querySelector(".wf-new");
+    this.editorBox = dialog.querySelector(".wf-editor");
+    this.editor = new WorkflowEditor(this.editorBox, { context, say: (text) => this.say(text), back: () => this.back() });
+    this.newButton.addEventListener("click", () => this.edit(null));
     this.viewName = "blueprints";
     this.blueprints = { blueprints: [], unreadable: [] };
     this.runs = { runs: [], waiting: [], unreadable: [] };
@@ -50,11 +56,20 @@ export class WorkflowsPage {
     this.blueprintField.addEventListener("change", () => this.draw());
     badge.addEventListener("click", () => this.open("running"));
     document.addEventListener("keydown", (event) => {
-      if (!dialog.open || event.key !== "F7") return;
+      if (!dialog.open || event.key !== "F7" || this.editing()) return;
       event.preventDefault();
       this.switchTo(stepAmong(this.shownViews(), this.viewName, 1));
     });
+    dialog.addEventListener("cancel", (event) => {
+      if (!this.editing()) return;
+      event.preventDefault();
+      this.back();
+    });
     dialog.addEventListener("close", () => {
+      if (this.editing()) {
+        this.editor.flush();
+        this.showEditor(false);
+      }
       clearInterval(this.timer);
       this.timer = null;
       this.stopping = null;
@@ -75,6 +90,7 @@ export class WorkflowsPage {
 
   async open(view = "blueprints") {
     if (!this.dialog.open) this.dialog.showModal();
+    if (this.editing()) await this.back();
     this.say("");
     const shown = this.shownViews();
     this.switchTo(shown.includes(view) ? view : (shown[0] ?? view));
@@ -83,11 +99,36 @@ export class WorkflowsPage {
     await Promise.all([this.readBlueprints(), this.readRuns()]);
   }
 
+  editing() {
+    return !this.editorBox.hidden;
+  }
+
+  showEditor(shown) {
+    this.editorBox.hidden = !shown;
+    this.dialog.classList.toggle("editing", shown);
+  }
+
+  // Opens `checked` in the editor, or a new blueprint when it is null.
+  async edit(checked) {
+    this.say("");
+    this.showEditor(true);
+    await this.editor.open(checked);
+  }
+
+  // From the editor back to the list of blueprints, once what was changed is saved.
+  async back() {
+    await this.editor.flush();
+    this.showEditor(false);
+    this.switchTo("blueprints");
+    await this.readBlueprints();
+  }
+
   switchTo(name) {
     this.viewName = name;
     for (const tab of this.tabs) tab.setAttribute("aria-selected", String(tab.dataset.view === name));
     for (const [view, box] of Object.entries(this.boxes)) box.hidden = view !== name;
     this.searchField.hidden = name !== "blueprints";
+    this.newButton.hidden = name !== "blueprints";
     this.projectField.hidden = name === "blueprints";
     this.blueprintField.hidden = name !== "history";
     if (name === "blueprints") this.searchField.focus();
@@ -155,7 +196,14 @@ export class WorkflowsPage {
     for (const checked of shown) {
       const { blueprint, problems } = checked;
       const row = element("div", "wf-row wf-bp");
-      row.append(twoLines(blueprint.name, blueprint.description || "", "wf-name"));
+      const name = twoLines(blueprint.name, blueprint.description || "", "wf-name");
+      const opener = element("button", "wf-open", "");
+      opener.type = "button";
+      opener.title = "open in the editor";
+      opener.replaceChildren(...name.childNodes);
+      opener.addEventListener("click", () => this.edit(checked));
+      name.append(opener);
+      row.append(name);
       const starts = startsOf(blueprint);
       row.append(twoLines(starts.line, starts.detail));
       const strip = element("div", "wf-strip");
@@ -179,7 +227,7 @@ export class WorkflowsPage {
       row.append(running);
       rows.push(row);
     }
-    if (!this.blueprints.blueprints.length) rows.push(element("p", "wf-empty muted", "No blueprint yet."));
+    if (!this.blueprints.blueprints.length) rows.push(element("p", "wf-empty muted", "No blueprint yet: « new blueprint » starts one."));
     else if (!shown.length) rows.push(element("p", "wf-empty muted", "No blueprint matches this search."));
     rows.push(...this.unreadable(this.blueprints.unreadable));
     rows.push(element("p", "wf-foot muted", "Blueprints are shared by all projects. Each launch runs in a project, in its own worktree. Scheduled and event starts run even when the kindric window is closed."));
