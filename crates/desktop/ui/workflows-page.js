@@ -118,6 +118,7 @@ export class WorkflowsPage {
   }
 
   showEditor(shown) {
+    if (!shown) this.editor.leave();
     this.editorBox.hidden = !shown;
     this.dialog.classList.toggle("editing", shown);
   }

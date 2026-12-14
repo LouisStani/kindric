@@ -261,7 +261,22 @@
           </div>
         </div>
       </div>
-      <aside class="wf-panel" aria-label="settings"></aside>
+      <div class="wf-side">
+        <aside class="wf-panel" aria-label="settings"></aside>
+        <section class="wf-helper" aria-label="helper" hidden>
+          <div class="wf-helper-head"><b>Helper</b><span class="muted">edits this blueprint · cannot launch it</span><button class="wf-helper-forget" type="button" title="the next message starts a new session">new talk</button></div>
+          <div class="wf-helper-lines" aria-live="polite"></div>
+          <div class="wf-helper-state muted" role="status"></div>
+          <div class="wf-helper-note muted" hidden></div>
+          <textarea class="wf-helper-text" rows="2" spellcheck="false" placeholder="Ask the helper…" aria-label="message to the helper"></textarea>
+          <div class="wf-helper-foot">
+            <span class="wf-select"><select class="wf-helper-account" aria-label="account of the helper"></select></span>
+            <span class="wf-grow"></span>
+            <button class="wf-helper-stop" type="button" hidden>stop</button>
+            <button class="wf-helper-send" type="button">send</button>
+          </div>
+        </section>
+      </div>
     </section>
     <section class="wf-runview" aria-label="run" hidden>
       <div class="wf-ed-main">

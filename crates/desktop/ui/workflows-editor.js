@@ -5,6 +5,8 @@
 
 import { ADDABLE, AGENTS, KIND_NAMES, METHODS, OPS, arranged, before, connect, emptyBlueprint, freeSpot, givesOf, newNode, opTakesValue, problemsByNode, sourcesOf, stacked, usedNotNeeded, withoutNode, writesItsGives } from "./workflows-graph.js";
 import { WorkflowCanvas, sameEdge } from "./workflows-canvas.js";
+import { differs } from "./workflows-helper-talk.js";
+import { WorkflowHelper } from "./workflows-helper.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -117,6 +119,13 @@ export class WorkflowEditor {
         },
       },
     });
+    this.locked = false;
+    this.helper = new WorkflowHelper(root.querySelector(".wf-helper"), {
+      context: () => this.page.context(),
+      flush: () => this.keepPlaces(),
+      lock: (on) => this.lock(on),
+      reload: () => this.reload(),
+    });
     root.querySelector(".wf-ed-back").addEventListener("click", () => this.page.back());
     root.querySelector(".wf-zoom-out").addEventListener("click", () => this.canvas.zoom(1 / 1.2));
     root.querySelector(".wf-zoom-in").addEventListener("click", () => this.canvas.zoom(1.2));
@@ -142,7 +151,8 @@ export class WorkflowEditor {
     this.problems = checked?.problems ?? [];
     this.order = checked?.order ?? this.blueprint.nodes.map((node) => node.id);
     // Written without places: put in rows, kept with the next change.
-    if (stacked(this.blueprint.nodes)) this.blueprint.nodes = arranged(this.blueprint, this.order);
+    this.placed = stacked(this.blueprint.nodes);
+    if (this.placed) this.blueprint.nodes = arranged(this.blueprint, this.order);
     this.selected = null;
     this.dirty = !checked;
     this.deleting = false;
@@ -155,6 +165,8 @@ export class WorkflowEditor {
     this.drawPanel();
     requestAnimationFrame(() => this.fit());
     if (!checked) await this.save();
+    this.lock(false);
+    await this.helper.open(this.blueprint.id ?? null);
     const projects = await invoke("projects_overview").catch(() => []);
     this.projects = [...new Set(projects.flatMap((project) => project.folders ?? []))].sort();
   }
@@ -168,6 +180,54 @@ export class WorkflowEditor {
       bottom: 56,
       left: goesBack ? 130 : 40,
     });
+  }
+
+  // Before the helper reads the blueprint: saved, with the places the editor gave to nodes written
+  // without any, so that what the helper moves does not pile up the others.
+  async keepPlaces() {
+    if (this.placed && this.blueprint?.id) this.dirty = true;
+    this.placed = false;
+    await this.flush();
+  }
+
+  // The editor is left: the helper's talk is no longer read.
+  leave() {
+    this.helper.close();
+    this.lock(false);
+  }
+
+  // While the helper answers, nothing in the editor changes the blueprint: it is the helper's.
+  lock(on) {
+    this.locked = on;
+    this.root.classList.toggle("wf-locked", on);
+    this.nameField.disabled = on;
+    this.deleteButton.disabled = on;
+    this.root.querySelector(".wf-ed-launch").disabled = on;
+    for (const box of [this.root.querySelector(".wf-canvas"), this.panel]) box.inert = on;
+  }
+
+  // The blueprint as saved, drawn again when it differs from the one shown: what the helper wrote.
+  async reload() {
+    const id = this.blueprint?.id;
+    if (!id || this.dirty || this.saving) return;
+    let checked;
+    try {
+      checked = await invoke("workflow_blueprint", { id });
+    } catch {
+      return;
+    }
+    if (this.blueprint?.id !== id || this.dirty) return;
+    if (!differs(this.blueprint, checked.blueprint)) return;
+    this.blueprint = structuredClone(checked.blueprint);
+    this.problems = checked.problems;
+    this.order = checked.order;
+    if (stacked(this.blueprint.nodes)) this.blueprint.nodes = arranged(this.blueprint, this.order);
+    if (this.selected?.node && !this.blueprint.nodes.some((node) => node.id === this.selected.node)) this.selected = null;
+    if (this.selected?.edge && !this.blueprint.edges.some((edge) => sameEdge(edge, this.selected.edge))) this.selected = null;
+    this.nameField.value = this.blueprint.name;
+    this.drawPalette();
+    this.drawCanvas();
+    this.drawPanel();
   }
 
   // Saves what is not saved yet: before going back to the list, closing or launching. Returns
@@ -194,6 +254,7 @@ export class WorkflowEditor {
   // Something changed: drawn now, saved half a second after the last change. `panel`: the panel
   // is drawn again too (a row added or removed); typing in it does not redraw it.
   changed({ panel = false } = {}) {
+    if (this.locked) return;
     this.dirty = true;
     this.status("editing");
     this.drawCanvas();
@@ -328,6 +389,7 @@ export class WorkflowEditor {
   }
 
   removeSelected() {
+    if (this.locked) return;
     if (this.selected?.edge) {
       this.blueprint.edges = this.blueprint.edges.filter((edge) => !sameEdge(edge, this.selected.edge));
     } else if (this.selected?.node) {
