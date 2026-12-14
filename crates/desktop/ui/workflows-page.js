@@ -3,11 +3,13 @@
 // stage, never its sessions. What the rows say comes from workflows-board.js; the data from the
 // commands of crates/desktop/src/flows.rs. While the page is open, the runs are read again every
 // 2 s; the badge of the bar (« N workflows running ») every 5 s. A blueprint opens in the editor
-// (workflows-editor.js), in the same dialog: Esc there goes back to the list.
+// (workflows-editor.js), in the same dialog: Esc there goes back to the list. « launch » on a row
+// or in the editor opens the launch window over the page (workflows-launch.js).
 
 import { VIEWS, KIND_LABELS, chain, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, runningCount, stage, startedByText, startsOf, when, endText } from "./workflows-board.js";
 import { namesShown, stepAmong } from "./ui-file.js";
 import { WorkflowEditor } from "./workflows-editor.js";
+import { WorkflowLaunch } from "./workflows-launch.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -31,7 +33,8 @@ function twoLines(main, sub, className) {
 }
 
 export class WorkflowsPage {
-  // `badge`: the button of the bar that counts the runs going. `context()` → { accounts }.
+  // `badge`: the button of the bar that counts the runs going. `context()` → { accounts, project:
+  // the folder of the tab in view, labels(accounts) → Map of each account with its usage }.
   constructor(dialog, badge, context) {
     this.dialog = dialog;
     this.badge = badge;
@@ -43,7 +46,8 @@ export class WorkflowsPage {
     this.message = dialog.querySelector(".wf-message");
     this.newButton = dialog.querySelector(".wf-new");
     this.editorBox = dialog.querySelector(".wf-editor");
-    this.editor = new WorkflowEditor(this.editorBox, { context, say: (text) => this.say(text), back: () => this.back() });
+    this.launcher = new WorkflowLaunch(dialog.querySelector(".wf-launch"), { context, launched: (id, name) => this.launched(id, name) });
+    this.editor = new WorkflowEditor(this.editorBox, { context, say: (text) => this.say(text), back: () => this.back(), launch: (checked) => this.launcher.open(checked) });
     this.newButton.addEventListener("click", () => this.edit(null));
     this.viewName = "blueprints";
     this.blueprints = { blueprints: [], unreadable: [] };
@@ -56,16 +60,22 @@ export class WorkflowsPage {
     this.blueprintField.addEventListener("change", () => this.draw());
     badge.addEventListener("click", () => this.open("running"));
     document.addEventListener("keydown", (event) => {
-      if (!dialog.open || event.key !== "F7" || this.editing()) return;
+      if (!dialog.open || event.key !== "F7" || this.editing() || this.launcher.isOpen()) return;
       event.preventDefault();
       this.switchTo(stepAmong(this.shownViews(), this.viewName, 1));
     });
     dialog.addEventListener("cancel", (event) => {
+      if (this.launcher.isOpen()) {
+        event.preventDefault();
+        this.launcher.close();
+        return;
+      }
       if (!this.editing()) return;
       event.preventDefault();
       this.back();
     });
     dialog.addEventListener("close", () => {
+      if (this.launcher.isOpen()) this.launcher.close();
       if (this.editing()) {
         this.editor.flush();
         this.showEditor(false);
@@ -113,6 +123,14 @@ export class WorkflowsPage {
     this.say("");
     this.showEditor(true);
     await this.editor.open(checked);
+  }
+
+  // A run asked from the launch window: shown with the runs going, where it waits for the service.
+  async launched(id, name) {
+    if (this.editing()) await this.back();
+    this.switchTo("running");
+    this.say(`« ${name} » launched: run ${id}.`);
+    await this.readRuns();
   }
 
   // From the editor back to the list of blueprints, once what was changed is saved.
@@ -168,7 +186,10 @@ export class WorkflowsPage {
     this.tabs.find((tab) => tab.dataset.view === "running").querySelector("b").textContent = String(going);
     this.fillFilters();
     const box = this.boxes[this.viewName];
+    // The rows are drawn anew every 2 s: the button that had the focus gets it back.
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset?.focus : undefined;
     box.replaceChildren(...this[`${this.viewName}Rows`]());
+    if (focused) box.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
   }
 
   // The project filter of « running » and « history », and the blueprint filter of « history »:
@@ -192,7 +213,7 @@ export class WorkflowsPage {
 
   blueprintsRows() {
     const shown = matching(this.blueprints.blueprints, this.searchField.value);
-    const rows = [this.head("wf-bp", ["Blueprint", "Starts", "Nodes", "Last run", "Running"])];
+    const rows = [this.head("wf-bp", ["Blueprint", "Starts", "Nodes", "Last run", "Running", ""])];
     for (const checked of shown) {
       const { blueprint, problems } = checked;
       const row = element("div", "wf-row wf-bp");
@@ -200,6 +221,7 @@ export class WorkflowsPage {
       const opener = element("button", "wf-open", "");
       opener.type = "button";
       opener.title = "open in the editor";
+      opener.dataset.focus = `open:${blueprint.id}`;
       opener.replaceChildren(...name.childNodes);
       opener.addEventListener("click", () => this.edit(checked));
       name.append(opener);
@@ -225,6 +247,15 @@ export class WorkflowsPage {
       const running = element("div");
       running.append(count ? element("span", "wf-count", String(count)) : element("span", "muted", "—"));
       row.append(running);
+      const launch = element("button", "wf-launch-open", "launch");
+      launch.type = "button";
+      launch.disabled = problems.length > 0;
+      launch.title = problems.length ? "fix its problems in the editor first" : "launch it by hand";
+      launch.dataset.focus = `launch:${blueprint.id}`;
+      launch.addEventListener("click", () => this.launcher.open(checked));
+      const end = element("div", "wf-end");
+      end.append(launch);
+      row.append(end);
       rows.push(row);
     }
     if (!this.blueprints.blueprints.length) rows.push(element("p", "wf-empty muted", "No blueprint yet: « new blueprint » starts one."));
@@ -304,6 +335,7 @@ export class WorkflowsPage {
     const asking = this.stopping === id;
     const button = element("button", asking ? "wf-stop asking" : "wf-stop", asking ? "really stop?" : "stop");
     button.type = "button";
+    button.dataset.focus = `stop:${id}`;
     button.addEventListener("click", async () => {
       if (this.stopping !== id) {
         this.stopping = id;

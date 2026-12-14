@@ -4895,7 +4895,7 @@ span.groups-blocked {
 .wf-hint { margin: 0; font-size: 11px; }
 .wf-row { display: grid; align-items: center; gap: 14px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .wf-head { padding: 0 14px; background: transparent; border: 0; color: var(--faint-text); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-.wf-bp { grid-template-columns: minmax(200px, 270px) minmax(170px, 235px) 1fr 140px 70px; }
+.wf-bp { grid-template-columns: minmax(200px, 270px) minmax(170px, 235px) 1fr 140px 70px 80px; }
 .wf-run { grid-template-columns: minmax(200px, 290px) 1fr 210px 110px; }
 .wf-history { grid-template-columns: minmax(180px, 250px) 120px 210px 140px 120px 1fr; }
 .wf-row > * { min-width: 0; }
@@ -5067,3 +5067,34 @@ button.wf-problem { cursor: pointer; }
 button.wf-problem:hover { text-decoration: underline; }
 .wf-panel textarea { font: inherit; color: var(--text); background: var(--background); border: var(--stroke) solid var(--line); border-radius: var(--radius); padding: 6px 8px; }
 .wf-panel input:focus, .wf-panel textarea:focus { outline: none; border-color: var(--line-strong); }
+
+/* The launch window (workflows-launch.js): over the Workflows page, which it makes inert. */
+#workflows { position: relative; }
+.wf-end { text-align: right; }
+.wf-launch-open { min-height: 26px; padding: 0 10px; }
+.wf-launch-open:disabled { opacity: 0.45; cursor: default; }
+.wf-ed-launch { min-height: 28px; padding: 0 12px; border-color: var(--active); background: var(--active); color: var(--on-active); }
+.wf-launch { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--background) 70%, transparent); }
+.wf-launch[hidden] { display: none; }
+.wf-launch-box { width: min(620px, 92%); max-height: 88%; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-pane); box-shadow: 0 20px 60px color-mix(in srgb, var(--background) 80%, transparent); }
+.wf-launch-head { padding: 16px 20px 8px; }
+.wf-launch-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text-strong); }
+.wf-launch-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 20px 10px; overflow: auto; }
+.wf-launch-body input[type="text"] { width: 100%; box-sizing: border-box; }
+.wf-launch-body input:focus { outline: none; border-color: var(--line-strong); }
+.wf-launch-row { display: grid; grid-template-columns: 1fr 200px; gap: 10px; align-items: center; padding: 2px 0; }
+.wf-launch-row code { color: var(--text-strong); }
+.wf-launch-none { margin: 0; font-size: 12px; }
+.wf-launch-nodes { display: flex; flex-direction: column; gap: 6px; }
+.wf-launch-nodes > summary { cursor: pointer; padding: 2px 0; }
+.wf-launch-changed { text-transform: none; letter-spacing: 0; }
+.wf-launch-agent { color: var(--waiting); }
+.wf-launch-row .wf-select.changed select { border-color: var(--active); }
+.wf-launch-hint { margin: 2px 0 0; font-size: 12px; line-height: 1.5; }
+.wf-launch-problems { margin: 0 20px 10px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--waiting); font-size: 12.5px; }
+.wf-launch-problems[hidden] { display: none; }
+.wf-launch-problems ul { margin: 4px 0 0; padding-left: 18px; }
+.wf-launch-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
+.wf-launch-foot button { min-height: 30px; padding: 0 14px; }
+.wf-launch-go { border-color: var(--active); background: var(--active); color: var(--on-active); }
+.wf-launch-go:disabled { opacity: 0.45; cursor: default; }

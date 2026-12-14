@@ -25,14 +25,14 @@ const EVENTS = [
   ["pr_opened", "a pull request is opened in the project"],
 ];
 
-function element(tag, className, text) {
+export function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
 }
 
-function button(text, className, run) {
+export function button(text, className, run) {
   const node = element("button", className, text);
   node.type = "button";
   node.addEventListener("click", run);
@@ -40,13 +40,13 @@ function button(text, className, run) {
 }
 
 // A labelled control of the panel.
-function field(label, ...controls) {
+export function field(label, ...controls) {
   const box = element("label", "wf-field");
   box.append(element("span", "wf-lbl", label), ...controls);
   return box;
 }
 
-function input(value, onInput, { placeholder = "", area = false, code = false } = {}) {
+export function input(value, onInput, { placeholder = "", area = false, code = false } = {}) {
   const node = element(area ? "textarea" : "input", code ? "wf-code" : "");
   if (!area) node.type = "text";
   node.value = value ?? "";
@@ -57,7 +57,7 @@ function input(value, onInput, { placeholder = "", area = false, code = false } 
 }
 
 // A <select> of [value, label] pairs, wrapped to be drawn in the theme's colours.
-function choice(options, value, onChange) {
+export function choice(options, value, onChange) {
   const wrap = element("span", "wf-select");
   const select = element("select");
   for (const [optionValue, label] of options) select.append(new Option(label, optionValue));
@@ -77,7 +77,7 @@ function check(label, checked, onChange) {
   return box;
 }
 
-function section(title, ...children) {
+export function section(title, ...children) {
   const box = element("div", "wf-section");
   box.append(element("div", "wf-lbl", title), ...children);
   return box;
@@ -127,6 +127,7 @@ export class WorkflowEditor {
       this.changed();
     });
     this.deleteButton.addEventListener("click", () => this.remove());
+    root.querySelector(".wf-ed-launch").addEventListener("click", () => this.launch());
     root.addEventListener("keydown", (event) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (event.target.closest("input, textarea, select")) return;
@@ -169,10 +170,20 @@ export class WorkflowEditor {
     });
   }
 
-  // Saves what is not saved yet: before going back to the list or closing.
+  // Saves what is not saved yet: before going back to the list, closing or launching. Returns
+  // once no save is on its way, the one already sent included.
   async flush() {
     clearTimeout(this.saveTimer);
     await this.save();
+    while (this.saving) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  // The blueprint as saved, with the problems of its check, to launch it: none when it could not
+  // be saved, which the state of the head says.
+  async launch() {
+    await this.flush();
+    if (!this.blueprint || this.dirty || !this.blueprint.id) return;
+    this.page.launch({ blueprint: this.blueprint, problems: this.problems });
   }
 
   status(text, wrong = false) {

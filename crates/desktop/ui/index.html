@@ -248,6 +248,7 @@
           <span class="wf-ed-state muted" role="status"></span>
           <span class="wf-grow"></span>
           <button class="wf-ed-delete" type="button">delete</button>
+          <button class="wf-ed-launch" type="button">launch…</button>
         </div>
         <div class="wf-canvas" tabindex="0" aria-label="canvas">
           <div class="wf-banner wf-floating" hidden></div>
@@ -263,6 +264,20 @@
       <aside class="wf-panel" aria-label="settings"></aside>
     </section>
     <p class="wf-hint muted">F7 the next view · esc close</p>
+    <div class="wf-launch" role="dialog" aria-modal="true" aria-labelledby="wf-launch-title" hidden>
+      <div class="wf-launch-box">
+        <div class="wf-launch-head">
+          <h2 class="wf-launch-title" id="wf-launch-title"></h2>
+          <div class="wf-launch-sub muted"></div>
+        </div>
+        <div class="wf-launch-body"></div>
+        <div class="wf-launch-problems" role="alert" hidden></div>
+        <div class="wf-launch-foot">
+          <button class="wf-launch-cancel" type="button">cancel</button>
+          <button class="wf-launch-go" type="button">launch</button>
+        </div>
+      </div>
+    </div>
   </dialog>
   <dialog id="agents" tabindex="-1" aria-label="agents">
     <div class="usage-head agents-head">
