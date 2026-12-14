@@ -100,8 +100,9 @@ param(
         $services = @(Get-CimInstance Win32_Process -Filter "Name = 'kindric.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -ieq $kindric -and $_.CommandLine -match 'flow-service' })
         $launchers | Stop-Process -Force -ErrorAction SilentlyContinue
         $launchers | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+        # A service that has already ended makes Wait-Process fail even silenced: nothing to wait for.
         foreach ($service in $services) {
-            Wait-Process -Id $service.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+            try { Wait-Process -Id $service.ProcessId -Timeout 10 -ErrorAction Stop } catch { }
         }
     }
 

@@ -161,7 +161,7 @@ pub fn sandboxed(_writable: &Path, _here: &Path, _args: &[OsString]) -> Result<C
     Err("Commands of a workflow's agent need a sandbox, which kindric has only under Linux and macOS.".into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

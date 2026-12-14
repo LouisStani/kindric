@@ -41,6 +41,13 @@ function Get-FlowService {
     return @(Get-CimInstance Win32_Process -Filter "Name = 'kindric.exe'" | Where-Object { $_.ExecutablePath -ieq (Join-Path $bin 'kindric.exe') -and $_.CommandLine -match 'flow-service' })
 }
 
+# What runs of the service, and the end of its log, when a check of it fails.
+function Show-Flows {
+    Get-CimInstance Win32_Process -Filter "Name = 'kindric-flows.exe' OR Name = 'kindric.exe'" | ForEach-Object { Write-Host "  $($_.ProcessId) parent $($_.ParentProcessId): $($_.CommandLine)" }
+    $log = Join-Path $env:APPDATA 'kindric\flows\service.log'
+    if (Test-Path $log) { Get-Content $log -Tail 15 | ForEach-Object { Write-Host "  log: $_" } }
+}
+
 # What a process started a moment ago shows, within 15 seconds.
 function Wait-Until([scriptblock]$Condition) {
     foreach ($try in 1..75) {
@@ -92,6 +99,7 @@ try {
     Check ($link.TargetPath -eq (Join-Path $bin 'kindric-desktop.exe')) 'it starts kindric-desktop'
     Check ((Get-RunValue) -eq ('"' + (Join-Path $bin 'kindric-flows.exe') + '"')) 'the workflows service starts at login'
     Check (Wait-Until { (Get-Flows).Count -eq 1 -and (Get-FlowService).Count -eq 1 }) 'it is started: kindric-flows runs kindric flow-service'
+    if ($script:Failures) { Show-Flows }
     $log = Join-Path $env:APPDATA 'kindric\flows\service.log'
     Check (Test-Path $log) 'the service writes into its log'
     Check ((Get-FlowService)[0].ParentProcessId -eq (Get-Flows)[0].Id) 'kindric flow-service is the child of kindric-flows'
@@ -109,6 +117,7 @@ try {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
     Check (@($userPath | Where-Object { $_ -eq $bin }).Count -eq 1) 'a second run updates without adding the folder twice'
     Check (Wait-Until { (Get-Flows).Count -eq 1 -and (Get-FlowService).Count -eq 1 -and (Get-FlowService)[0].ProcessId -ne $firstService }) 'the update starts the service again, once'
+    if ($script:Failures) { Show-Flows }
 
     & $Installer -Uninstall
     Check (-not (Test-Path (Join-Path $bin 'kindric.exe'))) 'uninstall removes the programs'

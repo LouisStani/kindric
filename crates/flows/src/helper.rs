@@ -413,6 +413,24 @@ mod tests {
         serde_json::from_str(include_str!("helper-example.json")).unwrap()
     }
 
+    /// The turn's lock is free, at once or after a child process forked by another test, which
+    /// holds the descriptors until it runs its program, has done so; says who holds it if not.
+    fn assert_not_working(root: &Path, id: &str) {
+        for _ in 0..40 {
+            if !is_working(root, id) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let lock = folder(root, id).unwrap().join(LOCK);
+        let holders = std::process::Command::new("lsof")
+            .arg(&lock)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_else(|error| error.to_string());
+        panic!("the turn's lock is still held after 2 s:\n{holders}");
+    }
+
     fn saved(root: &Path) -> Blueprint {
         let mut blueprint = example();
         blueprint.id = "triage".into();
@@ -533,7 +551,7 @@ mod tests {
             "{:?}",
             talk1.problems
         );
-        assert!(!is_working(&root, "triage"));
+        assert_not_working(&root, "triage");
 
         take_turn(&Turn {
             text: "again",
