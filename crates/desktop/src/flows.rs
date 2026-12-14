@@ -227,6 +227,22 @@ pub fn run(root: &Path, id: &str) -> Result<Run, String> {
     runs::load(root, id).map_err(|error| format!("The run {id} could not be read: {error}"))
 }
 
+/// A run whole, as its canvas shows it: the copy of the blueprint it started with, its steps, the
+/// order its nodes come in, the nodes a condition's answer left out of the current pass, and those
+/// that ran in a pass an edge back ended and are to come again.
+#[derive(Debug, Serialize)]
+pub struct RunView {
+    pub run: Run,
+    pub order: Vec<String>,
+    pub skipped: Vec<String>,
+    pub again: Vec<String>,
+}
+
+pub fn run_view(root: &Path, id: &str) -> Result<RunView, String> {
+    let found = run(root, id)?;
+    Ok(RunView { order: order(&found.blueprint), skipped: kindric_flows::engine::skipped(&found), again: kindric_flows::engine::to_come_again(&found), run: found })
+}
+
 /// What the launch dialog sends.
 #[derive(Debug, serde::Deserialize)]
 pub struct ByHand {
@@ -259,6 +275,24 @@ pub fn launch_by_hand(root: &Path, asked: ByHand, now: i64) -> Result<String, St
 /// Stops a run, or keeps one waiting for the service from starting; says which.
 pub fn stop(root: &Path, id: &str) -> Result<String, String> {
     tool::stop(root, id)
+}
+
+/// The thread of one pass of an Agent node, read only: which agent, on which account, and its
+/// last steps.
+#[derive(Debug, Serialize)]
+pub struct ThreadView {
+    pub agent: &'static str,
+    pub account: String,
+    pub steps: Vec<kindric_core::steps::Step>,
+}
+
+/// How the page names an agent.
+pub fn agent_name(agent: Agent) -> &'static str {
+    match agent {
+        Agent::ClaudeCode => "Claude Code",
+        Agent::Codex => "Codex",
+        Agent::OpenCode => "OpenCode",
+    }
 }
 
 /// The agent session of one pass of an Agent node: its agent, account and session id.
@@ -472,6 +506,19 @@ mod tests {
         assert!(launch::asked(&folder.0).expect("read").0.is_empty());
         let missing = ByHand { blueprint: "nothing".into(), project: "/work".into(), account: None, node_accounts: BTreeMap::new(), values: BTreeMap::new() };
         assert!(launch_by_hand(&folder.0, missing, 50).unwrap_err().starts_with("The workflow « nothing » could not be read"));
+    }
+
+    #[test]
+    fn a_run_comes_whole_with_the_order_of_its_nodes() {
+        let folder = Folder::new("view");
+        runs::save(&folder.0, &going("triage-10", 10, vec![step("start", 1, StepState::Done { at: 11, seq: 1 })])).expect("saved");
+        let view = run_view(&folder.0, "triage-10").expect("read");
+        assert_eq!(view.run.steps.len(), 1);
+        assert_eq!(view.order, vec!["start", "fix", "ping"]);
+        assert!(view.skipped.is_empty());
+        assert!(view.again.is_empty());
+        assert!(run_view(&folder.0, "nothing").unwrap_err().starts_with("The run nothing could not be read"));
+        assert_eq!(agent_name(Agent::OpenCode), "OpenCode");
     }
 
     #[test]

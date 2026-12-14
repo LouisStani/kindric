@@ -415,8 +415,8 @@ fn workflow_runs() -> Result<flows::Runs, String> {
 
 /// A run whole, with the copy of the blueprint it started with: what its canvas shows.
 #[tauri::command(async)]
-fn workflow_run(id: String) -> Result<kindric_flows::runs::Run, String> {
-    flows::run(&flows_root()?, &id)
+fn workflow_run(id: String) -> Result<flows::RunView, String> {
+    flows::run_view(&flows_root()?, &id)
 }
 
 /// Asks the service to run a blueprint; gives the run's id at once.
@@ -435,12 +435,13 @@ const THREAD_STEPS: usize = 60;
 
 /// The thread of one pass of an Agent node of a run, read only: its session is never shown.
 #[tauri::command(async)]
-fn workflow_thread(run: String, node: String, pass: u32) -> Result<Vec<steps::Step>, String> {
+fn workflow_thread(run: String, node: String, pass: u32) -> Result<flows::ThreadView, String> {
     let found = flows::run(&flows_root()?, &run)?;
     let thread = flows::thread_of(&found, &node, pass)?;
     let paths = accounts::paths().map_err(|error| error.to_string())?;
     let account_dir = accounts::dir_of(&paths, &thread.account, implicit_default(&thread.account)?);
-    Ok(steps::of_agent(thread.agent, &account_dir, &thread.session, THREAD_STEPS).0)
+    let steps = steps::of_agent(thread.agent, &account_dir, &thread.session, THREAD_STEPS).0;
+    Ok(flows::ThreadView { agent: flows::agent_name(thread.agent), account: thread.account, steps })
 }
 
 /// How many steps the detail shows.

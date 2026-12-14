@@ -4943,8 +4943,8 @@ span.groups-blocked {
 .wf-new[hidden] { display: none; }
 .wf-open { display: block; width: 100%; padding: 0; text-align: left; background: transparent; border: 0; color: inherit; font: inherit; cursor: pointer; }
 .wf-open:hover .wf-main, .wf-open:focus-visible .wf-main { text-decoration: underline; }
-.wf-editor { flex: 1; min-height: 0; display: flex; gap: 0; border: 1px solid var(--line); border-radius: var(--radius-pane); overflow: hidden; }
-.wf-editor[hidden] { display: none; }
+.wf-editor, .wf-runview { flex: 1; min-height: 0; display: flex; gap: 0; border: 1px solid var(--line); border-radius: var(--radius-pane); overflow: hidden; }
+.wf-editor[hidden], .wf-runview[hidden] { display: none; }
 .wf-ed-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wf-ed-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .wf-ed-back { padding: 0; background: transparent; border: 0; color: var(--muted); font: inherit; cursor: pointer; }
@@ -5098,3 +5098,37 @@ button.wf-problem:hover { text-decoration: underline; }
 .wf-launch-foot button { min-height: 30px; padding: 0 14px; }
 .wf-launch-go { border-color: var(--active); background: var(--active); color: var(--on-active); }
 .wf-launch-go:disabled { opacity: 0.45; cursor: default; }
+
+/* A run, read only (workflows-run.js): the state of each node on the canvas, what the chosen node
+   did on the right. Colours of the theme only. */
+.wf-rv-name { margin: 0; color: var(--text-strong); font-size: 16px; font-weight: 700; }
+.wf-rv-line { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.wf-rv-stop[hidden] { display: none; }
+.wf-rv-stop.asking { border-color: var(--error); color: var(--error); }
+.wf-runview .wf-canvas .wf-node { cursor: pointer; }
+.wf-node.is-done .wf-node-mark { color: var(--done); }
+.wf-node.is-running { border-color: var(--active); }
+.wf-node.is-running .wf-node-mark { color: var(--active); }
+.wf-node.is-waiting { border-style: dashed; border-color: var(--waiting); }
+.wf-node.is-waiting .wf-node-mark { color: var(--waiting); }
+.wf-node.is-stopped .wf-node-mark { color: var(--faint-text); }
+.wf-node.is-none { opacity: 0.6; }
+.wf-node.is-again { opacity: 0.6; }
+.wf-node.is-again .wf-node-mark { color: var(--muted); }
+.wf-node.is-skipped { opacity: 0.35; border-style: dashed; }
+.wf-node.is-skipped .wf-node-title { text-decoration: line-through; }
+.wf-run-panel { width: 520px; }
+.wf-rv-passes { margin-left: auto; display: flex; gap: 2px; font-weight: 400; }
+.wf-rv-passes button { min-height: 24px; padding: 0 8px; font-size: 12px; }
+.wf-rv-passes button.on { border-color: var(--active); color: var(--text-strong); }
+.wf-rv-state { color: var(--text); }
+.wf-rv-missing { color: var(--waiting); }
+.wf-th-tool { padding: 3px 8px; font-size: 12px; color: var(--text); border-left: 2px solid var(--line-strong); overflow-wrap: anywhere; }
+.wf-th-tool.no { border-left-color: var(--error); }
+.wf-th-tool.no b { color: var(--error); }
+.wf-th-tool b { font-weight: 600; }
+.wf-th-msg { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--background); overflow-wrap: anywhere; }
+.wf-th-msg.wf-th-prompt { background: var(--raised); }
+.wf-th-who { font-size: 10.5px; letter-spacing: 0.07em; text-transform: uppercase; color: var(--faint-text); margin-bottom: 2px; }
+.wf-rv-gives { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; }
+.wf-rv-gives span { overflow-wrap: anywhere; white-space: pre-wrap; }

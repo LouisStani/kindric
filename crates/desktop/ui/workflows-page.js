@@ -4,12 +4,14 @@
 // commands of crates/desktop/src/flows.rs. While the page is open, the runs are read again every
 // 2 s; the badge of the bar (« N workflows running ») every 5 s. A blueprint opens in the editor
 // (workflows-editor.js), in the same dialog: Esc there goes back to the list. « launch » on a row
-// or in the editor opens the launch window over the page (workflows-launch.js).
+// or in the editor opens the launch window over the page (workflows-launch.js). A run of « running »
+// or « history » opens read only, with the state of each node (workflows-run.js).
 
 import { VIEWS, KIND_LABELS, chain, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, runningCount, stage, startedByText, startsOf, when, endText } from "./workflows-board.js";
 import { namesShown, stepAmong } from "./ui-file.js";
 import { WorkflowEditor } from "./workflows-editor.js";
 import { WorkflowLaunch } from "./workflows-launch.js";
+import { WorkflowRun } from "./workflows-run.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -48,6 +50,7 @@ export class WorkflowsPage {
     this.editorBox = dialog.querySelector(".wf-editor");
     this.launcher = new WorkflowLaunch(dialog.querySelector(".wf-launch"), { context, launched: (id, name) => this.launched(id, name) });
     this.editor = new WorkflowEditor(this.editorBox, { context, say: (text) => this.say(text), back: () => this.back(), launch: (checked) => this.launcher.open(checked) });
+    this.runView = new WorkflowRun(dialog.querySelector(".wf-runview"), { say: (text) => this.say(text), back: () => this.back() });
     this.newButton.addEventListener("click", () => this.edit(null));
     this.viewName = "blueprints";
     this.blueprints = { blueprints: [], unreadable: [] };
@@ -60,7 +63,7 @@ export class WorkflowsPage {
     this.blueprintField.addEventListener("change", () => this.draw());
     badge.addEventListener("click", () => this.open("running"));
     document.addEventListener("keydown", (event) => {
-      if (!dialog.open || event.key !== "F7" || this.editing() || this.launcher.isOpen()) return;
+      if (!dialog.open || event.key !== "F7" || this.editing() || this.runView.isOpen() || this.launcher.isOpen()) return;
       event.preventDefault();
       this.switchTo(stepAmong(this.shownViews(), this.viewName, 1));
     });
@@ -70,12 +73,13 @@ export class WorkflowsPage {
         this.launcher.close();
         return;
       }
-      if (!this.editing()) return;
+      if (!this.editing() && !this.runView.isOpen()) return;
       event.preventDefault();
       this.back();
     });
     dialog.addEventListener("close", () => {
       if (this.launcher.isOpen()) this.launcher.close();
+      if (this.runView.isOpen()) this.showRun(null);
       if (this.editing()) {
         this.editor.flush();
         this.showEditor(false);
@@ -100,7 +104,7 @@ export class WorkflowsPage {
 
   async open(view = "blueprints") {
     if (!this.dialog.open) this.dialog.showModal();
-    if (this.editing()) await this.back();
+    if (this.editing() || this.runView.isOpen()) await this.back();
     this.say("");
     const shown = this.shownViews();
     this.switchTo(shown.includes(view) ? view : (shown[0] ?? view));
@@ -125,6 +129,18 @@ export class WorkflowsPage {
     await this.editor.open(checked);
   }
 
+  // Opens run `id` read only, from the view in sight; null closes it.
+  async showRun(id) {
+    if (id === null) {
+      this.runView.close();
+      this.dialog.classList.toggle("editing", this.editing());
+      return;
+    }
+    this.say("");
+    this.dialog.classList.add("editing");
+    await this.runView.open(id, this.viewName);
+  }
+
   // A run asked from the launch window: shown with the runs going, where it waits for the service.
   async launched(id, name) {
     if (this.editing()) await this.back();
@@ -133,8 +149,16 @@ export class WorkflowsPage {
     await this.readRuns();
   }
 
-  // From the editor back to the list of blueprints, once what was changed is saved.
+  // From the editor back to the list of blueprints, once what was changed is saved; from a run
+  // back to the view it was opened from.
   async back() {
+    if (this.runView.isOpen()) {
+      const from = this.runView.from;
+      this.showRun(null);
+      this.switchTo(from);
+      this.dialog.querySelector(`[data-focus="${CSS.escape(`run:${this.runView.id}`)}"]`)?.focus();
+      return;
+    }
     await this.editor.flush();
     this.showEditor(false);
     this.switchTo("blueprints");
@@ -280,7 +304,7 @@ export class WorkflowsPage {
     for (const run of going) {
       const seen = stage(run);
       const row = element("div", "wf-row wf-run");
-      row.append(twoLines(run.name, [folderName(run.project), run.account].filter(Boolean).join(" · "), "wf-name"));
+      row.append(this.runOpener(run.id, twoLines(run.name, [folderName(run.project), run.account].filter(Boolean).join(" · "), "wf-name")));
       const state = element("div", "wf-state");
       const bar = element("div", "wf-stage");
       for (const box of seen.boxes) {
@@ -308,7 +332,7 @@ export class WorkflowsPage {
     const rows = [this.head("wf-history", ["Workflow", "Project", "Started by", "When", "End", "Gave"])];
     for (const run of ended) {
       const row = element("div", "wf-row wf-history");
-      row.append(element("div", "wf-name wf-main", run.name));
+      row.append(this.runOpener(run.id, twoLines(run.name, "", "wf-name")));
       row.append(element("div", "", folderName(run.project)));
       row.append(element("div", "", startedByText(run.started_by)));
       row.append(twoLines(when(run.started), lasted(run)));
@@ -321,6 +345,17 @@ export class WorkflowsPage {
     }
     if (!ended.length) rows.push(element("p", "wf-empty muted", "No workflow ended in the last 30 days."));
     return rows;
+  }
+
+  // The name cell of a run's row, as a button that opens the run read only.
+  runOpener(id, cell) {
+    const opener = element("button", "wf-open wf-name", "");
+    opener.type = "button";
+    opener.title = "see where each node is and what it did";
+    opener.dataset.focus = `run:${id}`;
+    opener.replaceChildren(...cell.childNodes);
+    opener.addEventListener("click", () => this.showRun(id));
+    return opener;
   }
 
   head(className, names) {

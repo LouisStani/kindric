@@ -61,6 +61,30 @@ pub fn fields(run: &Run) -> BTreeMap<String, String> {
     Replay::new(run).fields
 }
 
+/// The nodes that ran in a pass an edge back ended and have not started in the pass going: they are
+/// to come again. In the order of the blueprint.
+pub fn to_come_again(run: &Run) -> Vec<String> {
+    let replay = Replay::new(run);
+    run.blueprint
+        .nodes
+        .iter()
+        .filter(|node| !replay.started.contains(node.id.as_str()) && run.steps.iter().any(|step| step.node == node.id))
+        .map(|node| node.id.clone())
+        .collect()
+}
+
+/// The nodes of the current pass that a condition's answer left out: they will not run unless an
+/// edge back starts a new pass before them. In the order of the blueprint.
+pub fn skipped(run: &Run) -> Vec<String> {
+    let replay = Replay::new(run);
+    run.blueprint
+        .nodes
+        .iter()
+        .filter(|node| replay.skipped.contains(node.id.as_str()))
+        .map(|node| node.id.clone())
+        .collect()
+}
+
 /// What starts now.
 pub fn plan(run: &Run) -> Plan {
     if !run.is_going() {
@@ -114,6 +138,8 @@ struct Replay<'a> {
     fired: HashMap<usize, bool>,
     /// Nodes started in the current pass, or skipped.
     started: HashSet<&'a str>,
+    /// Nodes skipped in the current pass.
+    skipped: HashSet<&'a str>,
     /// Nodes an edge back has sent the run to again.
     again: Vec<&'a str>,
     /// Nodes asked for what a node further on lacks: (node, asker, ask).
@@ -137,6 +163,7 @@ impl<'a> Replay<'a> {
             fields: BTreeMap::new(),
             fired: HashMap::new(),
             started: HashSet::new(),
+            skipped: HashSet::new(),
             again: Vec::new(),
             answers: Vec::new(),
             retries: Vec::new(),
@@ -304,6 +331,7 @@ impl<'a> Replay<'a> {
             return;
         }
         self.started.insert(node);
+        self.skipped.insert(node);
         let outgoing: Vec<(usize, &'a str)> = self
             .blueprint
             .edges
@@ -331,6 +359,7 @@ impl<'a> Replay<'a> {
             }
         }
         self.started.retain(|started| !after.contains(started));
+        self.skipped.retain(|skipped| !after.contains(skipped));
         if !self.again.contains(&node) {
             self.again.push(node);
         }
@@ -636,6 +665,7 @@ mod tests {
             }
         });
         assert_eq!(seen, vec!["start#1", "x#1", "if#1", "yes#1", "after#1"]);
+        assert_eq!(skipped(&run), vec!["no"]);
     }
 
     #[test]
@@ -740,6 +770,19 @@ mod tests {
                 "fix#3", "tests#3", "pass#3", "pr#1"
             ]
         );
+        // « pr », left out by each « no », is not skipped once the last pass reaches it.
+        assert!(skipped(&run).is_empty());
+        assert!(to_come_again(&run).is_empty(), "the last pass reached every node again");
+        // Cut while the second pass of « fix » runs: « tests » and « pass » ran in the first pass
+        // only, and come again.
+        let second = run.steps.iter().find(|step| step.node == "fix" && step.pass == 2).map(|step| step.seq).expect("fix#2");
+        run.steps.retain(|step| step.seq <= second);
+        for step in &mut run.steps {
+            if step.seq == second {
+                step.state = StepState::Running;
+            }
+        }
+        assert_eq!(to_come_again(&run), vec!["tests", "pass"]);
     }
 
     #[test]

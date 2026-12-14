@@ -263,6 +263,26 @@
       </div>
       <aside class="wf-panel" aria-label="settings"></aside>
     </section>
+    <section class="wf-runview" aria-label="run" hidden>
+      <div class="wf-ed-main">
+        <div class="wf-ed-head">
+          <button class="wf-ed-back wf-rv-back" type="button">Running /</button>
+          <h3 class="wf-rv-name"></h3>
+          <span class="wf-rv-line muted"></span>
+          <span class="wf-grow"></span>
+          <button class="wf-rv-stop" type="button" hidden>stop</button>
+        </div>
+        <div class="wf-canvas" tabindex="0" aria-label="canvas of the run">
+          <div class="wf-tools wf-floating">
+            <button class="wf-zoom-out" type="button" aria-label="zoom out">−</button>
+            <button class="wf-zoom" type="button" title="back to 100 %">100%</button>
+            <button class="wf-zoom-in" type="button" aria-label="zoom in">+</button>
+            <button class="wf-fit" type="button">fit</button>
+          </div>
+        </div>
+      </div>
+      <aside class="wf-panel wf-run-panel" aria-label="what the node did" aria-live="polite"></aside>
+    </section>
     <p class="wf-hint muted">F7 the next view · esc close</p>
     <div class="wf-launch" role="dialog" aria-modal="true" aria-labelledby="wf-launch-title" hidden>
       <div class="wf-launch-box">

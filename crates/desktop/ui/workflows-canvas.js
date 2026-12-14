@@ -5,6 +5,7 @@
 // read-only canvas of a run uses it too, with the state of each node.
 
 import { KIND_NAMES, NODE_WIDTH, edgeLabel, edgePath, fit, goesBack, nodeLine } from "./workflows-graph.js";
+import { edgePassed } from "./workflows-run-state.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const MIN_SCALE = 0.3;
@@ -66,7 +67,7 @@ export class WorkflowCanvas {
       const back = goesBack(order, edge);
       const path = edgePath(from, to, back);
       const chosen = sameEdge(selected?.edge, edge);
-      const passed = states && states[edge.from]?.done && states[edge.to] && !states[edge.to].idle;
+      const passed = states && edgePassed(states, edge);
       const className = ["wf-line", back && "back", chosen && "chosen", passed && "passed"].filter(Boolean).join(" ");
       const hit = svg("path", { d: path.d, class: "wf-hit" });
       hit.addEventListener("pointerdown", (event) => {
