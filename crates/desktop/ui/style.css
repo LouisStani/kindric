@@ -4872,3 +4872,66 @@ span.groups-blocked {
 .row-account {
   color: var(--faint-text);
 }
+
+/* The workflows page (F7, workflows-page.js): blueprints, runs going, history. Its colours are the
+   theme's: a kind of node keeps one, the boxes of a stage say done, running or waiting. */
+#workflows-going { flex-shrink: 0; display: flex; align-items: center; gap: 7px; padding: 2px 10px; border: var(--stroke) solid var(--active); border-radius: var(--radius); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+#workflows-going::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--active); box-shadow: 0 0 0 3px color-mix(in srgb, var(--active) 30%, transparent); }
+#workflows-going[hidden] { display: none; }
+#workflows { width: min(1280px, 96vw); height: 90vh; max-height: 90vh; outline: none; display: none; flex-direction: column; gap: 12px; padding: 16px 18px; }
+#workflows[open] { display: flex; }
+.wf-top { align-items: center; justify-content: flex-start; }
+.wf-grow { flex: 1; }
+.wf-views { display: flex; gap: 3px; padding: 3px; background: var(--surface); border: var(--stroke) solid var(--line); border-radius: var(--radius-pane); }
+.wf-view-tab { min-height: 30px; padding: 0 12px; color: var(--muted); background: transparent; border: var(--stroke) solid transparent; border-radius: var(--radius); }
+.wf-view-tab b { margin-left: 5px; font-weight: 400; color: var(--faint-text); }
+.wf-view-tab[aria-selected="true"] { color: var(--text-strong); background: var(--line); border-color: var(--waiting); }
+.wf-view-tab[hidden] { display: none; }
+.wf-search { width: 240px; }
+.wf-search[hidden], .wf-project[hidden], .wf-blueprint[hidden], .wf-message[hidden] { display: none; }
+.wf-message { margin: 0; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--waiting); }
+.wf-box { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.wf-box[hidden] { display: none; }
+.wf-hint { margin: 0; font-size: 11px; }
+.wf-row { display: grid; align-items: center; gap: 14px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.wf-head { padding: 0 14px; background: transparent; border: 0; color: var(--faint-text); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+.wf-bp { grid-template-columns: minmax(200px, 270px) minmax(170px, 235px) 1fr 140px 70px; }
+.wf-run { grid-template-columns: minmax(200px, 290px) 1fr 210px 110px; }
+.wf-history { grid-template-columns: minmax(180px, 250px) 120px 210px 140px 120px 1fr; }
+.wf-row > * { min-width: 0; }
+.wf-name.wf-main, .wf-name .wf-main { color: var(--text-strong); font-weight: 700; }
+.wf-sub { margin-top: 2px; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-strip { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.wf-arrow { color: var(--faint); font-size: 10px; }
+.wf-kind { --kind: var(--muted); font-style: normal; font-size: 10.5px; padding: 1px 6px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--kind) 45%, transparent); color: var(--kind); white-space: nowrap; }
+.wf-kind-start { --kind: var(--done); }
+.wf-kind-agent { --kind: var(--waiting); }
+.wf-kind-api { --kind: var(--text); }
+.wf-kind-command { --kind: var(--muted); }
+.wf-kind-condition { --kind: var(--faint-text); }
+.wf-kind-notify { --kind: var(--error); }
+.wf-kind-git { --kind: var(--active); }
+.wf-problems { margin-left: 6px; font-size: 11px; color: var(--waiting); cursor: help; }
+.wf-count { display: inline-block; padding: 1px 8px; border: var(--stroke) solid var(--active); border-radius: var(--radius); }
+.wf-state { display: flex; flex-direction: column; gap: 7px; }
+.wf-stage { display: flex; gap: 3px; height: 8px; }
+.wf-box-none, .wf-box-done, .wf-box-running, .wf-box-waiting, .wf-box-stopped { flex: 1; border-radius: 3px; background: var(--line); }
+.wf-box-done { background: var(--done); }
+.wf-box-running { background: var(--active); }
+.wf-box-waiting { background: repeating-linear-gradient(45deg, var(--muted) 0 4px, var(--line) 4px 8px); }
+.wf-box-stopped { background: var(--faint); }
+.wf-stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wf-lead { color: var(--text-strong); }
+.wf-badge { font-size: 11px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--line-strong); color: var(--muted); }
+.wf-badge-back { color: var(--waiting); }
+.wf-actions { text-align: right; }
+.wf-stop { padding: 3px 10px; }
+.wf-stop.asking { border-color: var(--error); color: var(--error); }
+.wf-finished { color: var(--done); }
+.wf-gave { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.wf-empty { margin: 12px 14px; }
+.wf-unreadable { margin: 0 14px; color: var(--waiting); }
+.wf-foot { margin: auto 14px 0; padding-top: 10px; font-size: 12px; }
+/* The system draws a select in its own grey: drawn like a field, its arrow two gradients of the theme. */
+.wf-top select { appearance: none; min-height: 30px; padding: 0 28px 0 10px; color: var(--text); border: var(--stroke) solid var(--line); border-radius: var(--radius); font: inherit;
+  background: linear-gradient(45deg, transparent 50%, var(--muted) 50%) right 15px center / 5px 5px no-repeat, linear-gradient(135deg, var(--muted) 50%, transparent 50%) right 10px center / 5px 5px no-repeat, var(--surface); }

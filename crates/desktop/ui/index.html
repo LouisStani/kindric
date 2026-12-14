@@ -17,6 +17,7 @@
     <div id="overview-tab"></div>
     <nav id="tabs"></nav>
     <ol id="chips"></ol>
+    <button id="workflows-going" type="button" hidden></button>
     <p id="brand">kindric<span class="cursor"></span></p>
     <button id="update" type="button" hidden></button>
     <p id="status" role="status" hidden></p>
@@ -220,6 +221,25 @@
     </div>
     <div class="usage-body"></div>
     <p class="usage-hint muted"></p>
+  </dialog>
+  <dialog id="workflows" tabindex="-1" aria-label="workflows">
+    <div class="usage-head wf-top">
+      <h1>workflows</h1>
+      <div class="wf-views" role="tablist" aria-label="view">
+        <button type="button" role="tab" class="wf-view-tab" data-view="blueprints" aria-selected="true">blueprints <b>0</b></button>
+        <button type="button" role="tab" class="wf-view-tab" data-view="running" aria-selected="false">running <b>0</b></button>
+        <button type="button" role="tab" class="wf-view-tab" data-view="history" aria-selected="false">history <b>30 days</b></button>
+      </div>
+      <span class="wf-grow"></span>
+      <select class="wf-blueprint" aria-label="blueprint" hidden></select>
+      <select class="wf-project" aria-label="project" hidden></select>
+      <input class="wf-search" type="search" placeholder="search the blueprints" spellcheck="false" autocomplete="off" aria-label="search the blueprints">
+    </div>
+    <p class="wf-message" role="status" hidden></p>
+    <section class="wf-box wf-blueprints-box" aria-label="blueprints"></section>
+    <section class="wf-box wf-running-box" aria-label="running" hidden></section>
+    <section class="wf-box wf-history-box" aria-label="history" hidden></section>
+    <p class="wf-hint muted">F7 the next view · esc close</p>
   </dialog>
   <dialog id="agents" tabindex="-1" aria-label="agents">
     <div class="usage-head agents-head">

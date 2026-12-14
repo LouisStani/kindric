@@ -1,0 +1,291 @@
+// The Workflows page (F7; decisions 795-798, 810): the blueprints, shared by all projects, apart
+// from the runs that go and from the history of the last 30 days. A run shows only its global
+// stage, never its sessions. What the rows say comes from workflows-board.js; the data from the
+// commands of crates/desktop/src/flows.rs. While the page is open, the runs are read again every
+// 2 s; the badge of the bar (« N workflows running ») every 5 s.
+
+import { VIEWS, KIND_LABELS, chain, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, runningCount, stage, startedByText, startsOf, when, endText } from "./workflows-board.js";
+import { namesShown, stepAmong } from "./ui-file.js";
+
+const { invoke } = window.__TAURI__.core;
+
+const OPEN_EVERY = 2000;
+const BAR_EVERY = 5000;
+// How long a « stop » waits for its second click.
+const CONFIRM_MS = 4000;
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function twoLines(main, sub, className) {
+  const cell = element("div", className);
+  cell.append(element("div", "wf-main", main));
+  if (sub) cell.append(element("div", "wf-sub muted", sub));
+  return cell;
+}
+
+export class WorkflowsPage {
+  // `badge`: the button of the bar that counts the runs going.
+  constructor(dialog, badge) {
+    this.dialog = dialog;
+    this.badge = badge;
+    this.tabs = [...dialog.querySelectorAll(".wf-view-tab")];
+    this.boxes = Object.fromEntries(VIEWS.map((view) => [view, dialog.querySelector(`.wf-${view}-box`)]));
+    this.searchField = dialog.querySelector(".wf-search");
+    this.projectField = dialog.querySelector(".wf-project");
+    this.blueprintField = dialog.querySelector(".wf-blueprint");
+    this.message = dialog.querySelector(".wf-message");
+    this.viewName = "blueprints";
+    this.blueprints = { blueprints: [], unreadable: [] };
+    this.runs = { runs: [], waiting: [], unreadable: [] };
+    this.stopping = null;
+    this.timer = null;
+    for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
+    this.searchField.addEventListener("input", () => this.draw());
+    this.projectField.addEventListener("change", () => this.draw());
+    this.blueprintField.addEventListener("change", () => this.draw());
+    badge.addEventListener("click", () => this.open("running"));
+    document.addEventListener("keydown", (event) => {
+      if (!dialog.open || event.key !== "F7") return;
+      event.preventDefault();
+      this.switchTo(stepAmong(this.shownViews(), this.viewName, 1));
+    });
+    dialog.addEventListener("close", () => {
+      clearInterval(this.timer);
+      this.timer = null;
+      this.stopping = null;
+    });
+  }
+
+  // Counts the runs for the bar now, then every 5 s.
+  start() {
+    this.readRuns();
+    setInterval(() => {
+      if (!this.dialog.open) this.readRuns();
+    }, BAR_EVERY);
+  }
+
+  shownViews() {
+    return namesShown(VIEWS, (view) => this.tabs.find((tab) => tab.dataset.view === view));
+  }
+
+  async open(view = "blueprints") {
+    if (!this.dialog.open) this.dialog.showModal();
+    this.say("");
+    const shown = this.shownViews();
+    this.switchTo(shown.includes(view) ? view : (shown[0] ?? view));
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.readRuns(), OPEN_EVERY);
+    await Promise.all([this.readBlueprints(), this.readRuns()]);
+  }
+
+  switchTo(name) {
+    this.viewName = name;
+    for (const tab of this.tabs) tab.setAttribute("aria-selected", String(tab.dataset.view === name));
+    for (const [view, box] of Object.entries(this.boxes)) box.hidden = view !== name;
+    this.searchField.hidden = name !== "blueprints";
+    this.projectField.hidden = name === "blueprints";
+    this.blueprintField.hidden = name !== "history";
+    if (name === "blueprints") this.searchField.focus();
+    this.draw();
+  }
+
+  say(text) {
+    this.message.textContent = text;
+    this.message.hidden = !text;
+  }
+
+  async readBlueprints() {
+    try {
+      this.blueprints = await invoke("workflow_blueprints");
+    } catch (error) {
+      this.say(String(error));
+    }
+    this.draw();
+  }
+
+  async readRuns() {
+    try {
+      this.runs = await invoke("workflow_runs");
+    } catch (error) {
+      if (this.dialog.open) this.say(String(error));
+    }
+    const going = goingCount(this.runs);
+    this.badge.hidden = going === 0;
+    this.badge.textContent = `${going} workflow${going === 1 ? "" : "s"} running`;
+    if (this.dialog.open) this.draw();
+  }
+
+  draw() {
+    if (!this.dialog.open) return;
+    const going = goingCount(this.runs);
+    this.tabs.find((tab) => tab.dataset.view === "blueprints").querySelector("b").textContent = String(this.blueprints.blueprints.length);
+    this.tabs.find((tab) => tab.dataset.view === "running").querySelector("b").textContent = String(going);
+    this.fillFilters();
+    const box = this.boxes[this.viewName];
+    box.replaceChildren(...this[`${this.viewName}Rows`]());
+  }
+
+  // The project filter of « running » and « history », and the blueprint filter of « history »:
+  // the choices of the rows the view has, the one chosen kept.
+  fillFilters() {
+    const rows = this.viewName === "running" ? [...this.runs.runs.filter((row) => !row.ended), ...this.runs.waiting] : history(this.runs);
+    fill(this.projectField, "all projects", projectsOf(rows).map((project) => [project, folderName(project)]));
+    const names = new Map(rows.map((row) => [row.blueprint, row.name]));
+    fill(this.blueprintField, "all blueprints", [...names].sort((one, other) => one[1].localeCompare(other[1])));
+  }
+
+  filtered(rows) {
+    const project = this.projectField.value;
+    const blueprint = this.viewName === "history" ? this.blueprintField.value : "";
+    return rows.filter((row) => (!project || row.project === project) && (!blueprint || row.blueprint === blueprint));
+  }
+
+  unreadable(list) {
+    return list.map((why) => element("p", "wf-unreadable", `${why}. Open it in an editor, or remove it.`));
+  }
+
+  blueprintsRows() {
+    const shown = matching(this.blueprints.blueprints, this.searchField.value);
+    const rows = [this.head("wf-bp", ["Blueprint", "Starts", "Nodes", "Last run", "Running"])];
+    for (const checked of shown) {
+      const { blueprint, problems } = checked;
+      const row = element("div", "wf-row wf-bp");
+      row.append(twoLines(blueprint.name, blueprint.description || "", "wf-name"));
+      const starts = startsOf(blueprint);
+      row.append(twoLines(starts.line, starts.detail));
+      const strip = element("div", "wf-strip");
+      chain(checked).forEach((node, index) => {
+        if (index) strip.append(element("span", "wf-arrow", "→"));
+        const chip = element("i", `wf-kind wf-kind-${node.kind}`, KIND_LABELS[node.kind]);
+        chip.title = node.title;
+        strip.append(chip);
+      });
+      if (problems.length) {
+        const flag = element("span", "wf-problems", `${problems.length} problem${problems.length === 1 ? "" : "s"}`);
+        flag.title = problems.map((problem) => (problem.node ? `${problem.node}: ${problem.message}` : problem.message)).join("\n");
+        strip.append(flag);
+      }
+      row.append(strip);
+      const last = lastRun(this.runs, blueprint.id);
+      row.append(last ? twoLines(when(last.started), folderName(last.project)) : element("div", "muted", "—"));
+      const count = runningCount(this.runs, blueprint.id);
+      const running = element("div");
+      running.append(count ? element("span", "wf-count", String(count)) : element("span", "muted", "—"));
+      row.append(running);
+      rows.push(row);
+    }
+    if (!this.blueprints.blueprints.length) rows.push(element("p", "wf-empty muted", "No blueprint yet."));
+    else if (!shown.length) rows.push(element("p", "wf-empty muted", "No blueprint matches this search."));
+    rows.push(...this.unreadable(this.blueprints.unreadable));
+    rows.push(element("p", "wf-foot muted", "Blueprints are shared by all projects. Each launch runs in a project, in its own worktree. Scheduled and event starts run even when the kindric window is closed."));
+    return rows;
+  }
+
+  runningRows() {
+    const going = this.filtered(this.runs.runs.filter((row) => !row.ended));
+    const waiting = this.filtered(this.runs.waiting);
+    const rows = [this.head("wf-run", ["Workflow", "Stage", "Started", ""])];
+    for (const launch of waiting) {
+      const row = element("div", "wf-row wf-run");
+      row.append(twoLines(launch.name, folderName(launch.project), "wf-name"));
+      row.append(twoLines("waiting for the service to start it", ""));
+      row.append(twoLines(startedByText(launch.started_by), ""));
+      row.append(this.stopButton(launch.id));
+      rows.push(row);
+    }
+    for (const run of going) {
+      const seen = stage(run);
+      const row = element("div", "wf-row wf-run");
+      row.append(twoLines(run.name, [folderName(run.project), run.account].filter(Boolean).join(" · "), "wf-name"));
+      const state = element("div", "wf-state");
+      const bar = element("div", "wf-stage");
+      for (const box of seen.boxes) {
+        const cell = element("i", `wf-box wf-box-${box.state}`);
+        cell.title = box.pass > 1 ? `${box.title} · pass ${box.pass}` : box.title;
+        bar.append(cell);
+      }
+      const line = element("div", "wf-stage-line");
+      line.append(element("span", "wf-lead", seen.head));
+      for (const badge of seen.badges) line.append(element("span", `wf-badge wf-badge-${badge.kind}`, badge.text));
+      state.append(bar, line);
+      row.append(state);
+      row.append(twoLines(when(run.started), `${startedByText(run.started_by)} · ${lasted(run)}`));
+      row.append(this.stopButton(run.id));
+      rows.push(row);
+    }
+    if (!going.length && !waiting.length) rows.push(element("p", "wf-empty muted", "No workflow is running."));
+    rows.push(...this.unreadable(this.runs.unreadable));
+    rows.push(element("p", "wf-foot muted", "A run's agents are not in the tab bar nor the overview. Stop ends a run where it is: its worktree stays."));
+    return rows;
+  }
+
+  historyRows() {
+    const ended = this.filtered(history(this.runs));
+    const rows = [this.head("wf-history", ["Workflow", "Project", "Started by", "When", "End", "Gave"])];
+    for (const run of ended) {
+      const row = element("div", "wf-row wf-history");
+      row.append(element("div", "wf-name wf-main", run.name));
+      row.append(element("div", "", folderName(run.project)));
+      row.append(element("div", "", startedByText(run.started_by)));
+      row.append(twoLines(when(run.started), lasted(run)));
+      row.append(element("div", run.ended.end === "stopped" ? "muted" : "wf-finished", endText(run.ended)));
+      const gave = run.ended.end === "stopped" ? `stopped at ${stage(run).done}/${run.nodes.length}` : gaveText(run);
+      const cell = element("div", "wf-gave", gave || "—");
+      cell.title = run.gave.map((one) => `${one.name}: ${one.value}`).join("\n");
+      row.append(cell);
+      rows.push(row);
+    }
+    if (!ended.length) rows.push(element("p", "wf-empty muted", "No workflow ended in the last 30 days."));
+    return rows;
+  }
+
+  head(className, names) {
+    const row = element("div", `wf-row wf-head ${className}`);
+    for (const name of names) row.append(element("span", "", name));
+    return row;
+  }
+
+  // « stop », then « really stop? » for 4 s: a run stopped does not come back.
+  stopButton(id) {
+    const cell = element("div", "wf-actions");
+    const asking = this.stopping === id;
+    const button = element("button", asking ? "wf-stop asking" : "wf-stop", asking ? "really stop?" : "stop");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (this.stopping !== id) {
+        this.stopping = id;
+        this.draw();
+        setTimeout(() => {
+          if (this.stopping === id) {
+            this.stopping = null;
+            this.draw();
+          }
+        }, CONFIRM_MS);
+        return;
+      }
+      this.stopping = null;
+      try {
+        this.say(await invoke("workflow_stop", { id }));
+      } catch (error) {
+        this.say(String(error));
+      }
+      await this.readRuns();
+    });
+    cell.append(button);
+    return cell;
+  }
+}
+
+// Fills a <select> with « all » then `choices` ([value, label]), keeping the value chosen while it
+// is still there.
+function fill(select, all, choices) {
+  const kept = select.value;
+  const options = [new Option(all, ""), ...choices.map(([value, label]) => new Option(label, value))];
+  select.replaceChildren(...options);
+  select.value = choices.some(([value]) => value === kept) ? kept : "";
+}

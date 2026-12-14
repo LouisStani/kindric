@@ -27,6 +27,8 @@ pub struct Problem {
 pub struct Checked {
     pub blueprint: Blueprint,
     pub problems: Vec<Problem>,
+    /// Node ids in the order a run meets them: what a row of the page shows.
+    pub order: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,7 +40,30 @@ pub struct Blueprints {
 
 fn checked(blueprint: Blueprint) -> Checked {
     let problems = check::check(&blueprint).into_iter().map(|problem| Problem { node: problem.node, message: problem.message }).collect();
-    Checked { blueprint, problems }
+    let order = order(&blueprint);
+    Checked { blueprint, problems, order }
+}
+
+/// The node ids in the order a run meets them: from the Start along the edges, breadth first, an
+/// edge back to a node already met adding nothing; then the nodes no edge reaches, as written.
+pub fn order(blueprint: &Blueprint) -> Vec<String> {
+    let mut met: Vec<String> = blueprint.start().map(|start| vec![start.id.clone()]).unwrap_or_default();
+    let mut next = 0;
+    while next < met.len() {
+        let from = met[next].clone();
+        for edge in blueprint.edges.iter().filter(|edge| edge.from == from) {
+            if !met.contains(&edge.to) && blueprint.node(&edge.to).is_some() {
+                met.push(edge.to.clone());
+            }
+        }
+        next += 1;
+    }
+    for node in &blueprint.nodes {
+        if !met.contains(&node.id) {
+            met.push(node.id.clone());
+        }
+    }
+    met
 }
 
 fn unreadable_lines(unreadable: Vec<store::Unreadable>) -> Vec<String> {
@@ -103,7 +128,7 @@ pub struct RunRow {
     pub started_by: StartedBy,
     pub started: i64,
     pub ended: Option<Ended>,
-    /// In the blueprint's order.
+    /// In the order a run meets them (`order`).
     pub nodes: Vec<NodeStage>,
     /// The fields of the last pass of each node, in the order the nodes last ran.
     pub gave: Vec<Gave>,
@@ -147,10 +172,9 @@ fn cut(text: &str) -> String {
 }
 
 fn row(run: Run) -> RunRow {
-    let nodes = run
-        .blueprint
-        .nodes
+    let nodes = order(&run.blueprint)
         .iter()
+        .filter_map(|id| run.blueprint.node(id))
         .map(|node| {
             let last = run.last_step(&node.id);
             NodeStage {
@@ -371,6 +395,16 @@ mod tests {
         assert_eq!(blueprint(&folder.0, "sentry-triage-pr").expect("read").problems, Vec::new());
         delete(&folder.0, "sentry-triage-pr").expect("removed");
         assert!(blueprints(&folder.0).expect("listed").blueprints.is_empty());
+    }
+
+    #[test]
+    fn nodes_come_in_the_order_a_run_meets_them() {
+        let mut looped = triage("triage");
+        looped.nodes.reverse();
+        looped.nodes.push(node("alone", "Alone", Kind::Command { command: "true".into() }));
+        looped.edges.push(edge("ping", "fix"));
+        assert_eq!(order(&looped), vec!["start", "fix", "ping", "alone"]);
+        assert_eq!(checked(looped).order, vec!["start", "fix", "ping", "alone"]);
     }
 
     #[test]
