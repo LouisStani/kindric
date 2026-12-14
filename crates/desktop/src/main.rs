@@ -430,6 +430,60 @@ fn workflow_stop(id: String) -> Result<String, String> {
     flows::stop(&flows_root()?, &id)
 }
 
+/// The talk with the helper of a blueprint, and whether it is answering.
+#[tauri::command(async)]
+fn workflow_helper(id: String) -> Result<flows::HelperView, String> {
+    flows::helper_view(&flows_root()?, &id)
+}
+
+/// Why a turn of a helper could not be taken, for the editor's panel.
+#[derive(Clone, Serialize)]
+struct HelperFailed {
+    blueprint: String,
+    message: String,
+}
+
+/// Tells the helper of a blueprint what the user said: `kindric flow-helper` takes the turn, out
+/// of the window, and keeps the talk; the panel reads it. A turn that could not be taken is told
+/// by `workflow-helper-failed`.
+#[tauri::command(async)]
+fn workflow_helper_say(app: AppHandle, id: String, account: String, text: String) -> Result<(), String> {
+    let root = flows_root()?;
+    let text = flows::helper_message(&root, &id, &account, &text)?;
+    let kindric = programs_folder()?.join(format!("kindric{}", std::env::consts::EXE_SUFFIX));
+    let mut child = kindric_flows::helper::command(&kindric, &id, &account)
+        .spawn()
+        .map_err(|error| format!("The helper could not start ({}): {error}", kindric.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        stdin.write_all(text.as_bytes()).map_err(|error| format!("The helper did not get the message: {error}"))?;
+    }
+    // Waited for, so that it does not stay a zombie, and heard when it could not take the turn.
+    std::thread::spawn(move || {
+        let Ok(output) = child.wait_with_output() else {
+            return;
+        };
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let message = if said.is_empty() { format!("The helper ended with {}.", output.status) } else { said };
+            let _ = app.emit("workflow-helper-failed", HelperFailed { blueprint: id, message });
+        }
+    });
+    Ok(())
+}
+
+/// Stops the turn of the helper of a blueprint; nothing when none goes.
+#[tauri::command(async)]
+fn workflow_helper_stop(id: String) -> Result<(), String> {
+    kindric_flows::helper::ask_stop(&flows_root()?, &id).map_err(|error| format!("The helper could not be stopped: {error}"))
+}
+
+/// Forgets the talk with the helper of a blueprint: the next message starts a new session.
+#[tauri::command(async)]
+fn workflow_helper_forget(id: String) -> Result<(), String> {
+    kindric_flows::helper::forget(&flows_root()?, &id).map_err(|error| error.to_string())
+}
+
 /// How many steps of a node's thread the page shows.
 const THREAD_STEPS: usize = 60;
 
@@ -2644,6 +2698,10 @@ fn main() -> ExitCode {
             workflow_launch,
             workflow_stop,
             workflow_thread,
+            workflow_helper,
+            workflow_helper_say,
+            workflow_helper_stop,
+            workflow_helper_forget,
             account_usage,
             control_figures,
             session_detail,

@@ -9,7 +9,7 @@ use kindric_core::attach::Agent;
 use kindric_flows::blueprint::{self, Blueprint, Kind};
 use kindric_flows::launch::{self, Launch};
 use kindric_flows::runs::{self, Ended, Run, StartedBy, StepState};
-use kindric_flows::{check, store, tool};
+use kindric_flows::{check, helper, store, tool};
 use serde::Serialize;
 
 /// A value the run list shows is cut to this many characters; the run itself has it whole.
@@ -328,6 +328,35 @@ pub fn thread_of(run: &Run, node: &str, pass: u32) -> Result<Thread, String> {
     Ok(Thread { agent, account, session })
 }
 
+/// The talk with the helper of a blueprint, and whether it is answering: the editor is locked
+/// meanwhile.
+#[derive(Debug, Serialize)]
+pub struct HelperView {
+    pub talk: helper::Talk,
+    pub working: bool,
+}
+
+pub fn helper_view(root: &Path, id: &str) -> Result<HelperView, String> {
+    let talk = helper::talk(root, id).map_err(|error| format!("The talk with the helper could not be read: {error}"))?;
+    Ok(HelperView { talk, working: helper::is_working(root, id) })
+}
+
+/// Whether the helper of `id` can be told `text` on `account` now; the message to send, trimmed.
+pub fn helper_message<'a>(root: &Path, id: &str, account: &str, text: &'a str) -> Result<&'a str, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write something to the helper first.".into());
+    }
+    if account.is_empty() {
+        return Err("Choose the account the helper works on.".into());
+    }
+    store::load(root, id).map_err(|error| format!("The workflow « {id} » could not be read: {error}"))?;
+    if helper::is_working(root, id) {
+        return Err("The helper is answering: wait for its reply, or stop it.".into());
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -534,5 +563,20 @@ mod tests {
         assert_eq!(thread_of(&run, "fix", 3).unwrap_err(), "« Fix it » has no pass 3 yet.");
         assert_eq!(thread_of(&run, "start", 1).unwrap_err(), "« Start » is not an agent: it has no thread.");
         assert_eq!(thread_of(&run, "nope", 1).unwrap_err(), "The run triage-10 has no node « nope ».");
+    }
+
+    #[test]
+    fn a_message_to_the_helper_needs_words_an_account_and_a_blueprint() {
+        let folder = Folder::new("helper");
+        let root = &folder.0;
+        let blueprint = Blueprint { id: "b".into(), name: "B".into(), description: String::new(), nodes: Vec::new(), edges: Vec::new() };
+        store::save(root, &blueprint).unwrap();
+        assert_eq!(helper_message(root, "b", "a", "  hi \n").unwrap(), "hi");
+        assert!(helper_message(root, "b", "a", "  ").unwrap_err().contains("Write something"));
+        assert!(helper_message(root, "b", "", "hi").unwrap_err().contains("account"));
+        assert!(helper_message(root, "none", "a", "hi").unwrap_err().contains("could not be read"));
+        let view = helper_view(root, "b").unwrap();
+        assert!(!view.working);
+        assert!(view.talk.messages.is_empty());
     }
 }
