@@ -6,10 +6,11 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jiff::tz::TimeZone;
@@ -28,7 +29,8 @@ use kindric_flows::launch::Told;
 use kindric_flows::runs::{Run, Worktree};
 use kindric_flows::service::{Service, World};
 use kindric_flows::step::Turn;
-use kindric_flows::{claude, codex, exec, legacy, notify, opencode, shell, store};
+use kindric_flows::stop::Stop;
+use kindric_flows::{claude, codex, exec, helper, legacy, notify, opencode, shell, store};
 use serde::Deserialize;
 
 /// How long the service sleeps between two passes when no step ends: the schedules are read to
@@ -150,6 +152,68 @@ fn agent_of(paths: &Paths, account: &str) -> Option<Agent> {
     account_agent::read(&paths.account_dir(account)).ok().map(flow_agent)
 }
 
+/// Seconds since 1970.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// What starts an agent with an account: the accounts, the hook of Claude Code's agents, the shell
+/// of OpenCode's.
+struct Agents<'a> {
+    paths: &'a Paths,
+    hook: &'a str,
+    shell: Option<&'a Path>,
+}
+
+impl Agents<'_> {
+    /// One turn of the agent of `account` in `folder`, writing only in `writable`.
+    fn turn(&self, account: &str, folder: &Path, writable: &Path, session: Option<&str>, message: &str, stop: &Stop) -> Ended {
+        let claude_path = || launch::require_claude().map_err(|error| error.to_string());
+        let (agent, launcher) = match launcher_for(self.paths, account, claude_path) {
+            Ok(found) => found,
+            Err(message) => return Ended::Broke { session: session.map(str::to_owned), message },
+        };
+        match agent {
+            Agent::ClaudeCode => claude::turn(&launcher, self.hook, folder, writable, session, message, stop),
+            Agent::Codex => codex::turn(&launcher, folder, writable, session, message, stop),
+            Agent::OpenCode => opencode::turn(&launcher, self.shell, folder, writable, session, message, stop),
+        }
+    }
+}
+
+/// `kindric flow-helper <blueprint> <account>`: one turn of the blueprint's helper on the account,
+/// with what the user said on stdin. The editor's panel starts it and reads the talk it keeps.
+pub fn run_helper(id: &str, account: &str) -> io::Result<()> {
+    let mut said = String::new();
+    io::stdin().read_to_string(&mut said)?;
+    let said = said.trim();
+    if said.is_empty() {
+        return Err(io::Error::other("nothing to say to the helper: write the message on stdin"));
+    }
+    let paths = accounts::paths()?;
+    let root = store::root(&mailbox::data_dir()?);
+    let kindric = std::env::current_exe()
+        .map_err(|error| io::Error::other(format!("cannot tell where kindric is: {error}")))?;
+    let shell = envelope(&root, &kindric);
+    let hook = hook_command(&kindric);
+    let agents = Agents { paths: &paths, hook: &hook, shell: shell.as_deref() };
+    let agent = |folder: &Path, session: Option<&str>, message: &str, stop: &Stop| {
+        agents.turn(account, folder, folder, session, message, stop)
+    };
+    let check = format!("\"{}\" flow-check", kindric.display());
+    helper::take_turn(&helper::Turn { root: &root, id, account, text: said, check: &check, now: &now, agent: &agent })
+}
+
+/// `kindric flow-check <file>`: what is wrong with the blueprint in `file`; fails when it cannot be
+/// launched.
+pub fn run_check(file: &Path) -> ExitCode {
+    let (said, launchable) = helper::check_file(file);
+    println!("{said}");
+    if launchable { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
 /// How to start the agent of `account`: through kindric-accounts, or as Claude Code's own
 /// configuration for the implicit `default`. The account's program is the one that runs.
 fn launcher_for(paths: &Paths, account: &str, claude: impl FnOnce() -> Result<PathBuf, String>) -> Result<(Agent, Launcher), String> {
@@ -250,9 +314,7 @@ impl System {
 
 impl World for System {
     fn now(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
+        now()
     }
 
     fn time_zone(&self) -> TimeZone {
@@ -260,20 +322,14 @@ impl World for System {
     }
 
     fn turn(&self, turn: &Turn<'_>) -> Ended {
-        let broke = |message: String| Ended::Broke { session: turn.session.map(str::to_owned), message };
         let Some(account) = turn.account else {
-            return broke("No account to run this agent on: launch the workflow with an account.".into());
+            return Ended::Broke {
+                session: turn.session.map(str::to_owned),
+                message: "No account to run this agent on: launch the workflow with an account.".into(),
+            };
         };
-        let claude_path = || launch::require_claude().map_err(|error| error.to_string());
-        let (agent, launcher) = match launcher_for(&self.paths, account, claude_path) {
-            Ok(found) => found,
-            Err(message) => return broke(message),
-        };
-        match agent {
-            Agent::ClaudeCode => claude::turn(&launcher, &self.hook, turn.folder, turn.writable, turn.session, turn.message, turn.stop),
-            Agent::Codex => codex::turn(&launcher, turn.folder, turn.writable, turn.session, turn.message, turn.stop),
-            Agent::OpenCode => opencode::turn(&launcher, self.shell.as_deref(), turn.folder, turn.writable, turn.session, turn.message, turn.stop),
-        }
+        let agents = Agents { paths: &self.paths, hook: &self.hook, shell: self.shell.as_deref() };
+        agents.turn(account, turn.folder, turn.writable, turn.session, turn.message, turn.stop)
     }
 
     fn notify(&self, title: &str, body: &str) -> Result<(), String> {

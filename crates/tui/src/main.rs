@@ -26,7 +26,7 @@ use ratatui::layout::Rect;
 use crate::app::{App, Flow};
 use crate::pane::PaneKey;
 
-const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | flow-service | flow-hook | flow-shell -c <command> | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
+const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | flow-service | flow-hook | flow-shell -c <command> | flow-helper <blueprint> <account> | flow-check <file> | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
 
 pub enum AppEvent {
     Input(Event),
@@ -119,6 +119,10 @@ fn main() -> ExitCode {
         },
         // The shell of a workflow's OpenCode agents: runs the command in the run's sandbox.
         ["flow-shell", ..] => return kindric_flows::shell::run(&args[1..]),
+        // One turn of a blueprint's helper, with what the user said on stdin.
+        ["flow-helper", blueprint, account] => flow_service::run_helper(blueprint, account),
+        // What is wrong with a blueprint file: the helper's check.
+        ["flow-check", file] => return flow_service::run_check(std::path::Path::new(file)),
         // The Stop hook of the sessions kindric-accounts starts: a question the reply asks, as
         // Claude Code classed the turn, goes to the overview.
         ["question-check"] => {

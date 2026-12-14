@@ -73,13 +73,13 @@ impl Drop for Watched<'_> {
 
 /// A process group of its own, that a stop kills whole: the agent's tools and servers with it.
 #[cfg(unix)]
-fn own_group(command: &mut Command) {
+pub(crate) fn own_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
 }
 
 #[cfg(not(unix))]
-fn own_group(_command: &mut Command) {}
+pub(crate) fn own_group(_command: &mut Command) {}
 
 #[cfg(unix)]
 fn kill_tree(pid: u32) {

@@ -1,0 +1,29 @@
+{
+  "id": "fix-a-test",
+  "name": "Fix a failing test",
+  "description": "an agent fixes a test until the tests pass, then a pull request",
+  "nodes": [
+    { "id": "start", "title": "Start", "kind": "start", "x": 0, "y": 0,
+      "inputs": [{ "name": "test", "description": "the test that fails" }] },
+    { "id": "fix", "title": "Fix it", "kind": "agent", "x": 260, "y": 0,
+      "agent": "claude_code", "prompt": "Make the test {test} pass.",
+      "gives": [{ "name": "summary", "description": "what you changed, in one line" }],
+      "needs": [{ "name": "test" }] },
+    { "id": "tests", "title": "Run the tests", "kind": "command", "x": 520, "y": 0,
+      "command": "cargo test" },
+    { "id": "passed", "title": "Tests pass?", "kind": "condition", "x": 780, "y": 0,
+      "test": { "field": "exit_code", "op": "equals", "value": "0" },
+      "needs": [{ "name": "exit_code" }] },
+    { "id": "pr", "title": "Open the PR", "kind": "git", "x": 1040, "y": 0,
+      "commit": { "message": "{summary}" }, "push": true,
+      "pull_request": { "title": "{summary}", "body": "Fixes {test}." },
+      "needs": [{ "name": "summary" }, { "name": "test" }] }
+  ],
+  "edges": [
+    { "from": "start", "to": "fix" },
+    { "from": "fix", "to": "tests" },
+    { "from": "tests", "to": "passed" },
+    { "from": "passed", "to": "pr", "branch": "yes" },
+    { "from": "passed", "to": "fix", "branch": "no" }
+  ]
+}
