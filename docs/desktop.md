@@ -233,6 +233,10 @@ A project's column also shows the agents put by hand or by a session in its fold
 
 `Esc` goes back one level: a `⋯` open closes, **write** comes back to **manage** (with changes not saved, the first `Esc` says so and the second leaves them), and **manage** closes the page.
 
+## Workflows
+
+`F7` opens the workflows: blueprints of agents and tools that kindric runs for you in a worktree of the project, the runs going and the last 30 days, with the editor and its helper. See [Workflows](workflows.md).
+
 ## Shortcuts
 
 | Key | Effect |
@@ -268,6 +272,7 @@ A project's column also shows the agents put by hand or by a session in its fold
 | `F4` | Stats: big numbers, graphs, records |
 | `F5` | Groups and projects: what kindric gives a session |
 | `F6` | Agents: where each goes, and write them |
+| `F7` | [Workflows](workflows.md): blueprints, runs going, the last 30 days |
 | `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts |
 | `Ctrl+Shift+E` | Next theme |
 | `Ctrl+Alt+E` | Next theme of this project, then kindric's again |
@@ -393,6 +398,7 @@ All in kindric's data folder, next to the mailbox: `~/.local/share/kindric/` on 
 | `wait/` | The latest wait of each session for a message that wakes it |
 | `attached/` | One lock per session shown, so that two kindric windows never show the same one |
 | `mailbox/` | The messages, see [Messages](messages.md#storage) |
+| `flows/` | The blueprints and runs of the workflows, see [Workflows](workflows.md#files) |
 
 ## Signal
 
