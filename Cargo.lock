@@ -2508,6 +2508,7 @@ version = "1.0.0"
 dependencies = [
  "fontdue",
  "kindric-core",
+ "kindric-flows",
  "notify",
  "portable-pty",
  "serde",

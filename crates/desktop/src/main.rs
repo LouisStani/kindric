@@ -2,6 +2,7 @@
 
 mod artifact_page;
 mod claim;
+mod flows;
 mod history;
 mod layout;
 mod messages;
@@ -380,6 +381,66 @@ struct KeptByDetail {
     #[serde(flatten)]
     file: origins::KeptFile,
     image: bool,
+}
+
+fn flows_root() -> Result<PathBuf, String> {
+    mailbox::data_dir().map(|data| kindric_flows::store::root(&data)).map_err(|error| format!("kindric's folder of workflows is not known: {error}"))
+}
+
+#[tauri::command(async)]
+fn workflow_blueprints() -> Result<flows::Blueprints, String> {
+    flows::blueprints(&flows_root()?)
+}
+
+#[tauri::command(async)]
+fn workflow_blueprint(id: String) -> Result<flows::Checked, String> {
+    flows::blueprint(&flows_root()?, &id)
+}
+
+/// Saves a blueprint, problems or not; gives it back with its id and its problems.
+#[tauri::command(async)]
+fn workflow_save(blueprint: kindric_flows::blueprint::Blueprint) -> Result<flows::Checked, String> {
+    flows::save(&flows_root()?, blueprint)
+}
+
+#[tauri::command(async)]
+fn workflow_delete(id: String) -> Result<(), String> {
+    flows::delete(&flows_root()?, &id)
+}
+
+#[tauri::command(async)]
+fn workflow_runs() -> Result<flows::Runs, String> {
+    flows::runs(&flows_root()?)
+}
+
+/// A run whole, with the copy of the blueprint it started with: what its canvas shows.
+#[tauri::command(async)]
+fn workflow_run(id: String) -> Result<kindric_flows::runs::Run, String> {
+    flows::run(&flows_root()?, &id)
+}
+
+/// Asks the service to run a blueprint; gives the run's id at once.
+#[tauri::command(async)]
+fn workflow_launch(launch: flows::ByHand) -> Result<String, String> {
+    flows::launch_by_hand(&flows_root()?, launch, mailbox::now_secs() as i64)
+}
+
+#[tauri::command(async)]
+fn workflow_stop(id: String) -> Result<String, String> {
+    flows::stop(&flows_root()?, &id)
+}
+
+/// How many steps of a node's thread the page shows.
+const THREAD_STEPS: usize = 60;
+
+/// The thread of one pass of an Agent node of a run, read only: its session is never shown.
+#[tauri::command(async)]
+fn workflow_thread(run: String, node: String, pass: u32) -> Result<Vec<steps::Step>, String> {
+    let found = flows::run(&flows_root()?, &run)?;
+    let thread = flows::thread_of(&found, &node, pass)?;
+    let paths = accounts::paths().map_err(|error| error.to_string())?;
+    let account_dir = accounts::dir_of(&paths, &thread.account, implicit_default(&thread.account)?);
+    Ok(steps::of_agent(thread.agent, &account_dir, &thread.session, THREAD_STEPS).0)
 }
 
 /// How many steps the detail shows.
@@ -2573,6 +2634,15 @@ fn main() -> ExitCode {
             open_trust,
             open_login,
             account_statuses,
+            workflow_blueprints,
+            workflow_blueprint,
+            workflow_save,
+            workflow_delete,
+            workflow_runs,
+            workflow_run,
+            workflow_launch,
+            workflow_stop,
+            workflow_thread,
             account_usage,
             control_figures,
             session_detail,
