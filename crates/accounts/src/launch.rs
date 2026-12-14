@@ -404,7 +404,7 @@ mod tests {
             tasks: Some("k task-check".into()),
             question: Some("k question-check".into()),
             guard: Some("k guard-hook".into()),
-            add_tools: true,
+            kindric_tools: true,
             manage: Some("k manage-start".into()),
         };
         let isolated = hooks_for(true, all.clone());

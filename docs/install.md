@@ -5,10 +5,10 @@ One command installs the three programs of kindric:
 | Program | What it is |
 | --- | --- |
 | `kindric-desktop` | The app |
-| `kindric` | The messages server and the hooks of the sessions, and the terminal interface |
+| `kindric` | The messages server and the hooks of the sessions, the service of the workflows, and the terminal interface |
 | `kindric-accounts` | The account manager: each account with its own login |
 
-The app needs the other two on your `PATH`: its panes start sessions through `kindric-accounts`, and the sessions call `kindric`. The installer puts them there.
+The app needs the other two on your `PATH`: its panes start sessions through `kindric-accounts`, and the sessions call `kindric`. The installer puts them there, and starts the [service of the workflows](#the-service-of-the-workflows) at each login.
 
 ## Before you start
 
@@ -42,13 +42,31 @@ The app draws with Microsoft Edge WebView2, which Windows 10 and 11 usually have
 
 Windows support passes the automated tests on every change, but it has not been used day to day yet. Please report any problem.
 
+## The service of the workflows
+
+Your workflows run in `kindric flow-service`, with no window, whether the app is open or not: it starts the runs on their schedule, moves them on, and waits for an account's limit to reset. The installer starts it at each login, and starts it again on the new programs when you update. Only one runs at a time.
+
+| | How it starts | Its log |
+| --- | --- | --- |
+| Linux | A user unit of systemd, `~/.config/systemd/user/kindric-flows.service`, through the launcher, so that it has the `PATH` of your shell | `journalctl --user -u kindric-flows` |
+| macOS | A LaunchAgent, `~/Library/LaunchAgents/io.github.louisstani.kindric.flows.plist`, through the app's launcher | `~/Library/Logs/kindric-flows.log` |
+| Windows | `kindric-flows.exe`, named `kindric-flows` in the startup programs of your session (the `Run` key of `HKEY_CURRENT_USER`); it runs `kindric flow-service` with no window | `%APPDATA%\kindric\flows\service.log` |
+
+If it stops on an error, it starts again 10 seconds later. To stop it until the next login:
+
+- Linux: `systemctl --user stop kindric-flows`; `systemctl --user disable kindric-flows` stops it starting at login.
+- macOS: `launchctl bootout gui/$(id -u)/io.github.louisstani.kindric.flows`.
+- Windows: end `kindric-flows.exe` in the Task Manager; the Startup apps of the Task Manager stop it starting at login.
+
+A file of the same name that the installer did not make is left as it is: the installer says so, and does not start the service. On Linux without systemd, start `kindric flow-service` with your session yourself.
+
 ## First launch
 
 Open kindric from the menu, or run `kindric-desktop`. Until everything is set up, the app lists what is left, with the command for each step: an account, the messages server (a button adds it for you), a first session. `F1` shows that list again.
 
 ## Update
 
-Run the same command again. It replaces the programs and leaves your accounts and settings alone. A kindric already running keeps the old programs until it restarts.
+Run the same command again. It replaces the programs and leaves your accounts and settings alone. A kindric already running keeps the old programs until it restarts, except the service of the workflows, which the installer starts again: a step it cut runs again.
 
 To install a given version instead of the latest (1.0.0 or later: older releases have no archives for the installers):
 
@@ -72,7 +90,7 @@ curl -fsSL https://github.com/LouisStani/kindric/releases/latest/download/instal
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/LouisStani/kindric/main/packaging/install.ps1))) -Uninstall
 ```
 
-This removes what the installer put there: the programs, the menu entry and, on Windows, the `PATH` entry. It keeps your data, and never touches Claude Code. To remove the data too, delete these folders once kindric is closed:
+This removes what the installer put there: the service of the workflows and its start at login, the programs, the menu entry and, on Windows, the `PATH` entry. It keeps your data, and never touches Claude Code. To remove the data too, delete these folders once kindric is closed:
 
 | What | Linux and macOS | Windows |
 | --- | --- | --- |
@@ -101,3 +119,5 @@ cargo install --locked --path kindric/crates/desktop
 ```
 
 The programs go to `~/.cargo/bin`, which must be on your `PATH`. Use one way or the other, not both: two copies on the `PATH` run whichever comes first.
+
+Built from source, nothing starts the service of the workflows: run `kindric flow-service` yourself, or start it with your session.

@@ -1,0 +1,19 @@
+[package]
+name = "kindric-flows"
+description = "Workflows of kindric: blueprints, their runs, and the service that runs them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+jiff = "1.1"
+ureq = "3.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+dbus = "0.9"

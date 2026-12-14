@@ -22,7 +22,8 @@ impl From<GitError> for String {
 /// `git args` run in `dir`, whatever its exit code.
 pub(crate) fn run(dir: &Path, args: &[&str]) -> Result<Output, GitError> {
     let mut command = Command::new("git");
-    command.arg("-C").arg(dir).args(args).stdin(Stdio::null());
+    // A remote that asks for a password fails instead of waiting for an answer.
+    command.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
     hide_console(&mut command);
     command.output().map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => GitError::Missing("git not found: install git".to_string()),

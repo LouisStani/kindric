@@ -556,9 +556,10 @@ pub struct KindricHooks {
     /// Refuses before it runs what a rule of the user forbids: changing the environment, writing
     /// over a decision, git that writes, a model server started by hand.
     pub guard: Option<String>,
-    /// The tools of kindric's MCP server that find and add servers and plugins are allowed
-    /// without asking (decisions 723, 724). Not a hook: given with them, never to a closed group.
-    pub add_tools: bool,
+    /// Tools of kindric's MCP server allowed without asking: those that find and add servers and
+    /// plugins (decisions 723, 724) and those that read the workflows (812). Not a hook: given
+    /// with them, never to a closed group.
+    pub kindric_tools: bool,
     /// Tells a session, when it starts, that kindric manages its MCP servers, skills and mods and
     /// how it adds one (decision 725). Never for a closed group, whose server has no such tools.
     pub manage: Option<String>,
@@ -569,7 +570,7 @@ impl KindricHooks {
         [&self.unread, &self.away, &self.wake, &self.permission, &self.start, &self.manage, &self.artifacts, &self.question, &self.tasks, &self.guard]
             .iter()
             .all(|hook| hook.is_none())
-            && !self.add_tools
+            && !self.kindric_tools
     }
 }
 
@@ -602,12 +603,8 @@ pub fn with_additions(settings: Option<&str>, statusline: Option<&str>, hooks: &
         add_hook(&mut settings, &WAKE_EVENTS, &hook);
         allow_tool(&mut settings, READ_MESSAGES_TOOL);
     }
-    if hooks.add_tools {
-        for tool in ADD_TOOLS {
-            allow_tool(&mut settings, tool);
-        }
-        allow_tool(&mut settings, WORKFLOW_TOOL);
-        for tool in BUILD_TOOLS {
+    if hooks.kindric_tools {
+        for tool in ADD_TOOLS.iter().chain(&WORKFLOW_READ_TOOLS) {
             allow_tool(&mut settings, tool);
         }
     }
@@ -679,14 +676,8 @@ const READ_MESSAGES_TOOL: &str = "mcp__kindric__read_messages";
 /// what is added goes through kindric's own window (decisions 723, 724).
 const ADD_TOOLS: [&str; 2] = ["mcp__kindric__search", "mcp__kindric__add"];
 
-/// The tool the session of a workflow block gives its output with: it runs unattended, and the
-/// tool only writes in kindric's data for a session the workflow started (decision 744).
-const WORKFLOW_TOOL: &str = "mcp__kindric__give_output";
-
-/// The tools that build workflows: they write only kindric's workflow files, checked, and never
-/// run one (decision 752).
-const BUILD_TOOLS: [&str; 4] =
-    ["mcp__kindric__list_workflows", "mcp__kindric__read_workflow", "mcp__kindric__write_workflow", "mcp__kindric__workflow_parts"];
+/// The tools that read the workflows and their runs (812). Launching and stopping one stay asked.
+const WORKFLOW_READ_TOOLS: [&str; 2] = ["mcp__kindric__list_workflows", "mcp__kindric__read_run"];
 
 /// Allows `tool` without asking, after the user's own rules. Permissions that are not in Claude
 /// Code's form are left as they are.
@@ -767,7 +758,7 @@ pub fn kindric_hooks() -> KindricHooks {
         tasks: answering("task-check"),
         question: answering("question-check"),
         guard: answering("guard-hook"),
-        add_tools: true,
+        kindric_tools: true,
         manage: answering("manage-start"),
     }
 }
@@ -1054,20 +1045,19 @@ mod tests {
 
     #[test]
     fn a_session_searches_through_kindric_without_asking() {
-        let adding = KindricHooks { add_tools: true, ..KindricHooks::default() };
+        let adding = KindricHooks { kindric_tools: true, ..KindricHooks::default() };
         assert!(!adding.is_empty(), "enough for a settings file");
         let (text, _) = with_additions(Some(r#"{"permissions":{"allow":["Bash(ls)"]}}"#), None, &adding);
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"], serde_json::json!([
                 "Bash(ls)",
                 "mcp__kindric__search",
                 "mcp__kindric__add",
-                "mcp__kindric__give_output",
                 "mcp__kindric__list_workflows",
-                "mcp__kindric__read_workflow",
-                "mcp__kindric__write_workflow",
-                "mcp__kindric__workflow_parts"
+                "mcp__kindric__read_run"
             ])
         );
+        let allowed = serde_json::from_str::<Value>(&text).unwrap()["permissions"]["allow"].to_string();
+        assert!(!allowed.contains("run_workflow") && !allowed.contains("stop_workflow"), "launching and stopping stay asked");
     }
 
     #[test]

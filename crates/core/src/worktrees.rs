@@ -1,5 +1,6 @@
-//! The worktrees of a project: which are merged into the branch of the main checkout, and
-//! removing those that can go without losing anything. Git is asked through its command.
+//! The worktrees of a project: which are merged into the branch of the main checkout, making one
+//! for a workflow run, and removing those that can go without losing anything. Git is asked
+//! through its command.
 
 use std::path::{Path, PathBuf};
 
@@ -217,6 +218,89 @@ pub fn remove(directory: &Path, path: &Path, sessions: &[(PathBuf, String)]) -> 
     Ok(BranchOutcome::Kept { reason })
 }
 
+/// A worktree made by [`add`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub path: PathBuf,
+    /// Where `directory` is inside it: the work happens there.
+    pub folder: PathBuf,
+    pub branch: String,
+}
+
+/// The commit a worktree made by [`add`] starts at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartAt<'a> {
+    /// The commit the main checkout is on.
+    Head,
+    /// The head of the pull request `number` at `url` (`https://host/owner/repo/pull/n`), fetched
+    /// from the remote of that repository, origin when no remote names it.
+    PullRequest { number: u64, url: &'a str },
+}
+
+/// Makes a worktree of the repository `directory` is in, at `path`, on a new branch `branch` that
+/// starts at `start`. `None` when `directory` is in no repository. Git refuses itself a `path`
+/// that holds files or a `branch` that exists.
+pub fn add(directory: &Path, path: &Path, branch: &str, start: StartAt<'_>) -> Result<Option<Added>, String> {
+    let output = run(directory, &["rev-parse", "--show-toplevel", "--show-prefix"])?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let found = text(&output.stdout).into_owned();
+    let mut lines = found.lines();
+    let top = PathBuf::from(lines.next().unwrap_or_default());
+    let prefix = lines.next().unwrap_or_default();
+    let target = path.to_string_lossy();
+    match start {
+        StartAt::Head => {
+            if git(&top, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+                return Err(format!("{} has no commit yet: a workflow run starts from the last commit", top.display()));
+            }
+            git(&top, &["worktree", "add", "-q", "-b", branch, target.as_ref(), "HEAD"])?;
+        }
+        StartAt::PullRequest { number, url } => {
+            let local = format!("refs/heads/{branch}");
+            if git(&top, &["rev-parse", "--verify", "-q", &local]).is_ok() {
+                return Err(format!("The branch {branch} exists already in {}: the run needs a new one", top.display()));
+            }
+            let remote = pull_request_remote(&top, url)?;
+            // Fetched straight into the run's branch: nothing else is written in the repository.
+            let refspec = format!("refs/pull/{number}/head:{local}");
+            git(&top, &["fetch", "-q", "--no-tags", &remote, &refspec]).map_err(|error| {
+                format!("The pull request #{number} could not be fetched from {remote}: {}", String::from(error))
+            })?;
+            if let Err(error) = git(&top, &["worktree", "add", "-q", target.as_ref(), branch]) {
+                let _ = run(&top, &["branch", "-D", branch]);
+                return Err(error.into());
+            }
+        }
+    }
+    let folder = prefix.split('/').filter(|part| !part.is_empty()).fold(path.to_path_buf(), |folder, part| folder.join(part));
+    Ok(Some(Added { path: path.to_path_buf(), folder, branch: branch.to_string() }))
+}
+
+/// The remote of `top` whose URL names the repository of the pull request at `url`; origin when
+/// none does.
+fn pull_request_remote(top: &Path, url: &str) -> Result<String, GitError> {
+    let repository = url.split("/pull/").next().unwrap_or(url).trim_end_matches('/');
+    let mut parts = repository.rsplit('/');
+    let name = parts.next().unwrap_or_default();
+    let owner = parts.next().unwrap_or_default();
+    let wanted = format!("{owner}/{name}").to_lowercase();
+    let listed = git(top, &["remote", "-v"])?;
+    let found = text(&listed)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?, fields.next()?))
+        })
+        .find(|(_, remote)| {
+            let remote = remote.replace('\\', "/").trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+            remote.ends_with(&format!("/{wanted}")) || remote.ends_with(&format!(":{wanted}"))
+        })
+        .map(|(remote, _)| remote.to_string());
+    Ok(found.unwrap_or_else(|| "origin".to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -364,6 +448,68 @@ mod tests {
         let elsewhere = top.join("nowhere");
         assert!(remove(&top, &elsewhere, &sessions).unwrap_err().contains("is not a worktree"));
         assert!(dirty.exists() && busy.exists());
+        clean(&top);
+    }
+
+    #[test]
+    fn a_run_gets_its_worktree_from_the_last_commit_and_leaves_no_trace_when_it_made_nothing() {
+        let top = repository("add");
+        fs::create_dir_all(top.join("sub")).unwrap();
+        commit(&top, "sub/b.txt", "two\n");
+        let path = top.parent().unwrap().join("flows").join("run-1");
+        let added = add(&top.join("sub"), &path, "flow/run-1", StartAt::Head).unwrap().unwrap();
+        assert_eq!(added.folder, path.join("sub"));
+        assert!(added.folder.join("b.txt").is_file());
+        assert!(add(&top, &top.parent().unwrap().join("other"), "flow/run-1", StartAt::Head).is_err(), "the branch exists");
+        let path = PathBuf::from(setup_git(&path, &["rev-parse", "--show-toplevel"]));
+        assert_eq!(remove(&top, &path, &[]), Ok(BranchOutcome::Deleted));
+        clean(&top);
+    }
+
+    #[test]
+    fn what_a_run_committed_stays_on_its_branch() {
+        let top = repository("add-commit");
+        let path = top.parent().unwrap().join("run-2");
+        let added = add(&top, &path, "flow/run-2", StartAt::Head).unwrap().unwrap();
+        commit(&added.folder, "c.txt", "three\n");
+        let path = PathBuf::from(setup_git(&path, &["rev-parse", "--show-toplevel"]));
+        assert!(matches!(remove(&top, &path, &[]), Ok(BranchOutcome::Kept { .. })));
+        assert!(setup_git(&top, &["branch", "--list", "flow/run-2"]).contains("flow/run-2"));
+        clean(&top);
+    }
+
+    #[test]
+    fn a_folder_out_of_any_repository_gets_no_worktree() {
+        let root = std::env::temp_dir().join(format!("kindric-worktrees-add-none-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(add(&root, &root.join("w"), "flow/x", StartAt::Head), Ok(None));
+        assert!(!root.join("w").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_starts_at_the_head_of_a_pull_request() {
+        let top = repository("pull-request");
+        let root = top.parent().unwrap().to_path_buf();
+        // The repository of the pull request, named like it, and a fork that lacks it.
+        let upstream = root.join("o").join("r");
+        fs::create_dir_all(&upstream).unwrap();
+        setup_git(&upstream, &["init", "-q"]);
+        commit(&upstream, "pr.txt", "the change\n");
+        setup_git(&upstream, &["update-ref", "refs/pull/7/head", "HEAD"]);
+        setup_git(&top, &["remote", "add", "origin", &root.join("fork").to_string_lossy()]);
+        setup_git(&top, &["remote", "add", "upstream", &upstream.to_string_lossy()]);
+        let url = "https://github.com/O/r/pull/7";
+        let path = root.join("run");
+        let added = add(&top, &path, "flow/one", StartAt::PullRequest { number: 7, url }).unwrap().unwrap();
+        assert_eq!(added.branch, "flow/one");
+        assert!(path.join("pr.txt").exists());
+        assert!(!path.join("a.txt").exists());
+        // A pull request that is not there is said, and leaves no branch.
+        let error = add(&top, &root.join("run-2"), "flow/two", StartAt::PullRequest { number: 8, url }).unwrap_err();
+        assert!(error.contains("#8") && error.contains("upstream"), "{error}");
+        assert!(setup_git(&top, &["branch", "--list", "flow/two"]).is_empty());
+        assert!(add(&top, &root.join("run-3"), "flow/one", StartAt::PullRequest { number: 7, url }).is_err(), "the branch exists");
         clean(&top);
     }
 }

@@ -14,9 +14,17 @@ pub const NAME: &str = "kindric-ui";
 /// Left in each folder kindric writes: a folder without it belongs to someone else.
 const MARKER: &str = ".written-by-kindric";
 
+/// The skill kindric 1.0 wrote for its workflows, whose tools are gone.
+pub const OLD_WORKFLOWS: &str = "kindric-workflows";
+
 /// Where agents look for skills, under `home`.
 pub fn folders(home: &Path) -> [PathBuf; 2] {
-    [home.join(".claude").join("skills").join(NAME), home.join(".agents").join("skills").join(NAME)]
+    folders_of(home, NAME)
+}
+
+/// Where agents look for the skill `name`, under `home`.
+pub fn folders_of(home: &Path, name: &str) -> [PathBuf; 2] {
+    [home.join(".claude").join("skills").join(name), home.join(".agents").join("skills").join(name)]
 }
 
 /// A piece's cells after its name: what it is, its default order ("—" when it keeps its place),
@@ -144,6 +152,43 @@ fn write_one(folder: &Path, text: &str, name: &str, about: &str) -> Result<(), S
     Ok(())
 }
 
+/// Removes the skill `name` from each of `folders` when kindric wrote it there: its header names
+/// it, kindric's marker is there and nothing else is. A folder anyone added to stays as it is; what
+/// could not be removed comes back for the user.
+pub fn remove_named(folders: &[PathBuf], name: &str) -> Vec<String> {
+    folders.iter().filter_map(|folder| remove_one(folder, name).err()).collect()
+}
+
+fn remove_one(folder: &Path, name: &str) -> Result<(), String> {
+    let failed = |error: io::Error| format!("the old skill {name} was not removed from {}: {error}. Remove that folder yourself.", folder.display());
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        names.push(entry.map_err(failed)?.file_name());
+    }
+    names.sort();
+    if names != [MARKER, "SKILL.md"] {
+        return Ok(());
+    }
+    let skill = folder.join("SKILL.md");
+    let text = fs::read_to_string(&skill).map_err(failed)?;
+    let named = text
+        .strip_prefix("---")
+        .and_then(|rest| rest.split("\n---").next())
+        .is_some_and(|header| header.lines().any(|line| line.trim() == format!("name: {name}")));
+    if !named {
+        return Ok(());
+    }
+    fs::remove_file(&skill).map_err(failed)?;
+    fs::remove_file(folder.join(MARKER)).map_err(failed)?;
+    // Not remove_dir_all: a file put there meanwhile keeps the folder.
+    fs::remove_dir(folder).map_err(failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +253,37 @@ mod tests {
         assert!(!folders[0].join(MARKER).exists());
         assert_eq!(fs::read_to_string(folders[1].join("SKILL.md")).unwrap(), "kindric's");
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_old_workflows_skill_is_removed_only_where_kindric_wrote_it_alone() {
+        let dir = home("old-workflows");
+        let [claude, agents] = folders_of(&dir, OLD_WORKFLOWS);
+        let skill = "---\nname: kindric-workflows\ndescription: Build a workflow.\n---\n\n# Building kindric workflows\n";
+        for folder in [&claude, &agents] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("SKILL.md"), skill).unwrap();
+            fs::write(folder.join(MARKER), "kindric-desktop writes this folder again at each start.\n").unwrap();
+        }
+        fs::write(agents.join("notes.md"), "mine").unwrap();
+        assert_eq!(remove_named(&[claude.clone(), agents.clone()], OLD_WORKFLOWS), Vec::<String>::new());
+        assert!(!claude.exists(), "kindric's own folder is gone");
+        assert!(agents.join("SKILL.md").exists() && agents.join("notes.md").exists(), "a folder with a file of someone else stays whole");
+
+        let other = folders_of(&dir, "other")[0].clone();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("SKILL.md"), "---\nname: other\n---\nkindric-workflows\n").unwrap();
+        fs::write(other.join(MARKER), "").unwrap();
+        assert!(remove_named(std::slice::from_ref(&other), OLD_WORKFLOWS).is_empty());
+        assert!(other.join("SKILL.md").exists(), "another skill under its own header stays");
+        fs::write(other.join("SKILL.md"), "no header\nname: kindric-workflows\n").unwrap();
+        assert!(remove_named(std::slice::from_ref(&other), OLD_WORKFLOWS).is_empty());
+        assert!(other.join("SKILL.md").exists(), "a name out of the header is not the header");
+        fs::remove_file(other.join(MARKER)).unwrap();
+        fs::write(other.join("SKILL.md"), skill).unwrap();
+        assert!(remove_named(std::slice::from_ref(&other), OLD_WORKFLOWS).is_empty());
+        assert!(other.join("SKILL.md").exists(), "without kindric's marker it is not kindric's");
+        assert!(remove_named(&[dir.join("none")], OLD_WORKFLOWS).is_empty(), "nothing there, nothing said");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

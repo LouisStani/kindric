@@ -6,6 +6,8 @@
 #
 # It starts the kindric-desktop next to it. When that is a link, as the Linux installer makes it, the
 # folder it points to is put on the PATH too; otherwise ~/.local/bin, where the installer puts the programs.
+# With --program <path>, it starts that program instead, with the arguments after it, and puts its folder
+# on the PATH: the start at login runs `kindric flow-service` this way.
 here=$(cd "$(dirname "$0")" && pwd)
 program="$here/kindric-desktop"
 programs="$HOME/.local/bin"
@@ -14,6 +16,11 @@ if [ -L "$program" ]; then
     case "$target" in
         /*) programs=$(dirname "$target") ;;
     esac
+fi
+if [ "${1:-}" = "--program" ] && [ "$#" -ge 2 ]; then
+    program=$2
+    programs=$(dirname "$program")
+    shift 2
 fi
 
 # The PATH of an interactive login shell, as a terminal gives it. A marker, since startup files may print

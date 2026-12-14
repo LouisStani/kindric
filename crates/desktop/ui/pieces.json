@@ -4,6 +4,7 @@
     "tabs": { "selector": "#tabs", "order": 2, "what": "the tabs of the projects, and \"other\"" },
     "chips": { "selector": "#chips", "order": 3, "what": "the sessions of the tab the user is in" },
     "brand": { "selector": "#brand", "order": 4, "what": "the app's name, where lasting errors also show" },
+    "workflows": { "selector": "#workflows-going", "order": 4, "what": "the \"N workflows running\" badge, shown while a workflow runs; a click opens them (F7)" },
     "update": { "selector": "#update", "order": 5, "what": "the \"↑ N\" badge beside the app's name when main has changes this build lacks" },
     "status": { "selector": "#status", "order": 100, "protected": true, "what": "the app's notices and errors" }
   },
@@ -85,6 +86,11 @@
     "memory": { "selector": ".settings-section[data-category=\"memory\"], .settings-categories > [data-category=\"memory\"]", "what": "the memory category, and its line in the list" },
     "sessions": { "selector": ".settings-section[data-category=\"sessions\"], .settings-categories > [data-category=\"sessions\"]", "what": "the sessions category, and its line in the list" },
     "shortcuts": { "selector": ".settings-section[data-category=\"shortcuts\"], .settings-categories > [data-category=\"shortcuts\"]", "what": "the shortcuts category, and its line in the list" }
+  },
+  "workflows": {
+    "blueprints": { "selector": ".wf-view-tab[data-view=\"blueprints\"], .wf-blueprints-box", "what": "the blueprints view of the workflows page (F7), and its tab (F7 skips a hidden view)" },
+    "running": { "selector": ".wf-view-tab[data-view=\"running\"], .wf-running-box", "what": "the runs going, each with its stage and a stop button, and its tab" },
+    "history": { "selector": ".wf-view-tab[data-view=\"history\"], .wf-history-box", "what": "the runs ended in the last 30 days and what they gave, and its tab" }
   },
   "agents": {
     "manage": { "selector": ".agents-view-tab[data-view=\"manage\"], .agents-manage-box", "what": "the manage view of the agents page (F6), and its tab (F6 skips a hidden view)" },

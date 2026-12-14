@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs packaging/install.sh against an archive served on localhost, in a home of its own:
-# a damaged download, an install, an update, a menu entry that is not ours, the uninstall.
+# a damaged download, an install, an update, a menu entry and a start at login that are not ours, the
+# uninstall. systemd and launchd are not told: the start at login is only written.
 #
 # usage: packaging/ci/test-install.sh <dir with kindric-<target>.tar.gz and SHA256SUMS>
 set -euo pipefail
@@ -43,7 +44,7 @@ done
 run_installer() {
     env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME -u KINDRIC_INSTALL_DIR \
         HOME="$home" PATH="$home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        KINDRIC_DOWNLOAD_URL="http://127.0.0.1:$port" sh "$installer" "$@"
+        KINDRIC_DOWNLOAD_URL="http://127.0.0.1:$port" KINDRIC_NO_SERVICE_START=1 sh "$installer" "$@"
 }
 
 bin="$home/.local/bin"
@@ -74,10 +75,16 @@ check '[ "$status" -ne 0 ]' "a damaged download fails"
 check 'grep -q "does not match its SHA256SUMS" <<< "$output"' "and says why"
 check '[ ! -e "$bin/kindric" ]' "and installs nothing"
 
-# A menu entry made by someone else is left as it is.
+# A menu entry and a start at login made by someone else are left as they are.
+unit="$home/.config/systemd/user/kindric-flows.service"
+agent="$home/Library/LaunchAgents/io.github.louisstani.kindric.flows.plist"
 if [ "$macos" = 0 ]; then
-    mkdir -p "$home/.local/share/applications"
+    mkdir -p "$home/.local/share/applications" "$(dirname "$unit")"
     printf '[Desktop Entry]\nName=mine\n' > "$home/.local/share/applications/kindric.desktop"
+    printf '[Service]\nExecStart=/bin/true\n' > "$unit"
+else
+    mkdir -p "$(dirname "$agent")"
+    printf 'mine\n' > "$agent"
 fi
 mkdir -p "$home/.local/share/kindric"
 echo keep > "$home/.local/share/kindric/projects.json"
@@ -103,6 +110,11 @@ if [ "$macos" = 1 ]; then
     app="$home/Applications/kindric.app"
     check '[ -x "$app/Contents/MacOS/kindric" ] && [ -x "$app/Contents/MacOS/kindric-desktop" ]' "kindric.app holds its programs"
     check 'plutil -lint "$app/Contents/Info.plist" > /dev/null' "its Info.plist is valid"
+    check 'grep -qx mine "$agent" && grep -q "was not made by this script" <<< "$output"' "a start at login not made by the installer is kept"
+    rm "$agent"
+    run_installer > /dev/null 2>&1
+    check 'plutil -lint "$agent" > /dev/null && grep -q "<string>io.github.louisstani.kindric.flows</string>" "$agent"' "the start at login of the workflows is made"
+    check 'grep -q "<string>$bin/kindric</string>" "$agent" && grep -q "<string>flow-service</string>" "$agent"' "it runs kindric flow-service"
     check '[ -f "$app/Contents/Resources/kindric.icns" ]' "it has its icon"
     # kindric-desktop in a terminal goes through the app's launcher, which puts the programs on the PATH.
     printf '#!/bin/sh\necho "$PATH"\n' > "$app/Contents/MacOS/kindric-desktop"
@@ -110,10 +122,19 @@ if [ "$macos" = 1 ]; then
 else
     check 'grep -qx "Name=mine" "$home/.local/share/applications/kindric.desktop"' "a menu entry not made by the installer is kept"
     check 'grep -q "was not made by this script" <<< "$output"' "and the installer says so"
-    rm "$home/.local/share/applications/kindric.desktop"
+    check 'grep -qx "ExecStart=/bin/true" "$unit"' "a start at login not made by the installer is kept"
+    launcher="$home/.local/share/kindric-installer/launch"
+    check '[ -x "$launcher" ]' "the launcher is there without the menu entry"
+    rm "$home/.local/share/applications/kindric.desktop" "$unit"
     output=$(run_installer 2>&1)
     check 'grep -qx "X-Kindric-Installer=true" "$home/.local/share/applications/kindric.desktop"' "the menu entry is made"
-    launcher="$home/.local/share/kindric-installer/launch"
+    check 'grep -qx "X-Kindric-Installer=true" "$unit"' "the start at login of the workflows is made"
+    check 'grep -qx "ExecStart=\"$launcher\" --program \"$bin/kindric\" flow-service" "$unit"' "it runs kindric flow-service through the launcher"
+    if command -v systemd-analyze > /dev/null 2>&1; then
+        check 'systemd-analyze verify "$unit"' "systemd reads it without a complaint"
+    fi
+    # The launcher with --program starts that program, with the arguments after it.
+    check 'env HOME="$home" PATH=/usr/bin:/bin SHELL=/bin/sh "$launcher" --program "$bin/kindric" --version | grep -q "^kindric "' "the launcher starts the program it is given"
     check 'grep -qx "Exec=\"$launcher\"" "$home/.local/share/applications/kindric.desktop"' "it starts the launcher"
     # The launcher starts kindric-desktop with the programs on its PATH, even from a bare session.
     cp "$bin/kindric-desktop" "$home/kindric-desktop.real"
@@ -134,8 +155,10 @@ echo "$output"
 check '[ ! -e "$bin/kindric" ] && [ ! -e "$bin/kindric-accounts" ] && [ ! -e "$bin/kindric-desktop" ]' "uninstall removes the programs"
 if [ "$macos" = 1 ]; then
     check '[ ! -e "$home/Applications/kindric.app" ]' "and kindric.app"
+    check '[ ! -e "$agent" ]' "and the start at login"
 else
     check '[ ! -e "$home/.local/share/applications/kindric.desktop" ]' "and the menu entry"
+    check '[ ! -e "$unit" ]' "and the start at login"
     check '[ ! -e "$home/.local/share/icons/hicolor/256x256/apps/io.github.louisstani.kindric.png" ]' "and the icon"
 fi
 check 'grep -qx keep "$home/.local/share/kindric/projects.json"' "kindric's data stays"

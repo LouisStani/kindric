@@ -18,6 +18,7 @@ It comes with [kindric-accounts](crates/accounts/README.md), which runs each acc
 - **A control center.** One page with every session: what each one does, what needs you. Answer a permission or a question there without opening the session.
 - **Messages between sessions.** A small MCP server lets sessions list each other, leave messages and wake each other up.
 - **Files kept for you.** Sessions keep the pages, images and reports they made for you, by project. kindric also shows the files each session changed and the worktrees of a project.
+- **Workflows.** Draw a graph of agents, commands, requests and conditions once; kindric runs it in a worktree of the project, by hand, on a schedule or on an event, without ever waiting for you. See [Workflows](docs/workflows.md).
 - **Away mode.** Tell a session you are away for an hour: it keeps working without waiting for your approval, and its commands that push, merge, delete or install are refused.
 - **Any model, Codex and OpenCode.** An account can take its model from an Anthropic API key, OpenRouter, a local Ollama or another gateway, or run OpenAI's Codex or OpenCode instead of Claude Code. See [Accounts without a Claude login](crates/accounts/README.md#accounts-without-a-claude-login), [Codex accounts](docs/desktop.md#codex-accounts) and [OpenCode accounts](docs/desktop.md#opencode-accounts).
 - **Nothing to lose.** Sessions are Claude Code background sessions, sessions of the Codex daemon, or sessions of an OpenCode service. Close kindric, they keep running.
@@ -45,7 +46,7 @@ curl -fsSL https://github.com/LouisStani/kindric/releases/latest/download/instal
 irm https://raw.githubusercontent.com/LouisStani/kindric/main/packaging/install.ps1 | iex
 ```
 
-This installs the app, `kindric` and `kindric-accounts`, puts them on your `PATH` and adds kindric to your applications menu. Run it again to update. On Linux, the app needs WebKitGTK 4.1: the installer tells you if it is missing.
+This installs the app, `kindric` and `kindric-accounts`, puts them on your `PATH`, adds kindric to your applications menu and starts the service of the workflows at each login. Run it again to update. On Linux, the app needs WebKitGTK 4.1: the installer tells you if it is missing.
 
 The [installation guide](docs/install.md) covers what the installer does, updates, uninstalling, problems, and building from source. kindric is used daily on Linux; CI builds and tests it, and its installers, on Linux, macOS and Windows.
 
@@ -90,6 +91,7 @@ On macOS, `Cmd` replaces `Ctrl`.
 | [Desktop app](docs/desktop.md) | Tabs, the control center, the session bar, panes, away mode, changed files, worktrees, artifacts, settings, all shortcuts, themes, arranging the page |
 | [Terminal interface](docs/terminal.md) | Keys and session states of `kindric` |
 | [Messages](docs/messages.md) | How sessions talk and keep files, isolated accounts, where messages are stored |
+| [Workflows](docs/workflows.md) | Blueprints of agents and tools that kindric runs for you, their runs, the page, the helper |
 | [How it works](docs/how-it-works.md) | Internals and known limits |
 | [Development](docs/development.md) | Workspace layout, tests, tracing, icon |
 | [kindric-accounts](crates/accounts/README.md) | The account manager |

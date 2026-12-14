@@ -8,6 +8,7 @@ Read [CONTRIBUTING.md](../CONTRIBUTING.md) first.
 | --- | --- |
 | `crates/accounts` | kindric-accounts: a library and a binary, with its own version and [README](../crates/accounts/README.md) |
 | `crates/core` | Accounts, sessions, messages and refresh, shared by every interface |
+| `crates/flows` | The [workflows](workflows.md): blueprints, the check, runs, the engine, the nodes, the service and the helper |
 | `crates/tui` | The terminal interface, the `kindric` binary |
 | `crates/desktop` | The desktop interface, built with [Tauri](https://tauri.app) |
 
