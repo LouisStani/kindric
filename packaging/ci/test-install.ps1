@@ -32,13 +32,14 @@ function Get-RunValue {
     return (Get-ItemProperty -Path $RunKey -Name 'kindric-flows' -ErrorAction SilentlyContinue).'kindric-flows'
 }
 
-# kindric-flows.exe of the test folder, and the kindric flow-service it runs.
+# kindric-flows.exe of the test folder, and the kindric flow-service it runs. Always an array: a
+# function unrolls the one it returns, and Windows PowerShell 5.1 gives a CIM object no Count.
 function Get-Flows {
-    return @(Get-Process -Name 'kindric-flows' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq (Join-Path $bin 'kindric-flows.exe') })
+    return ,@(Get-Process -Name 'kindric-flows' -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq (Join-Path $bin 'kindric-flows.exe') })
 }
 
 function Get-FlowService {
-    return @(Get-CimInstance Win32_Process -Filter "Name = 'kindric.exe'" | Where-Object { $_.ExecutablePath -ieq (Join-Path $bin 'kindric.exe') -and $_.CommandLine -match 'flow-service' })
+    return ,@(Get-CimInstance Win32_Process -Filter "Name = 'kindric.exe'" | Where-Object { $_.ExecutablePath -ieq (Join-Path $bin 'kindric.exe') -and $_.CommandLine -match 'flow-service' })
 }
 
 # What runs of the service, and the end of its log, when a check of it fails.

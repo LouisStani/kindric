@@ -511,12 +511,14 @@ mod tests {
         ended.ended = Some(Ended { at: 40, end: End::Finished });
         runs::save(&folder.0, &ended).expect("saved");
         store::save(&folder.0, &triage("triage")).expect("saved");
-        let asked = ByHand { blueprint: "triage".into(), project: "/work/kindric".into(), account: Some(String::new()), node_accounts: BTreeMap::new(), values: BTreeMap::from([("issue".into(), "42".into())]) };
+        // A full path on every system: « /work/kindric » is not one on Windows.
+        let project = folder.0.join("kindric").to_string_lossy().into_owned();
+        let asked = ByHand { blueprint: "triage".into(), project: project.clone(), account: Some(String::new()), node_accounts: BTreeMap::new(), values: BTreeMap::from([("issue".into(), "42".into())]) };
         let id = launch_by_hand(&folder.0, asked, 50).expect("asked");
         let listed = runs(&folder.0).expect("listed");
         let ids: Vec<&str> = listed.runs.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, vec!["triage-30", "triage-10"]);
-        assert_eq!(listed.waiting, vec![Waiting { id: id.clone(), blueprint: "triage".into(), name: "Sentry triage → PR".into(), project: "/work/kindric".into(), started_by: StartedBy::Hand }]);
+        assert_eq!(listed.waiting, vec![Waiting { id: id.clone(), blueprint: "triage".into(), name: "Sentry triage → PR".into(), project, started_by: StartedBy::Hand }]);
         let (launches, _) = launch::asked(&folder.0).expect("read");
         assert_eq!(launches[0].1.account, None, "an empty account is kindric's pick");
         assert!(stop(&folder.0, &id).expect("kept from starting").contains("had not started"));
