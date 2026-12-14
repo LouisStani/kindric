@@ -611,7 +611,7 @@ mod tests {
             done,
             ended(gave(&[
                 ("exit_code", "3"),
-                ("output", &format!("7 {name}\n"))
+                ("output", &format!("7 {name}{}", if cfg!(windows) { "\r\n" } else { "\n" }))
             ]))
         );
     }

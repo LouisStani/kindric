@@ -1025,7 +1025,9 @@ mod tests {
         assert_eq!(run.ended.map(|ended| ended.end), Some(End::Finished));
         let nodes: Vec<&str> = run.steps.iter().map(|step| step.node.as_str()).collect();
         assert_eq!(nodes, ["start", "say", "agent", "tell"]);
-        assert_eq!(run.steps[1].gives["output"], "hi\n");
+        // As the shell writes it: cmd ends its lines with \r\n.
+        let line_end = if cfg!(windows) { "\r\n" } else { "\n" };
+        assert_eq!(run.steps[1].gives["output"], format!("hi{line_end}"));
         assert_eq!(run.steps[2].session.as_deref(), Some("s1"));
         assert_eq!(*world.shown.lock().expect("shown"), ["Done|done"]);
     }
