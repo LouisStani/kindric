@@ -4580,6 +4580,45 @@ span.groups-blocked {
 .add-bad strong { color: var(--error); }
 .add-finding { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 
+/* The window « a page to change » (decision 821): the page, then what is selected and the changes. */
+/* Whole pixels: a frame of a fraction of one covers its own border. */
+#page-edit { inset: 24px; width: auto; max-width: none; height: auto; max-height: none; margin: 0; padding: 12px; }
+#page-edit[open] { display: flex; flex-direction: column; gap: 10px; }
+.page-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.page-edit-modes { display: flex; align-items: center; }
+.page-edit-modes .add-button { padding: 3px 12px; }
+.page-edit-modes .add-button + .add-button { margin-left: calc(-1 * var(--stroke)); }
+.page-edit-modes .page-edit-on { background: var(--active); border-color: var(--active); color: var(--on-active); font-weight: 700; }
+.page-edit-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 12px; }
+/* White below a page that sets no background, as in a browser. */
+.page-edit-frame { width: 100%; height: 100%; box-sizing: border-box; border: var(--stroke) solid var(--line); background: #ffffff; }
+.page-edit-panel { display: flex; flex-direction: column; gap: 10px; min-height: 0; font-size: 12px; }
+.page-edit-chosen { display: grid; gap: 6px; align-content: start; overflow-y: auto; flex: 0 1 auto; min-height: 60px; padding: 2px 12px 2px 2px; }
+.page-edit-empty, .page-edit-notice { margin: 0; color: var(--faint-text); }
+.page-edit-notice { color: var(--waiting); }
+.page-edit-notice:empty { display: none; }
+.page-edit-path { margin: 0 0 4px; overflow-wrap: anywhere; color: var(--faint-text); }
+.page-edit-path strong { color: var(--text-strong); }
+.page-edit-step { padding: 0; border: 0; background: none; color: var(--faint-text); font: inherit; cursor: pointer; }
+.page-edit-step:hover { color: var(--text); text-decoration: underline; }
+.page-edit-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--muted); }
+.page-edit-field { width: 100%; box-sizing: border-box; padding: 4px 8px; border: var(--stroke) solid var(--line); border-radius: var(--radius); background: var(--background); color: var(--text); font: inherit; resize: vertical; }
+.page-edit-field:focus { border-color: var(--text-strong); outline: none; }
+.page-edit-field.page-edit-wrong { border-color: var(--error); }
+.page-edit-note { flex: none; }
+.page-edit-swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-left: 92px; }
+.page-edit-swatch { width: 18px; height: 18px; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: pointer; }
+.page-edit-order { display: flex; gap: 6px; margin-top: 4px; }
+.page-edit-order .add-button, .page-edit-list-head .add-button { padding: 3px 8px; }
+.page-edit-changes { display: flex; flex-direction: column; gap: 6px; flex: 1 1 120px; min-height: 100px; padding-top: 10px; border-top: var(--stroke) solid var(--line); }
+.page-edit-list-head { display: flex; align-items: center; justify-content: space-between; }
+.page-edit-list { margin: 0; padding: 0; list-style: none; overflow-y: auto; }
+.page-edit-change { display: grid; gap: 1px; width: 100%; padding: 5px 8px; border: 0; border-left: 2px solid var(--line-strong); background: none; color: var(--muted); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.page-edit-change:hover { background: var(--line); }
+.page-edit-change strong { color: var(--text-strong); }
+.page-edit-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.page-edit-drop { border-color: var(--error); color: var(--error); }
+
 /* The queue in the middle (decisions 741, 743): one request at a time, its session on the left. */
 .control-queue {
   display: flex;

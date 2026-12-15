@@ -7,6 +7,7 @@ mod history;
 mod layout;
 mod messages;
 mod outbox;
+mod page_skill;
 mod pane;
 #[cfg(test)]
 mod page;
@@ -38,7 +39,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, refresher, self_install, steps, update, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, page_edit, refresher, self_install, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -937,6 +938,34 @@ fn addition_answer(shared: State<'_, Shared>, session: String, id: String, outco
     kindric_core::session_add::answer(&additions_root()?, &session, &id, &outcome).map_err(|error| error.to_string())
 }
 
+fn page_edits_root() -> Result<PathBuf, String> {
+    page_edit::default_root().map_err(|error| format!("cannot find kindric's data: {error}"))
+}
+
+/// The pages sessions show the user with the `edit_page` tool, oldest first: kindric's window opens
+/// each in turn (decision 821).
+#[tauri::command(async)]
+fn page_edits_pending(shared: State<'_, Shared>) -> Result<Vec<page_edit::Request>, String> {
+    let _span = shared.trace.span("page_edits_pending");
+    Ok(page_edit::live_pending(&page_edits_root()?, std::time::SystemTime::now()))
+}
+
+/// The number of the folder of the page `id` of `session`, for the `kdpage` protocol: only a page a
+/// session still waits for.
+#[tauri::command(async)]
+fn page_edit_folder(shared: State<'_, Shared>, session: String, id: String) -> Result<usize, String> {
+    let pending = page_edit::live_pending(&page_edits_root()?, std::time::SystemTime::now());
+    let request = pending.iter().find(|request| request.session_id == session && request.id == id).ok_or("the session no longer waits for this page")?;
+    shared.artifact_page.folder_of(&request.path)
+}
+
+/// What the user decided of the page `id` of `session`: its `edit_page` tool gives it back.
+#[tauri::command(async)]
+fn page_edit_answer(shared: State<'_, Shared>, session: String, id: String, outcome: page_edit::Outcome) -> Result<(), String> {
+    let _span = shared.trace.span("page_edit_answer");
+    page_edit::answer(&page_edits_root()?, &session, &id, &outcome).map_err(|error| error.to_string())
+}
+
 /// The agents of every session, then those of each project (settings, category « agents »).
 #[tauri::command(async)]
 fn agents_list(shared: State<'_, Shared>) -> Result<Vec<accounts::AgentView>, String> {
@@ -1676,6 +1705,14 @@ fn write_ui_skill() -> Vec<String> {
     }
 }
 
+/// The skill that tells agents how to rework a screen with the user (`page_skill`).
+fn write_page_skill() -> Vec<String> {
+    match std::env::home_dir() {
+        Some(home) => ui_skill::write_named(&ui_skill::folders_of(&home, page_skill::NAME), page_skill::TEXT, page_skill::NAME, "edit_page"),
+        None => vec![format!("the skill {} for agents was not written: no home folder", page_skill::NAME)],
+    }
+}
+
 /// Tells the page each time `ui.json` changes, for as long as the app runs.
 fn follow_ui_file(app: &AppHandle, watch: ui_file::Watch) {
     for () in watch.changes {
@@ -1831,7 +1868,7 @@ fn artifacts_view(shared: State<'_, Shared>, project: Option<String>, closed: Op
                     name: file.name.clone(),
                     modified: file.modified,
                     image: images::is_image_name(&file.name),
-                    page: artifact_page::is_page_name(&file.name),
+                    page: page_edit::is_page_name(&file.name),
                     new: unseen.iter().any(|kept| kept.group == file.group && kept.name == file.name),
                 })
                 .collect();
@@ -2545,6 +2582,7 @@ fn main() -> ExitCode {
     let ui_watch = mailbox::data_dir().map_err(|error| format!("{} is not followed: {error}", ui_file::FILE)).and_then(|directory| ui_file::watch(&directory));
     let ui_watch = ui_watch.map_err(|error| startup_errors.push(error)).ok();
     startup_errors.extend(write_ui_skill());
+    startup_errors.extend(write_page_skill());
     startup_errors.extend(remove_old_workflow_skill());
     let mut restored = Tabs::with_projects(projects);
     restored.restore(&saved);
@@ -2581,9 +2619,9 @@ fn main() -> ExitCode {
         .manage(shared)
         .register_asynchronous_uri_scheme_protocol(artifact_page::SCHEME, |context, request, responder| {
             let app = context.app_handle().clone();
-            let path = request.uri().path().to_string();
+            let address = request.uri().path_and_query().map_or_else(String::new, ToString::to_string);
             // Off the webview's thread: a page may ask for large files.
-            std::thread::spawn(move || responder.respond(app.state::<Shared>().artifact_page.respond(&path)));
+            std::thread::spawn(move || responder.respond(app.state::<Shared>().artifact_page.respond(&address)));
         })
         .register_asynchronous_uri_scheme_protocol(ui_code::SCHEME, |_context, request, responder| {
             let path = request.uri().path().to_string();
@@ -2628,6 +2666,9 @@ fn main() -> ExitCode {
             registry_sign_in,
             registry_added,
             additions_pending,
+            page_edits_pending,
+            page_edit_folder,
+            page_edit_answer,
             addition_answer,
             memory_zone,
             tabs,

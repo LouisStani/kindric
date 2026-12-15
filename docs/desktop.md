@@ -219,6 +219,28 @@ Above the tabs, **mcp registry** switches the view to the official MCP Registry 
 
 A session can look in the marketplace itself, with the `search` tool of [kindric's MCP server](messages.md#the-tools), and ask to add what it found with `add`. kindric then opens its own window over the page, whatever view is shown: on the left what it is (kind, origin, the name sessions will call it by, its address or package, what the registry checked) and the reason the session gave; on the right where it goes, the session's project first, then the projects holding its folder, **all sessions**, and the others (`↑` `↓` pick, `/` searches the projects). **review and add** (`Enter`) runs the same review as the marketplace, on the Claude Code account outside a closed group that used the least of its five hours, and the window shows whether it was added or why not. **refuse** (`Esc`) adds nothing. Closing the window during the review refuses it too: what the review adds meanwhile is taken out again. The session waits for the answer and is told what became of it; it only gets what was added once it starts again. Several requests are shown one after the other, the oldest first. A request whose session stopped waiting (it was interrupted, or ended) leaves the window by itself. kindric lets a call of its server run a day (`timeout` for Claude Code, `tool_timeout_sec` for Codex); OpenCode stops it after 12 h whatever it is told, and `add` gives up a minute before. Claude Code does not ask before `search` and `add` run: the window is where you decide. A member of a closed group has neither tool.
 
+### A session shows a page to change
+
+To rework a screen of any project, ask a session for a version of it you can change. The session writes it as an HTML page, with the project's real look, and calls the `edit_page` tool of [kindric's MCP server](messages.md#the-tools). kindric opens the page in its own window, and the session waits without using tokens.
+
+`F2` goes between two modes:
+
+- **edit**: a click selects an element. On the right, change its text, colors (those of the page are offered), text size, width, height, padding, margin and gap, or write a comment for the session. In a size, `Up` and `Down` add or remove 1, 10 with `Shift`. A double click goes to the text.
+- **use**: the page works as it is, to open a menu or a tab before changing it.
+
+| Key | Effect |
+| --- | --- |
+| `Left`, `Right` | Move the selected element before or after its neighbour |
+| `Delete` | Remove it |
+| `Ctrl+Z` | Undo the last change |
+| `Esc` | Leave the field, then the selection, then the window |
+
+The list of changes is what the session will read. **send** gives it to the session, which makes the changes in its page and shows it again. **approve** ends the loop, with the last changes if there are some: the session then brings the page into the project's real code. Closing the window with changes not sent asks first.
+
+kindric changes no file itself. The page runs in a sandboxed frame, as the [HTML artifacts](#artifacts) do: no network, no access to kindric. An element moves among its neighbours only, it is not placed freely. An account of a closed group does not get this tool.
+
+Agents learn how to do all this from the skill `kindric-page`, written at each start beside `kindric-ui` (see [Arranging the page](#arranging-the-page)).
+
 ## Agents
 
 `F6` opens the agents a session can hand a task to, in two views; `F6` in the page shows the other one, and the tabs at the top do the same. Three letters say what Claude Code (**C**), Codex (**X**) and OpenCode (**O**) get of an agent: green when they get it, orange when Codex gets it only in a folder it trusts, grey when they do not. An agent of all sessions goes to all three, except to an OpenCode account that shares your own folder of OpenCode agents (`~/.config/opencode/agent`): kindric does not write there. The search at the top keeps the agents whose name, place or description holds every word typed.

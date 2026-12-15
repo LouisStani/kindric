@@ -28,6 +28,7 @@ import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
 import { statusOf } from "./status.js";
 import { AdditionWindow } from "./addition-window.js";
+import { PageEditWindow } from "./page-edit-window.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -370,6 +371,16 @@ async function readAdditions() {
     await additionWindow.setRequests(await invoke("additions_pending"));
   } catch (error) {
     setStatus(`requests to add not read: ${error}`);
+  }
+}
+
+// The pages sessions show with the `edit_page` tool (821), read every second: kindric's window
+// opens the oldest while its session waits.
+async function readPageEdits() {
+  try {
+    await pageEditWindow.setRequests(await invoke("page_edits_pending"));
+  } catch (error) {
+    setStatus(`page to change not shown: ${error}`);
   }
 }
 
@@ -1460,6 +1471,9 @@ const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), do
 }));
 workflowsPage.start();
 const additionWindow = new AdditionWindow(document.getElementById("addition"), { context: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
+const pageEditWindow = new PageEditWindow(document.getElementById("page-edit"), {
+  context: () => ({ sessions: lastView.sessions, covered: document.getElementById("addition").open }),
+});
 const settingsWindow = new SettingsWindow(document.getElementById("settings"), {
   outbox,
   shortcuts: shortcutSettings,
@@ -1552,6 +1566,7 @@ new UpdateBadge(document.getElementById("update"), document.getElementById("bran
 render(await invoke("current_list"));
 setInterval(readRequests, 1000);
 setInterval(readAdditions, 1000);
+setInterval(readPageEdits, 1000);
 setInterval(readNewArtifacts, 1000);
 setInterval(readControlFigures, 5000);
 readNewArtifacts();

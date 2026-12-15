@@ -4,7 +4,7 @@ kindric's MCP server lets sessions leave each other short messages, across accou
 
 ## The tools
 
-The server gives every session eleven tools:
+The server gives every session twelve tools:
 
 | Tool | Effect |
 | --- | --- |
@@ -13,6 +13,7 @@ The server gives every session eleven tools:
 | `read_messages` | Return the unread messages of this session, once |
 | `keep_artifact` | Keep a file it made, for you (`for=user`) or for later sessions of the project (`for=claude`), in a group if asked |
 | `list_artifacts` | List the files kept for this project, with their paths |
+| `edit_page` | Show you an HTML page it wrote, for you to change by hand in kindric's window; the call returns your changes, or your approval. See [A session shows a page to change](desktop.md#a-session-shows-a-page-to-change) |
 | `search` | Search the MCP servers of the official MCP Registry and the plugins of the marketplace, and say which ones kindric can add. Adds nothing. Claude Code does not ask before it runs |
 | `add` | Ask to add a server or a plugin found with `search`. kindric opens its own window where you pick where it goes and have it reviewed, or refuse; the call returns once it is added or refused. See [A session asks to add](desktop.md#a-session-asks-to-add) |
 | `list_workflows` | List the [workflows](workflows.md): name, id, what each does, its inputs, what keeps it from running |
@@ -53,7 +54,7 @@ An isolated account, that is a member of a closed group of kindric-accounts (a w
 
 - its sessions never appear in `list_sessions`
 - they cannot receive messages
-- the MCP server gives them only `keep_artifact` and `list_artifacts` (no `search` nor `add`), for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
+- the MCP server gives them only `keep_artifact` and `list_artifacts` (no `search`, `add` nor `edit_page`), for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
 - no workflow tools
 
 They can still be shown in a pane. Putting `default` in a closed group does the same for plain `~/.claude`.
