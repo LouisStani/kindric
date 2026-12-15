@@ -1,28 +1,31 @@
-// Themes: values for the color variables of style.css, names without "--". Ember is the one
-// style.css starts with; "custom" is ember with the colors of theme.json over it.
+// Themes: values for the color and corner variables of style.css, names without "--". Ink, black
+// and white with a red accent, is the one style.css starts with; "custom" is ink with the colors
+// of theme.json over it.
 
 export const THEMES = {
-  ember: {
-    background: "#1a0e06",
-    surface: "#24150b",
-    raised: "#2e1a0c",
-    line: "#3a2412",
-    "line-strong": "#5c300f",
-    text: "#f6e7d4",
-    "text-strong": "#fff6ea",
-    muted: "#d9bfa0",
-    faint: "#8a5a30",
-    "faint-text": "#a88060",
-    terminal: "#1f120a",
-    "terminal-text": "#f6e7d4",
-    selection: "#5c300f",
-    active: "#aa601f",
-    "on-active": "#ffffff",
-    waiting: "#f2b544",
-    working: "#f6e7d4",
-    done: "#a8c66c",
-    error: "#e8735a",
-    "on-accent": "#1a0e06",
+  ink: {
+    background: "#000000",
+    surface: "#0a0a0a",
+    raised: "#141414",
+    line: "#2f2f2f",
+    "line-strong": "#4a4a4a",
+    text: "#ededed",
+    "text-strong": "#ffffff",
+    muted: "#bdbdbd",
+    faint: "#5c5c5c",
+    "faint-text": "#8a8a8a",
+    terminal: "#0a0a0a",
+    "terminal-text": "#ededed",
+    selection: "#3a3a3a",
+    active: "#ffffff",
+    "on-active": "#000000",
+    waiting: "#ff2a2a",
+    working: "#ededed",
+    done: "#c8c8c8",
+    error: "#ff7a7a",
+    "on-accent": "#000000",
+    radius: "0px",
+    "radius-pane": "0px",
   },
   paper: {
     background: "#f7efe4",
@@ -45,6 +48,8 @@ export const THEMES = {
     done: "#4f6f22",
     error: "#b03c25",
     "on-accent": "#fff8ef",
+    radius: "8px",
+    "radius-pane": "10px",
   },
   graphite: {
     background: "#121314",
@@ -67,16 +72,26 @@ export const THEMES = {
     done: "#8cc06a",
     error: "#e57260",
     "on-accent": "#121314",
+    radius: "8px",
+    "radius-pane": "10px",
   },
 };
 
-const ORDER = ["ember", "paper", "graphite", "custom"];
+const ORDER = ["ink", "paper", "graphite", "custom"];
 
-// The colors of "custom": ember with those of theme.json over it. A theme.json written before
+// Themes that changed name: a settings.json or a project kept from before still finds its theme.
+const RENAMED = { ember: "ink" };
+
+// The name of the theme saved as `name`, null for none.
+export function themeNamed(name) {
+  return name === null || name === undefined ? null : (RENAMED[name] ?? name);
+}
+
+// The colors of "custom": ink with those of theme.json over it. A theme.json written before
 // faint-text existed keeps its faint for text too.
 export function customColorsOf(colors) {
   const faintText = colors.faint && !colors["faint-text"] ? { "faint-text": colors.faint } : {};
-  return { ...THEMES.ember, ...faintText, ...colors };
+  return { ...THEMES.ink, ...faintText, ...colors };
 }
 
 // Light themes tell the engine, so form controls and scroll bars follow.

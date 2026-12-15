@@ -302,7 +302,7 @@ class NoticeUnderTheBar(Journey):
 
 
 class ThemeWithCtrlShiftE(Journey):
-    """Ctrl+Shift+E moves to the next theme (ember, then paper): the page and Claude Code's theme
+    """Ctrl+Shift+E moves to the next theme (ink, then paper): the page and Claude Code's theme
     follow, and the next start keeps it."""
 
     def background(self) -> str:
@@ -317,7 +317,7 @@ class ThemeWithCtrlShiftE(Journey):
 
     def test_next_theme_kept(self) -> None:
         driver = self.driver
-        self.assertEqual(self.background(), "#1a0e06")
+        self.assertEqual(self.background(), INK)
         driver.press(CONTROL, SHIFT, "e")
         wait_until("the paper theme", lambda: self.background() == "#f7efe4")
         self.assertEqual(driver.script("return document.documentElement.style.colorScheme"), "light")
@@ -2509,7 +2509,7 @@ class DoneInThePane(Journey):
 
 
 SETTINGS = os.path.join(HOME, ".local/share/kindric/settings.json")
-EMBER, PAPER = "#1a0e06", "#f7efe4"
+INK, PAPER = "#000000", "#f7efe4"
 
 
 def background(driver: Driver) -> str:
@@ -2574,7 +2574,7 @@ class ShortcutChanged(Journey):
 
         driver.press(CONTROL, SHIFT, "e")
         time.sleep(0.5)
-        self.assertEqual(background(driver), EMBER, "the old keys still change the theme")
+        self.assertEqual(background(driver), INK, "the old keys still change the theme")
         driver.press(CONTROL, ALT, "t")
         wait_until("the next theme from the new keys", lambda: background(driver) == PAPER or None)
         driver.press("")
@@ -2587,14 +2587,14 @@ class ShortcutChanged(Journey):
         type(self).restart()
         driver = self.driver
         driver.press(CONTROL, ALT, "t")
-        wait_until("the new keys after a restart", lambda: background(driver) not in (EMBER, PAPER) or None)
+        wait_until("the new keys after a restart", lambda: background(driver) not in (INK, PAPER) or None)
 
         self.open_shortcuts()
         self.press_in_row("reset")
         wait_until("the old keys back", lambda: self.keys_shown() == "Ctrl+Shift+E" or None)
         self.close_settings()
         driver.press(CONTROL, SHIFT, "e")
-        wait_until("the old keys working", lambda: background(driver) == EMBER or None)
+        wait_until("the old keys working", lambda: background(driver) == INK or None)
 
 
 PROJECTS_FILE = os.path.join(HOME, ".local/share/kindric/projects.json")
@@ -2625,10 +2625,10 @@ class ProjectTheme(Journey):
         add_project(driver)
         start_in_project(driver)
         driver.press(CONTROL, ALT, "e")
-        wait_until("ember for the project", lambda: project_themes() == ["ember"] or None)
+        wait_until("ink for the project", lambda: project_themes() == ["ink"] or None)
         driver.press(CONTROL, ALT, "e")
         wait_until("paper in the project's pane", lambda: self.pane_background() == PAPER or None)
-        self.assertEqual(background(driver), EMBER, "the window left kindric's theme")
+        self.assertEqual(background(driver), INK, "the window left kindric's theme")
         self.assertEqual(project_themes(), ["paper"])
         written = wait_until("Claude Code's theme of the project", lambda: [name for name in os.listdir(THEMES) if name.startswith("kindric-")] if os.path.isdir(THEMES) and any(name.startswith("kindric-") for name in os.listdir(THEMES)) else None)
         self.assertEqual(len(written), 1, written)

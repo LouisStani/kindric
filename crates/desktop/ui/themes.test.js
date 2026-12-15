@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { customColorsOf, THEMES } from "./themes.js";
+import { customColorsOf, themeNamed, THEMES } from "./themes.js";
 
 function luminance(hex) {
   const channels = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
@@ -38,5 +38,18 @@ test("the contrast of black on white is 21", () => {
 test("a theme.json without faint-text keeps its faint for text", () => {
   assert.equal(customColorsOf({ faint: "#123456" })["faint-text"], "#123456");
   assert.equal(customColorsOf({ faint: "#123456", "faint-text": "#abcdef" })["faint-text"], "#abcdef");
-  assert.equal(customColorsOf({})["faint-text"], THEMES.ember["faint-text"]);
+  assert.equal(customColorsOf({})["faint-text"], THEMES.ink["faint-text"]);
+});
+
+test("a theme saved under its old name is found under the new one", () => {
+  assert.equal(themeNamed("ember"), "ink");
+  assert.equal(themeNamed("paper"), "paper");
+  assert.equal(themeNamed(null), null);
+  assert.equal(themeNamed(undefined), null);
+  assert.ok(THEMES[themeNamed("ember")]);
+});
+
+test("every theme sets the same variables, so moving between them leaves none behind", () => {
+  const names = Object.keys(THEMES.ink).sort();
+  for (const [name, colors] of Object.entries(THEMES)) assert.deepEqual(Object.keys(colors).sort(), names, name);
 });

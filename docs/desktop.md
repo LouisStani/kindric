@@ -302,11 +302,11 @@ When kindric was built from a git copy (`cargo install --path …`), it knows th
 
 ## Themes
 
-`Ctrl+Shift+E` cycles through **ember** (the default), **paper** (light) and **graphite**. The choice is kept in `settings.json`.
+`Ctrl+Shift+E` cycles through **ink** (the default: black and white, red for what waits), **paper** (light) and **graphite**. The choice is kept in `settings.json`; one kept under **ember**, the old default, gives ink.
 
 A project can have a theme of its own: `Ctrl+Alt+E`, in its tab, goes through the themes, then back to kindric's. The panes of its sessions show in it, wherever they are open; the rest of the window keeps kindric's theme. The choice is kept in `projects.json`.
 
-A `theme.json` next to the mailbox adds a **custom** theme: ember with the colors it names.
+A `theme.json` next to the mailbox adds a **custom** theme: ink with the colors it names.
 
 ```json
 {"background": "#101010", "active": "#c04020"}

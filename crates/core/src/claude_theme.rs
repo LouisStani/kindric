@@ -209,9 +209,9 @@ mod tests {
         assert_eq!(is_light("#000"), Some(false));
         assert_eq!(is_light("#FFF"), Some(true));
         assert_eq!(is_light("rgb(251, 246, 238)"), Some(true));
-        assert_eq!(is_light(" #1f120a "), Some(false));
+        assert_eq!(is_light(" #0a0a0a "), Some(false));
         assert_eq!(is_light("#fbf6ee00"), Some(true), "opacity left aside");
-        assert_eq!(is_light("#1f120aff"), Some(false));
+        assert_eq!(is_light("#0a0a0aff"), Some(false));
         // Just under and over one half: 0.2126 + 0.7152 + 0.0722 = 1.
         assert_eq!(is_light("#7f7f7f"), Some(false));
         assert_eq!(is_light("#818181"), Some(true));
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn the_terminals_of_the_page_themes_are_told_apart() {
         let themes = include_str!("../../desktop/ui/themes.js");
-        for (name, light) in [("ember", false), ("paper", true), ("graphite", false)] {
+        for (name, light) in [("ink", false), ("paper", true), ("graphite", false)] {
             let block = &themes[themes.find(&format!("  {name}: {{")).unwrap_or_else(|| panic!("no theme {name}"))..];
             let block = &block[..block.find("  },").unwrap()];
             let start = block.find("    terminal: \"").unwrap() + "    terminal: \"".len();
@@ -263,7 +263,7 @@ mod tests {
         fs::write(root.join("settings.json"), r#"{"theme": "dark-daltonized"}"#).unwrap();
         assert_eq!(follow(&root, "#fbf6ee", &[]), Ok(()));
         assert_eq!(written_base(&root), "light-daltonized");
-        assert_eq!(follow(&root, "#1f120a", &[]), Ok(()));
+        assert_eq!(follow(&root, "#0a0a0a", &[]), Ok(()));
         assert_eq!(written_base(&root), "dark-daltonized");
         fs::remove_dir_all(root).unwrap();
     }
@@ -282,7 +282,7 @@ mod tests {
     fn each_project_gets_a_theme_of_its_own() {
         let root = temp_root("projects");
         let projects = [project("/home/u/api", "#fbf6ee"), project("/home/u/blog", "#161719")];
-        assert_eq!(follow(&root, "#1f120a", &projects), Ok(()));
+        assert_eq!(follow(&root, "#0a0a0a", &projects), Ok(()));
         assert_eq!(written_base(&root), "dark");
         assert_eq!(base_of(&root, &project_theme(Path::new("/home/u/api"))), "light");
         assert_eq!(base_of(&root, &project_theme(Path::new("/home/u/blog"))), "dark");

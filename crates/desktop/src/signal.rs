@@ -45,8 +45,9 @@ const MESSAGES: [(&str, &str); 6] = [
     ("pt", "O Claude pegou uma janela emprestada, não mexa em nada por um segundo"),
 ];
 
-/// The accents of the themes of `ui/themes.js`, their `active` colour.
-const ACCENTS: [(&str, &str); 3] = [("ember", "#aa601f"), ("paper", "#9a5418"), ("graphite", "#3f6fb8")];
+/// The accents of the themes of `ui/themes.js`: their `active` colour, but for ink, whose active
+/// colour is white: its `waiting` red.
+const ACCENTS: [(&str, &str); 3] = [("ink", "#ff2a2a"), ("paper", "#9a5418"), ("graphite", "#3f6fb8")];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -148,9 +149,9 @@ fn rgb_of(hex: &str) -> Option<[u8; 3]> {
 }
 
 /// The accent of the theme chosen in kindric: the `active` colour of `theme.json` for "custom",
-/// ember when nothing better can be read.
+/// ink's when nothing better can be read, a theme of an older name included.
 fn accent(data_dir: &Path) -> [u8; 3] {
-    let ember = [0xaa, 0x60, 0x1f];
+    let ink = [0xff, 0x2a, 0x2a];
     let chosen = std::fs::read_to_string(data_dir.join("settings.json"))
         .ok()
         .and_then(|json| serde_json::from_str::<Settings>(&json).ok())
@@ -163,7 +164,7 @@ fn accent(data_dir: &Path) -> [u8; 3] {
         Some(name) => ACCENTS.iter().find(|(theme, _)| *theme == name).map(|(_, hex)| hex.to_string()),
         None => None,
     };
-    colour.as_deref().and_then(rgb_of).unwrap_or(ember)
+    colour.as_deref().and_then(rgb_of).unwrap_or(ink)
 }
 
 fn pid_file() -> Result<PathBuf, String> {
@@ -332,14 +333,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kindric-signal-accent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(accent(&dir), [0xaa, 0x60, 0x1f], "ember without settings");
+        assert_eq!(accent(&dir), [0xff, 0x2a, 0x2a], "ink without settings");
+        std::fs::write(dir.join("settings.json"), r#"{"theme":"ember"}"#).unwrap();
+        assert_eq!(accent(&dir), [0xff, 0x2a, 0x2a], "ink for ember, its old name");
         std::fs::write(dir.join("settings.json"), r#"{"theme":"graphite"}"#).unwrap();
         assert_eq!(accent(&dir), [0x3f, 0x6f, 0xb8]);
         std::fs::write(dir.join("settings.json"), r#"{"theme":"custom"}"#).unwrap();
         std::fs::write(dir.join("theme.json"), r##"{"active":"#123456"}"##).unwrap();
         assert_eq!(accent(&dir), [0x12, 0x34, 0x56]);
         std::fs::write(dir.join("theme.json"), "{broken").unwrap();
-        assert_eq!(accent(&dir), [0xaa, 0x60, 0x1f], "ember when theme.json does not load");
+        assert_eq!(accent(&dir), [0xff, 0x2a, 0x2a], "ink when theme.json does not load");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -349,7 +352,8 @@ mod tests {
         for (name, hex) in ACCENTS {
             let block = &themes[themes.find(&format!("  {name}: {{")).unwrap_or_else(|| panic!("no theme {name}"))..];
             let block = &block[..block.find("  },").unwrap()];
-            assert!(block.contains(&format!("active: \"{hex}\"")), "{name} has another active colour than {hex}");
+            let colour = if name == "ink" { "waiting" } else { "active" };
+            assert!(block.contains(&format!("{colour}: \"{hex}\"")), "{name} has another {colour} colour than {hex}");
         }
     }
 }
