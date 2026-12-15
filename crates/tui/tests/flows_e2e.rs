@@ -297,13 +297,14 @@ impl Drop for World {
     }
 }
 
-/// `examples/fake-tools.rs`, built by `cargo test` next to the test's own folder.
+/// `examples/fake-tools.rs`, built by `cargo test` into the profile's `examples/` folder. The test
+/// itself is in `<profile>/deps/` with cargo up to 1.99, in `<profile>/build/kindric/<hash>/out/`
+/// from 1.100 on: the profile's folder is the first parent that holds the example.
 fn fake_tools() -> PathBuf {
     let exe = std::env::current_exe().expect("the test's path");
-    let profile = exe.parent().and_then(Path::parent).expect("the profile's folder");
-    let fake = profile.join("examples").join(format!("fake-tools{}", std::env::consts::EXE_SUFFIX));
-    assert!(fake.is_file(), "{} is not built: cargo build -p kindric --example fake-tools", fake.display());
-    fake
+    let name = format!("fake-tools{}", std::env::consts::EXE_SUFFIX);
+    let found = exe.ancestors().skip(1).map(|folder| folder.join("examples").join(&name)).find(|fake| fake.is_file());
+    found.unwrap_or_else(|| panic!("examples/{name} is not built beside {}: cargo build -p kindric --example fake-tools", exe.display()))
 }
 
 fn now() -> i64 {
