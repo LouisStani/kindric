@@ -50,6 +50,23 @@ jobs:
         shell: pwsh
         run: crates/accounts/ci/smoke.ps1 target/release/kindric-accounts.exe
 
+  # The Workflows page (F7) driven in the desktop app, with the service of the workflows running
+  # (decision 814): tests/e2e/run.sh builds the image and the app in podman, then runs the journey.
+  # The other journeys stay out of CI (decision 250). A failure leaves the screenshots and traces.
+  workflows-page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/e2e/run.sh WorkflowsPage
+        env:
+          E2E_OUT: ${{ runner.temp }}/e2e-out
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: workflows-page
+          path: ${{ runner.temp }}/e2e-out
+
   # The installers of packaging/, run on each system against an archive packed here and served on
   # localhost, as a release would serve it: install, run the programs, uninstall.
   installers:

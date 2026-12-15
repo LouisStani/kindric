@@ -92,7 +92,16 @@ mod tests {
             "the service of the workflows runs already: stop it before starting another"
         );
         drop(held);
-        assert!(!service_runs(&folder.0), "the lock file stays, unheld");
+        // A child that another test starts at this moment holds a copy of the file until its exec
+        // (seen on macOS): the lock goes when that copy closes.
+        let gone = (0..50).any(|_| {
+            let runs = service_runs(&folder.0);
+            if runs {
+                thread::sleep(Duration::from_millis(100));
+            }
+            !runs
+        });
+        assert!(gone, "the lock file stays, unheld");
         let again = hold(&folder.0).expect("held again");
         assert!(service_runs(&folder.0), "looking did not take the lock away");
         drop(again);
