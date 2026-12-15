@@ -181,6 +181,8 @@ pub const COMMAND_GIVES: [&str; 2] = ["exit_code", "output"];
 pub const API_GIVES: [&str; 2] = ["status", "body"];
 /// Fields every Git node gives.
 pub const GIT_GIVES: [&str; 4] = ["commit", "branch", "pr_url", "error"];
+/// Fields every notification node gives: `error` is empty when the notification was shown.
+pub const NOTIFY_GIVES: [&str; 1] = ["error"];
 /// Prefix of a placeholder that names a secret of the system's keychain, not a field.
 pub const SECRET_PREFIX: &str = "secret.";
 
@@ -196,7 +198,8 @@ impl Node {
                 .map(|name| (*name).to_owned())
                 .collect(),
             Kind::Git { .. } => GIT_GIVES.iter().map(|name| (*name).to_owned()).collect(),
-            Kind::Condition { .. } | Kind::Notify { .. } => Vec::new(),
+            Kind::Notify { .. } => NOTIFY_GIVES.iter().map(|name| (*name).to_owned()).collect(),
+            Kind::Condition { .. } => Vec::new(),
         }
     }
 

@@ -12,6 +12,7 @@ use jiff::tz::TimeZone;
 use crate::blueprint::{Blueprint, Kind};
 use crate::check;
 use crate::launch::{self, Launch};
+use crate::lock;
 use crate::runs::{self, End, Purpose, Run, StartedBy, StepState};
 use crate::store;
 
@@ -133,6 +134,13 @@ pub fn run(root: &Path, asked: Asked<'_>, now: i64) -> Result<String, String> {
         values: asked.values,
     };
     let id = launch::ask(root, &launch, now)?;
+    if !lock::service_runs(root) {
+        return Ok(format!(
+            "The run {id} of « {} » is asked, but {NO_SERVICE} It starts once the service runs. \
+             stop_workflow {id} keeps it from starting.",
+            launch.blueprint.name
+        ));
+    }
     Ok(format!(
         "The run {id} of « {} » starts in a moment, in its own worktree of {}. You get a message \
          when it ends, with what its nodes gave: go on with your work meanwhile. read_run {id} says \
@@ -140,6 +148,10 @@ pub fn run(root: &Path, asked: Asked<'_>, now: i64) -> Result<String, String> {
         launch.blueprint.name, launch.project
     ))
 }
+
+/// What to say when the service does not run.
+const NO_SERVICE: &str = "kindric's workflow service is not running: it starts with the user's \
+     session when kindric was installed with its installer, or with `kindric flow-service`.";
 
 fn state(run: &Run, zone: &TimeZone) -> String {
     match run.ended {
@@ -175,12 +187,13 @@ pub fn read(
     let run = match runs::load(root, id) {
         Ok(run) => run,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(if launch::is_waiting(root, id) {
+            return Err(if launch::is_waiting(root, id) && lock::service_runs(root) {
                 format!(
                     "The run {id} waits for kindric's workflow service, which starts it at its next \
-                     pass. If it still waits in a minute, the service is not running: it starts \
-                     with the user's session, or with `kindric flow-service`."
+                     pass."
                 )
+            } else if launch::is_waiting(root, id) {
+                format!("The run {id} waits, and {NO_SERVICE}")
             } else {
                 format!("No run {id}: read_run without an id lists the runs you launched.")
             });
@@ -265,12 +278,33 @@ pub fn read_here(root: &Path, id: Option<&str>, session: &str) -> Result<String,
 fn launched_by(root: &Path, session: &str, zone: &TimeZone) -> Result<String, String> {
     let (all, _) =
         runs::list(root).map_err(|error| format!("The runs could not be listed: {error}"))?;
-    let mine: Vec<String> = all
+    let (asked, _) = launch::asked(root)
+        .map_err(|error| format!("The runs asked could not be listed: {error}"))?;
+    let waits = if lock::service_runs(root) {
+        "waits for the service"
+    } else {
+        "waits for the service, which is not running"
+    };
+    let mut waiting: Vec<_> = asked
         .iter()
+        .filter(|(_, launch, _)| {
+            matches!(&launch.started_by, StartedBy::Session { session: by } if by == session)
+        })
+        .map(|(id, launch, file)| {
+            let asked_at = fs::metadata(file).and_then(|meta| meta.modified()).ok();
+            (asked_at, id, launch)
+        })
+        .collect();
+    // The latest first, as the runs.
+    waiting.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    let waiting = waiting
+        .into_iter()
+        .map(|(_, id, launch)| format!("- {id} of « {} »: {waits}", launch.blueprint.name));
+    let mine: Vec<String> = waiting
+        .chain(all.iter()
         .filter(
             |run| matches!(&run.started_by, StartedBy::Session { session: by } if by == session),
         )
-        .take(LISTED_RUNS)
         .map(|run| {
             format!(
                 "- {} of « {} », started {}: {}",
@@ -279,7 +313,8 @@ fn launched_by(root: &Path, session: &str, zone: &TimeZone) -> Result<String, St
                 when(run.started, zone),
                 state(run, zone)
             )
-        })
+        }))
+        .take(LISTED_RUNS)
         .collect();
     Ok(if mine.is_empty() {
         "You launched no run in the last 30 days.".to_owned()
@@ -414,12 +449,37 @@ mod tests {
         let project = folder.0.join("project");
         store::save(&folder.0, &blueprint("triage", "Triage", &[("issue", "")])).expect("saved");
         let said = run(&folder.0, asked("triage", &project), 100).expect("asked");
+        assert_eq!(
+            said,
+            "The run triage-100 of « Triage » is asked, but kindric's workflow service is not \
+             running: it starts with the user's session when kindric was installed with its \
+             installer, or with `kindric flow-service`. It starts once the service runs. \
+             stop_workflow triage-100 keeps it from starting."
+        );
+        let error = read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC).expect_err("waits");
         assert!(
-            said.starts_with("The run triage-100 of « Triage » starts in a moment"),
+            error.starts_with("The run triage-100 waits, and kindric's workflow service is not running"),
+            "{error}"
+        );
+        assert_eq!(
+            read(&folder.0, None, "s1", &TimeZone::UTC).expect("listed"),
+            "- triage-100 of « Triage »: waits for the service, which is not running"
+        );
+        let service = lock::hold(&folder.0).expect("the service");
+        let said = run(&folder.0, asked("TRIAGE", &project), 100).expect("asked");
+        assert!(
+            said.starts_with("The run triage-100-2 of « Triage » starts in a moment"),
             "{said}"
         );
-        let said = run(&folder.0, asked("TRIAGE", &project), 100).expect("asked");
-        assert!(said.starts_with("The run triage-100-2 of"), "{said}");
+        assert_eq!(
+            read(&folder.0, None, "s1", &TimeZone::UTC).expect("listed"),
+            "- triage-100-2 of « Triage »: waits for the service\n\
+             - triage-100 of « Triage »: waits for the service"
+        );
+        assert_eq!(
+            read(&folder.0, None, "s2", &TimeZone::UTC).expect("listed"),
+            "You launched no run in the last 30 days."
+        );
         let error = run(&folder.0, asked("other", &project), 100).expect_err("unknown");
         assert_eq!(
             error,
@@ -433,10 +493,11 @@ mod tests {
             "{error}"
         );
         let error = read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC).expect_err("waits");
-        assert!(
-            error.starts_with("The run triage-100 waits for kindric's workflow service"),
-            "{error}"
+        assert_eq!(
+            error,
+            "The run triage-100 waits for kindric's workflow service, which starts it at its next pass."
         );
+        drop(service);
         assert_eq!(
             stop(&folder.0, "triage-100").expect("kept from starting"),
             "The run triage-100 had not started: it will not."

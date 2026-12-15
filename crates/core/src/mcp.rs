@@ -1152,6 +1152,7 @@ mod tests {
         assert_eq!(text(&refused), "a workflow cannot use the account « pro »");
         let refused = call(&louis, "run_workflow", json!({ "workflow": "Triage", "values": { "issue": ["42"] } }));
         assert_eq!(text(&refused), "the value of « issue » is text, a number or true/false");
+        let service = kindric_flows::lock::hold(&flows).unwrap();
         let ran = call(&louis, "run_workflow", json!({ "workflow": "Triage", "values": { "issue": 42 }, "account": "lystriq" }));
         assert_eq!(ran["isError"], false, "{}", text(&ran));
         let (launches, _) = kindric_flows::launch::asked(&flows).unwrap();
@@ -1166,10 +1167,12 @@ mod tests {
 
         let read = call(&louis, "read_run", json!({ "id": id }));
         assert!(text(&read).contains("waits for kindric's workflow service"), "{}", text(&read));
-        assert_eq!(text(&call(&louis, "read_run", json!({}))), "You launched no run in the last 30 days.");
+        assert_eq!(text(&call(&louis, "read_run", json!({}))), format!("- {id} of « Triage »: waits for the service"));
         let stopped = call(&louis, "stop_workflow", json!({ "id": id }));
         assert_eq!(text(&stopped), format!("The run {id} had not started: it will not."));
         assert!(kindric_flows::launch::asked(&flows).unwrap().0.is_empty());
+        assert_eq!(text(&call(&louis, "read_run", json!({}))), "You launched no run in the last 30 days.");
+        drop(service);
 
         let step = server("aaaaaaaa-1111", "louis", &root).in_a_step(true);
         let refused = call(&step, "run_workflow", json!({ "workflow": "triage" }));

@@ -20,7 +20,7 @@ A workflow is a graph of nodes that kindric runs for you, without a window and w
 | **Command** | A command in the run's worktree | `exit_code`, `output` |
 | **API request** | An HTTP request (GET, POST, PUT, PATCH, DELETE) with headers and a body | `status`, `body` |
 | **Condition** | Tests one field: equals, not equals, contains, empty, not empty. Its edges are « yes » and « no » | Nothing |
-| **Notify** | A desktop notification | Nothing |
+| **Notify** | A desktop notification | `error`, empty when the notification was shown |
 | **Git** | Commits what the run changed on the run's branch, pushes it, opens a pull request. Each part is optional; a pull request pushes first | `commit`, `branch`, `pr_url`, `error` |
 
 An edge that goes back to an earlier node makes a loop: « tests pass? no → fix again ». A loop needs a condition on its way out, or the blueprint cannot be launched.

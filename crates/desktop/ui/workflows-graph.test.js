@@ -37,7 +37,7 @@ test("each kind gives what crates/flows gives for it", () => {
   assert.deepEqual(givesOf(node("cmd")), ["exit_code", "output"]);
   assert.deepEqual(givesOf(newNode(triage, "git", 0, 0)), ["commit", "branch", "pr_url", "error"]);
   assert.deepEqual(givesOf(node("if")), []);
-  assert.deepEqual(givesOf(node("note")), []);
+  assert.deepEqual(givesOf(node("note")), ["error"]);
 });
 
 test("placeholders are the names between braces, once each, like blueprint.rs reads them", () => {
