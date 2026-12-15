@@ -1290,9 +1290,8 @@ fn messages(shared: State<'_, Shared>, session_id: String) -> Result<Vec<Message
     let _span = shared.trace.span("messages");
     let known: HashMap<String, (String, String)> = {
         let view = shared.view.lock().unwrap_or_else(PoisonError::into_inner);
-        let row = view.sessions.iter().find(|row| row.session_id == session_id).ok_or("this session is gone")?;
-        if row.isolated {
-            return Err("isolated account: no messages".into());
+        if !view.sessions.iter().any(|row| row.session_id == session_id) {
+            return Err("this session is gone".into());
         }
         view.sessions.iter().map(|row| (row.session_id.clone(), (row.label.clone(), row.account.clone()))).collect()
     };

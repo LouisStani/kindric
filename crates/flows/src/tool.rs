@@ -14,7 +14,7 @@ use crate::check;
 use crate::launch::{self, Launch};
 use crate::lock;
 use crate::runs::{self, End, Purpose, Run, StartedBy, StepState};
-use crate::store;
+use crate::store::{self, Unreadable};
 
 /// How many runs `read_run` lists when it is given no id.
 const LISTED_RUNS: usize = 20;
@@ -40,10 +40,52 @@ fn inputs(blueprint: &Blueprint) -> Vec<(String, String)> {
     }
 }
 
-/// The workflows: name, id, what they do, their inputs and what keeps them from running.
-pub fn list(root: &Path) -> Result<String, String> {
+/// The accounts of a closed group, for a session of the group: it sees, runs, reads and stops
+/// only what runs on them (decision 816). None for the other sessions.
+pub type Group<'a> = Option<&'a [String]>;
+
+/// Whether `account` is one of `group`'s, or there is no group to keep to.
+fn in_group(account: Option<&str>, group: Group<'_>) -> bool {
+    group.is_none_or(|members| account.is_some_and(|account| members.iter().any(|member| member == account)))
+}
+
+/// Whether `blueprint` runs on `group`'s accounts alone: each agent node names one of them, or
+/// none and takes the run's.
+fn fits(blueprint: &Blueprint, group: Group<'_>) -> bool {
+    group.is_none()
+        || blueprint.nodes.iter().all(|node| match &node.kind {
+            Kind::Agent { account: Some(account), .. } => in_group(Some(account), group),
+            _ => true,
+        })
+}
+
+/// Whether every account of a run or a launch is one of `group`'s: the run's, those chosen for
+/// its nodes and those its blueprint names.
+fn runs_in(
+    account: Option<&String>,
+    node_accounts: &BTreeMap<String, String>,
+    blueprint: &Blueprint,
+    group: Group<'_>,
+) -> bool {
+    group.is_none()
+        || (in_group(account.map(String::as_str), group)
+            && node_accounts.values().all(|account| in_group(Some(account), group))
+            && fits(blueprint, group))
+}
+
+/// The blueprints `group` may see, and the files that could not be read.
+fn blueprints(root: &Path, group: Group<'_>) -> Result<(Vec<Blueprint>, Vec<Unreadable>), String> {
     let (blueprints, unreadable) =
         store::list(root).map_err(|error| format!("The workflows could not be listed: {error}"))?;
+    let blueprints = blueprints.into_iter().filter(|blueprint| fits(blueprint, group)).collect();
+    // Another's file says nothing to the group, not even its name.
+    let unreadable = if group.is_some() { Vec::new() } else { unreadable };
+    Ok((blueprints, unreadable))
+}
+
+/// The workflows: name, id, what they do, their inputs and what keeps them from running.
+pub fn list(root: &Path, group: Group<'_>) -> Result<String, String> {
+    let (blueprints, unreadable) = blueprints(root, group)?;
     let mut lines = Vec::new();
     if blueprints.is_empty() {
         lines
@@ -85,9 +127,8 @@ pub fn list(root: &Path) -> Result<String, String> {
 }
 
 /// The blueprint named `workflow`, by id or by name.
-fn find(root: &Path, workflow: &str) -> Result<Blueprint, String> {
-    let (blueprints, _) =
-        store::list(root).map_err(|error| format!("The workflows could not be listed: {error}"))?;
+fn find(root: &Path, workflow: &str, group: Group<'_>) -> Result<Blueprint, String> {
+    let (blueprints, _) = blueprints(root, group)?;
     if let Some(blueprint) = blueprints.iter().find(|blueprint| blueprint.id == workflow) {
         return Ok(blueprint.clone());
     }
@@ -118,11 +159,16 @@ pub struct Asked<'a> {
     pub account: Option<String>,
     pub values: BTreeMap<String, String>,
     pub session: &'a str,
+    /// The accounts the run must keep to: those of the session's closed group.
+    pub group: Group<'a>,
 }
 
 /// Asks the service to run a workflow for a session; says the run's id at once.
 pub fn run(root: &Path, asked: Asked<'_>, now: i64) -> Result<String, String> {
-    let blueprint = find(root, asked.workflow)?;
+    let blueprint = find(root, asked.workflow, asked.group)?;
+    if !in_group(asked.account.as_deref(), asked.group) {
+        return Err("A session of a closed group runs a workflow on an account of its group.".to_owned());
+    }
     let launch = Launch {
         blueprint,
         project: asked.project.display().to_string(),
@@ -180,22 +226,24 @@ pub fn read(
     id: Option<&str>,
     session: &str,
     zone: &TimeZone,
+    group: Group<'_>,
 ) -> Result<String, String> {
     let Some(id) = id else {
         return launched_by(root, session, zone);
     };
     let run = match runs::load(root, id) {
-        Ok(run) => run,
+        Ok(run) if runs_in(run.account.as_ref(), &run.node_accounts, &run.blueprint, group) => run,
+        Ok(_) => return Err(no_run(id)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(if launch::is_waiting(root, id) && lock::service_runs(root) {
+            return Err(if !waits(root, id, group) {
+                no_run(id)
+            } else if lock::service_runs(root) {
                 format!(
                     "The run {id} waits for kindric's workflow service, which starts it at its next \
                      pass."
                 )
-            } else if launch::is_waiting(root, id) {
-                format!("The run {id} waits, and {NO_SERVICE}")
             } else {
-                format!("No run {id}: read_run without an id lists the runs you launched.")
+                format!("The run {id} waits, and {NO_SERVICE}")
             });
         }
         Err(error) => return Err(format!("The run {id} could not be read: {error}")),
@@ -271,8 +319,24 @@ pub fn read(
 }
 
 /// `read` with the times of this machine.
-pub fn read_here(root: &Path, id: Option<&str>, session: &str) -> Result<String, String> {
-    read(root, id, session, &TimeZone::system())
+pub fn read_here(root: &Path, id: Option<&str>, session: &str, group: Group<'_>) -> Result<String, String> {
+    read(root, id, session, &TimeZone::system(), group)
+}
+
+fn no_run(id: &str) -> String {
+    format!("No run {id}: read_run without an id lists the runs you launched.")
+}
+
+/// Whether the launch of run `id` waits for the service, on an account of `group`.
+fn waits(root: &Path, id: &str, group: Group<'_>) -> bool {
+    if !launch::is_waiting(root, id) {
+        return false;
+    }
+    group.is_none()
+        || launch::asked(root).is_ok_and(|(asked, _)| {
+            asked.iter().any(|(asked_id, launch, _)| asked_id == id
+                    && runs_in(launch.account.as_ref(), &launch.node_accounts, &launch.blueprint, group))
+        })
 }
 
 fn launched_by(root: &Path, session: &str, zone: &TimeZone) -> Result<String, String> {
@@ -324,7 +388,7 @@ fn launched_by(root: &Path, session: &str, zone: &TimeZone) -> Result<String, St
 }
 
 /// Stops the run `id`, or keeps it from starting when it waits for the service.
-pub fn stop(root: &Path, id: &str) -> Result<String, String> {
+pub fn stop(root: &Path, id: &str, group: Group<'_>) -> Result<String, String> {
     let asked = || {
         runs::ask_stop(root, id)
             .map(|()| {
@@ -335,16 +399,17 @@ pub fn stop(root: &Path, id: &str) -> Result<String, String> {
             .map_err(|error| format!("The run {id} could not be stopped: {error}"))
     };
     match runs::load(root, id) {
-        Ok(_) => return asked(),
+        Ok(run) if runs_in(run.account.as_ref(), &run.node_accounts, &run.blueprint, group) => {
+            return asked();
+        }
+        Ok(_) => return Err(no_run(id)),
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             return Err(format!("The run {id} could not be read: {error}"));
         }
         Err(_) => {}
     }
-    if !launch::is_waiting(root, id) {
-        return Err(format!(
-            "No run {id}: read_run without an id lists the runs you launched."
-        ));
+    if !waits(root, id, group) {
+        return Err(no_run(id));
     }
     match fs::remove_file(launch::file(root, id)) {
         Ok(()) => Ok(format!("The run {id} had not started: it will not.")),
@@ -413,6 +478,7 @@ mod tests {
             account: None,
             values: BTreeMap::from([("issue".into(), "42".into())]),
             session: "s1",
+            group: None,
         }
     }
 
@@ -420,7 +486,7 @@ mod tests {
     fn workflows_are_listed_with_their_inputs_and_problems() {
         let folder = Folder::new("list");
         assert_eq!(
-            list(&folder.0).expect("listed"),
+            list(&folder.0, None).expect("listed"),
             "No workflow yet: the user makes them in kindric's Workflows window."
         );
         store::save(
@@ -435,7 +501,7 @@ mod tests {
         let mut broken = blueprint("broken", "Broken", &[]);
         broken.nodes.clear();
         store::save(&folder.0, &broken).expect("saved");
-        let listed = list(&folder.0).expect("listed");
+        let listed = list(&folder.0, None).expect("listed");
         assert!(listed.starts_with("- Broken (id broken)\n  Triage an issue.\n  inputs: none\n  cannot run until the user fixes it:\n    "), "{listed}");
         assert!(
             listed.ends_with("- Triage (id triage)\n  Triage an issue.\n  inputs:\n    issue: Its number\n    label"),
@@ -456,13 +522,13 @@ mod tests {
              installer, or with `kindric flow-service`. It starts once the service runs. \
              stop_workflow triage-100 keeps it from starting."
         );
-        let error = read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC).expect_err("waits");
+        let error = read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC, None).expect_err("waits");
         assert!(
             error.starts_with("The run triage-100 waits, and kindric's workflow service is not running"),
             "{error}"
         );
         assert_eq!(
-            read(&folder.0, None, "s1", &TimeZone::UTC).expect("listed"),
+            read(&folder.0, None, "s1", &TimeZone::UTC, None).expect("listed"),
             "- triage-100 of « Triage »: waits for the service, which is not running"
         );
         let service = lock::hold(&folder.0).expect("the service");
@@ -472,12 +538,12 @@ mod tests {
             "{said}"
         );
         assert_eq!(
-            read(&folder.0, None, "s1", &TimeZone::UTC).expect("listed"),
+            read(&folder.0, None, "s1", &TimeZone::UTC, None).expect("listed"),
             "- triage-100-2 of « Triage »: waits for the service\n\
              - triage-100 of « Triage »: waits for the service"
         );
         assert_eq!(
-            read(&folder.0, None, "s2", &TimeZone::UTC).expect("listed"),
+            read(&folder.0, None, "s2", &TimeZone::UTC, None).expect("listed"),
             "You launched no run in the last 30 days."
         );
         let error = run(&folder.0, asked("other", &project), 100).expect_err("unknown");
@@ -492,19 +558,19 @@ mod tests {
             error.contains("« nope » is not an input of « Triage »"),
             "{error}"
         );
-        let error = read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC).expect_err("waits");
+        let error = read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC, None).expect_err("waits");
         assert_eq!(
             error,
             "The run triage-100 waits for kindric's workflow service, which starts it at its next pass."
         );
         drop(service);
         assert_eq!(
-            stop(&folder.0, "triage-100").expect("kept from starting"),
+            stop(&folder.0, "triage-100", None).expect("kept from starting"),
             "The run triage-100 had not started: it will not."
         );
         assert!(!launch::is_waiting(&folder.0, "triage-100"));
         assert!(
-            stop(&folder.0, "triage-100")
+            stop(&folder.0, "triage-100", None)
                 .expect_err("gone")
                 .starts_with("No run triage-100")
         );
@@ -555,7 +621,7 @@ mod tests {
         run.steps = vec![start, fix];
         runs::save(&folder.0, &run).expect("saved");
         assert_eq!(
-            read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC).expect("read"),
+            read(&folder.0, Some("triage-100"), "s1", &TimeZone::UTC, None).expect("read"),
             "Run triage-100 of « Triage »: going.\n\
              Started by the session s1 at 1970-01-01 00:00, in /p.\n\
              Account: louis.\n\
@@ -565,18 +631,108 @@ mod tests {
              - fix (pass 2): waits until 1970-01-01 01:00: limit\n  session: abc"
         );
         assert_eq!(
-            read(&folder.0, None, "s1", &TimeZone::UTC).expect("listed"),
+            read(&folder.0, None, "s1", &TimeZone::UTC, None).expect("listed"),
             "- triage-100 of « Triage », started 1970-01-01 00:00: going"
         );
         assert_eq!(
-            read(&folder.0, None, "s2", &TimeZone::UTC).expect("listed"),
+            read(&folder.0, None, "s2", &TimeZone::UTC, None).expect("listed"),
             "You launched no run in the last 30 days."
         );
         assert!(
-            stop(&folder.0, "triage-100")
+            stop(&folder.0, "triage-100", None)
                 .expect("asked")
                 .starts_with("The run triage-100 stops")
         );
         assert!(runs::stops_asked(&folder.0).expect("stops").len() == 1);
+    }
+
+    /// `blueprint` with an agent node on `account`.
+    fn on(id: &str, account: Option<&str>) -> Blueprint {
+        let mut blueprint = blueprint(id, id, &[]);
+        blueprint.nodes.push(Node {
+            id: "fix".into(),
+            title: "Fix".into(),
+            kind: Kind::Agent {
+                agent: crate::blueprint::Agent::ClaudeCode,
+                account: account.map(str::to_owned),
+                prompt: "Fix it.".into(),
+                gives: Vec::new(),
+            },
+            needs: Vec::new(),
+            x: 0.0,
+            y: 0.0,
+        });
+        blueprint.edges.push(crate::blueprint::Edge {
+            from: "start".into(),
+            to: "fix".into(),
+            branch: None,
+        });
+        blueprint
+    }
+
+    #[test]
+    fn a_closed_group_sees_runs_reads_and_stops_what_runs_on_its_accounts_alone() {
+        let folder = Folder::new("group");
+        let project = folder.0.join("project");
+        for blueprint in [on("mine", Some("pro")), on("any", None), on("theirs", Some("louis"))] {
+            store::save(&folder.0, &blueprint).expect("saved");
+        }
+        let members = ["pro".to_owned(), "joe".to_owned()];
+        let group = Some(&members[..]);
+        let listed = list(&folder.0, group).expect("listed");
+        assert!(listed.contains("mine") && listed.contains("any"), "{listed}");
+        assert!(!listed.contains("theirs"), "another's workflow is not even named: {listed}");
+        assert!(list(&folder.0, None).expect("listed").contains("theirs"));
+
+        let on_group = |workflow, account: &str| Asked {
+            account: Some(account.to_owned()),
+            values: BTreeMap::new(),
+            group,
+            ..asked(workflow, &project)
+        };
+        assert!(run(&folder.0, on_group("theirs", "pro"), 100).expect_err("hidden").starts_with("No workflow « theirs »"));
+        assert_eq!(
+            run(&folder.0, on_group("any", "louis"), 100).expect_err("out of the group"),
+            "A session of a closed group runs a workflow on an account of its group."
+        );
+        run(&folder.0, on_group("any", "joe"), 100).expect("asked");
+        assert!(read(&folder.0, Some("any-100"), "s1", &TimeZone::UTC, group).expect_err("waits").contains("waits"));
+
+        // Launched by the user, on accounts out of the group.
+        let mut louis = Asked { account: Some("louis".to_owned()), values: BTreeMap::new(), ..asked("theirs", &project) };
+        louis.session = "s2";
+        run(&folder.0, louis, 200).expect("asked");
+        for error in [
+            read(&folder.0, Some("theirs-200"), "s1", &TimeZone::UTC, group).expect_err("hidden"),
+            stop(&folder.0, "theirs-200", group).expect_err("hidden"),
+        ] {
+            assert!(error.starts_with("No run theirs-200"), "{error}");
+        }
+        assert!(launch::is_waiting(&folder.0, "theirs-200"), "left as it was");
+
+        // A run of the group whose node was put on another account by hand.
+        let mut moved = Run {
+            id: "mine-300".into(),
+            blueprint: on("mine", Some("pro")),
+            project: "/p".into(),
+            account: Some("pro".into()),
+            node_accounts: BTreeMap::new(),
+            started_by: StartedBy::Hand,
+            values: BTreeMap::new(),
+            started: 0,
+            ended: None,
+            worktree: None,
+            steps: Vec::new(),
+        };
+        runs::save(&folder.0, &moved).expect("saved");
+        assert!(read(&folder.0, Some("mine-300"), "s1", &TimeZone::UTC, group).expect("read").contains("Account: pro."));
+        moved.node_accounts.insert("fix".into(), "louis".into());
+        runs::save(&folder.0, &moved).expect("saved");
+        assert!(stop(&folder.0, "mine-300", group).expect_err("hidden").starts_with("No run mine-300"));
+        assert!(runs::stops_asked(&folder.0).expect("stops").is_empty());
+        assert_eq!(
+            stop(&folder.0, "any-100", group).expect("kept from starting"),
+            "The run any-100 had not started: it will not."
+        );
     }
 }

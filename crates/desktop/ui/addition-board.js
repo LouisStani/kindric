@@ -46,6 +46,14 @@ export function whoLine(request, sessions) {
   return `session ${id} · ${request.account} · ${homeShort(request.cwd)}`;
 }
 
+// Whether the sessions of `account` get what a place holds, as kindric gives a project at launch:
+// every session always, a reserved project when it names the account, another one unless the
+// account is in a closed group (`closed`, the accounts of those).
+export function receives(choice, account, closed) {
+  if (choice.global) return true;
+  return choice.reserved.length ? choice.reserved.includes(account) : !closed.includes(account);
+}
+
 // The places in the order of the window: the projects whose folder holds the session's, the
 // closest first, then every session, then the other projects as the marketplace ranks them.
 export function ordered(choices, cwd) {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { addedNote, facts, firstChoice, homeShort, ordered, outcomeOf, reviewSteps, serverKey, whoLine } from "./addition-board.js";
+import { addedNote, facts, firstChoice, homeShort, ordered, outcomeOf, receives, reviewSteps, serverKey, whoLine } from "./addition-board.js";
 
 // A request as `additions_pending` sends it: the entry is the registry's server or the directory's
 // plugin, as kindric serializes them.
@@ -69,6 +69,16 @@ test("the place offered first is the closest project holding the session's folde
   assert.equal(firstChoice([], "/tmp/x"), null);
   const merkio = { zone: "merkio", folders: ["~/Dev/Proj/merkio"] };
   assert.deepEqual(ordered([all, merkio, dev, kindric], "/home/u/Dev/Proj/kindric"), [kindric, dev, all, merkio], "its project, its parents, every session, the others");
+});
+
+test("only the places the session's account gets are offered", () => {
+  const all = { zone: null, global: true, reserved: [] };
+  const kindric = { zone: "kindric", reserved: [] };
+  const school = { zone: "school", reserved: ["pro"] };
+  const offered = (account) => [all, kindric, school].filter((choice) => receives(choice, account, ["pro", "joe"])).map((choice) => choice.zone);
+  assert.deepEqual(offered("louis"), [null, "kindric"], "not a project reserved to another account");
+  assert.deepEqual(offered("pro"), [null, "school"], "a closed group gets the projects that name it");
+  assert.deepEqual(offered("joe"), [null]);
 });
 
 test("the review shows its steps, and its verdict goes back to the session", () => {

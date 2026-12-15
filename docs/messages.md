@@ -8,7 +8,7 @@ The server gives every session twelve tools:
 
 | Tool | Effect |
 | --- | --- |
-| `list_sessions` | List the sessions of all accounts: title, account, state, id, directory |
+| `list_sessions` | List the sessions this one can write to: title, account, state, id, directory |
 | `send_message` | Leave a message for another session, by title or id. `wake` asks it to act now |
 | `read_messages` | Return the unread messages of this session, once |
 | `keep_artifact` | Keep a file it made, for you (`for=user`) or for later sessions of the project (`for=claude`), in a group if asked |
@@ -48,16 +48,17 @@ With `wake`, the other session must act now: it wakes up and does what the messa
 
 At the end of a turn that made pages or images and kept none, kindric-accounts' hook asks the session once to keep those made for you. See [Artifacts, in kindric](../crates/accounts/README.md#artifacts-in-kindric).
 
-## Isolated accounts
+## Accounts of a closed group
 
-An isolated account, that is a member of a closed group of kindric-accounts (a work account for example, see [Groups](../crates/accounts/README.md#groups)), stays out of messages:
+An account of a closed group of kindric-accounts (a work account for example, see [Groups](../crates/accounts/README.md#groups)) gets the same tools as any other. What they reach stays within its group:
 
-- its sessions never appear in `list_sessions`
-- they cannot receive messages
-- the MCP server gives them only `keep_artifact` and `list_artifacts` (no `search`, `add` nor `edit_page`), for their group's own artifacts (`closed-artifacts/<group>/` in kindric's data), and copies no file from a folder the account may not read
-- no workflow tools
+- its sessions list and write to the sessions of its group's accounts only, and the sessions of the other accounts neither see nor write to them
+- it keeps its artifacts for its group (`closed-artifacts/<group>/` in kindric's data), and `keep_artifact` and `edit_page` refuse a file from a folder the account may not read
+- its workflows run on its group's accounts: the session's own unless another is named, and it only sees and stops the runs of its group
 
-They can still be shown in a pane. Putting `default` in a closed group does the same for plain `~/.claude`.
+`search` and `add` work as for the others: kindric's window offers the places the account gets, which are all sessions and the projects reserved to it.
+
+Putting `default` in a closed group does the same for plain `~/.claude`.
 
 ## In the desktop app
 

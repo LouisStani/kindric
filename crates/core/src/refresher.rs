@@ -237,7 +237,6 @@ impl Refresher {
         snapshot
             .sessions
             .iter()
-            .filter(|session| !session.isolated)
             .filter_map(|session| {
                 let count = shown_unread(mailbox, session, mailbox::now_secs()).ok()?;
                 (count > 0).then(|| (session.session_id.clone(), count))

@@ -688,8 +688,8 @@ pub fn running_sessions(dir: &Path) -> usize {
 
 /// kindric's hooks a Codex session gets, among `all`: the user away, how to ask the user, the
 /// notice of unread messages, read with the `read_messages` tool of kindric's MCP server (see
-/// `prepare_mcp`), and for an account that is not isolated, how kindric adds MCP servers, skills and
-/// mods, and the guard, as for Claude Code: Codex
+/// `prepare_mcp`), how kindric adds MCP servers, skills and mods, and for an account that is not
+/// isolated, the guard, as for Claude Code: Codex
 /// gives its shell commands to PreToolUse as `Bash`, in Claude Code's form, and keeps to a refusal
 /// (seen on Codex 0.173.0). Its edits through `apply_patch` are not seen by the guard. Not:
 /// - the questions put on kindric's page: Codex waits for this hook before it shows the question
@@ -698,8 +698,7 @@ pub fn running_sessions(dir: &Path) -> usize {
 /// - those that read Claude Code's transcript or tools.
 pub fn kindric_hooks(all: usage::KindricHooks, isolated: bool) -> usage::KindricHooks {
     let guard = if isolated { None } else { all.guard };
-    let manage = if isolated { None } else { all.manage };
-    usage::KindricHooks { away: all.away, start: all.start, unread: all.unread, guard, manage, ..usage::KindricHooks::default() }
+    usage::KindricHooks { away: all.away, start: all.start, unread: all.unread, guard, manage: all.manage, ..usage::KindricHooks::default() }
 }
 
 /// Codex's hooks file of the account in `dir`, in Claude Code's form.
@@ -875,7 +874,7 @@ pub fn prepare_kindric(paths: &Paths, codex: &Path, dir: &Path, name: &str, isol
     warnings.extend(prepare_hooks(codex, dir, &kindric_hooks(usage::kindric_hooks(), isolated)));
     let (global, problems) = crate::projects::global_servers(paths);
     warnings.extend(problems);
-    warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), isolated, &global));
+    warnings.extend(prepare_mcp(codex, dir, name, usage::kindric_program().as_deref(), &global));
     let overview = paths.kindric_data_dir().map(|data| data.join("overview"));
     warnings.extend(overview.map(|overview| prepare_overview(codex, dir, &overview)).unwrap_or_default());
     warnings
@@ -1065,11 +1064,9 @@ fn fingerprint_of(edits: &[Value]) -> String {
 /// artifacts) and `global`, the servers of the plugins of all sessions, and takes out the servers
 /// of groups declared before 4.0.0 and those of all sessions that went, through its daemon or an
 /// app server: Codex writes its own `config.toml`. kindric's server
-/// is left out for an isolated account, whose sessions take no part in messages, and without a
-/// `kindric` that runs it. Returns what went wrong, as warnings: a session without the servers
+/// is left out without a `kindric` that runs it. Returns what went wrong, as warnings: a session without the servers
 /// still works.
-pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>, isolated: bool, global: &Map<String, Value>) -> Vec<String> {
-    let kindric = kindric.filter(|_| !isolated);
+pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>, global: &Map<String, Value>) -> Vec<String> {
     let mark = read_mark(dir);
     let (global, global_names, mut warnings) = global_edits(dir, global, &mark.global);
     let gone: Vec<String> = mark.global.iter().filter(|declared| !global_names.contains(declared)).cloned().collect();
@@ -1176,12 +1173,11 @@ mod tests {
     }
 
     #[test]
-    fn no_messages_server_for_an_isolated_account_or_without_kindric() {
+    fn no_messages_server_without_kindric() {
         let dir = std::env::temp_dir().join(format!("kindric-codex-mcp-{}", std::process::id()));
-        // Neither reaches Codex: a missing program would otherwise come back as a warning.
+        // Codex is not reached: a missing program would otherwise come back as a warning.
         let codex = Path::new("/nonexistent/codex");
-        assert!(prepare_mcp(codex, &dir, "cx", Some(Path::new("/usr/bin/kindric")), true, &Map::new()).is_empty());
-        assert!(prepare_mcp(codex, &dir, "cx", None, false, &Map::new()).is_empty());
+        assert!(prepare_mcp(codex, &dir, "cx", None, &Map::new()).is_empty());
         assert!(!mcp_mark(&dir).exists());
     }
 
@@ -1221,7 +1217,7 @@ mod tests {
         let servers: Map<String, Value> =
             serde_json::from_value(json!({"lint": {"command": "/p/lint", "args": ["-v"], "env": {"LEVEL": "2"}}, "web": {"type": "http", "url": "https://web", "headers": {"X-Key": "k"}}}))
                 .unwrap();
-        let warnings = prepare_mcp(&codex, &dir, "cx", None, true, &servers);
+        let warnings = prepare_mcp(&codex, &dir, "cx", None, &servers);
         assert!(warnings.is_empty(), "{warnings:?}");
         let config: toml::Table = toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
         assert_eq!(config["mcp_servers"]["lint"]["env"]["LEVEL"].as_str(), Some("2"), "{config}");
@@ -1229,7 +1225,7 @@ mod tests {
         assert_eq!(read_mark(&dir).global, ["lint", "web"]);
 
         let fewer: Map<String, Value> = servers.iter().filter(|(name, _)| *name == "web").map(|(name, config)| (name.clone(), config.clone())).collect();
-        assert!(prepare_mcp(&codex, &dir, "cx", None, true, &fewer).is_empty());
+        assert!(prepare_mcp(&codex, &dir, "cx", None, &fewer).is_empty());
         let config: toml::Table = toml::from_str(&fs::read_to_string(dir.join("config.toml")).unwrap()).unwrap();
         assert!(config["mcp_servers"].get("lint").is_none(), "taken out once it went: {config}");
         assert_eq!(read_mark(&dir).global, ["web"]);
@@ -1412,7 +1408,7 @@ mod tests {
         };
         assert_eq!(hooks, expected, "no page question, no wait for a message, no check of Claude Code's transcript");
         let isolated = kindric_hooks(some_hooks(), true);
-        assert_eq!(isolated, usage::KindricHooks { guard: None, manage: None, ..expected }, "the user's own rules stay out of a closed group, and its server adds nothing");
+        assert_eq!(isolated, usage::KindricHooks { guard: None, ..expected }, "the user's own rules stay out of a closed group");
     }
 
     #[test]

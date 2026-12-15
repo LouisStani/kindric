@@ -41,15 +41,14 @@ pub struct ClaudeCheck {
     pub error: Option<String>,
 }
 
-/// Where the messages server comes from: kindric-accounts gives it to each of its accounts that is
-/// not isolated, `default` needs its own.
+/// Where the messages server comes from: kindric-accounts gives it to each of its accounts,
+/// `default` needs its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessagesCheck {
-    /// An account of kindric-accounts that is not isolated, to add the server in; None when
-    /// there is none.
+    /// A Claude Code account of kindric-accounts; None when there is none.
     pub account: Option<String>,
-    /// `default` is Claude Code's own configuration, not an account of that name, and is not
-    /// isolated: it carries messages once logged in.
+    /// `default` is Claude Code's own configuration, not an account of that name: it carries
+    /// messages once logged in.
     pub default_carries: bool,
     /// `~/.claude.json` has it in its user scope.
     pub default: bool,
@@ -273,18 +272,12 @@ fn default_state_file(paths: &Paths) -> Option<std::path::PathBuf> {
 }
 
 pub fn check_messages(paths: &Paths) -> Result<MessagesCheck, String> {
-    let isolated = registry::list_isolated(paths).map_err(|error| error.to_string())?;
     let registered = registry::list_accounts(paths).map_err(|error| error.to_string())?;
     // A Codex or OpenCode account takes no MCP server of Claude Code: kindric-accounts gives Codex
     // its own, and OpenCode carries no messages yet.
-    let carriers: Vec<&String> = registered
-        .iter()
-        .filter(|account| !isolated.contains(account) && accounts::is_claude_code(paths, account))
-        .collect();
-    let named_default = |accounts: &[String]| accounts.iter().any(|account| account == DEFAULT_ACCOUNT);
     Ok(MessagesCheck {
-        account: carriers.first().map(|account| account.to_string()),
-        default_carries: !named_default(&registered) && !named_default(&isolated),
+        account: registered.iter().find(|account| accounts::is_claude_code(paths, account)).cloned(),
+        default_carries: !registered.iter().any(|account| account == DEFAULT_ACCOUNT),
         default: default_state_file(paths).is_some_and(|file| has_messages_server(&file)),
     })
 }
@@ -350,7 +343,7 @@ fn messages_line(messages: &MessagesCheck, accounts: &[String], codex_only: bool
         } else if codex_only {
             Line::new(State::Ok, "messages between sessions: kindric-accounts gives Codex sessions the server", Vec::new())
         } else {
-            Line::new(State::Optional, "messages between sessions: every account is isolated", Vec::new())
+            Line::new(State::Optional, "messages between sessions: no Claude Code account to give them to", Vec::new())
         };
     }
     let copy: Vec<String> = missing_sides(messages, accounts).iter().map(Side::shown).collect();
@@ -477,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn accounts_count_unless_isolated_and_default_has_its_own() {
+    fn every_claude_code_account_counts_and_default_has_its_own() {
         let root = scratch("sides");
         let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
         fs::create_dir_all(&paths.config_dir).unwrap();
@@ -494,13 +487,13 @@ mod tests {
 
         fs::write(paths.account_dir("work").join(".claude.json"), WITH_SERVER).unwrap();
         fs::write(paths.isolated_file(), "work\n").unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, false), "isolated");
+        assert_eq!(check_messages(&paths).unwrap(), messages(Some("work"), true, false), "isolated as the others");
 
         fs::write(root.join("home").join(".claude.json"), WITH_SERVER).unwrap();
-        assert_eq!(check_messages(&paths).unwrap(), messages(Some("perso"), true, true));
+        assert_eq!(check_messages(&paths).unwrap(), messages(Some("work"), true, true));
 
         fs::write(paths.isolated_file(), "work\ndefault\n").unwrap();
-        assert!(!check_messages(&paths).unwrap().default_carries, "default isolated");
+        assert!(check_messages(&paths).unwrap().default_carries, "default isolated as the others");
         fs::write(paths.isolated_file(), "").unwrap();
         fs::write(paths.registry_file(), "work\nperso\ndefault\n").unwrap();
         assert!(!check_messages(&paths).unwrap().default_carries, "an account named default");
@@ -655,8 +648,8 @@ Commands:
         let logged_out = Found { messages: messages(Some("louis"), true, false), accounts: vec!["louis".into()], ..found() };
         assert_eq!(states(&logged_out)[3], State::Ok, "default not logged in needs nothing");
 
-        let isolated = Found { messages: messages(Some("louis"), false, false), ..found() };
-        assert_eq!(states(&isolated)[3], State::Ok, "default isolated needs nothing");
+        let named = Found { messages: messages(Some("louis"), false, false), ..found() };
+        assert_eq!(states(&named)[3], State::Ok, "an account named default needs nothing");
 
         let none = Found { messages: messages(None, false, false), accounts: vec!["work".into()], ..found() };
         assert_eq!(states(&none)[3], State::Optional);

@@ -3,7 +3,7 @@
 // marketplace, or refuses; the session waits for what became of it. One request at a time, the
 // oldest first.
 
-import { addedNote, facts, firstChoice, ordered, outcomeOf, reviewSteps, whoLine } from "./addition-board.js";
+import { addedNote, facts, firstChoice, ordered, outcomeOf, receives, reviewSteps, whoLine } from "./addition-board.js";
 import { addedAsInstalled, choiceNote, findingText, matchingChoices, needsSignIn, patternLines, placeName, projectChoices, reviewAccounts, reviewOn } from "./marketplace-board.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -69,7 +69,7 @@ export class AdditionWindow {
       const choices = projectChoices(projects, { installed: server ? addedAsInstalled(added) : installed, slug, sessions: this.context().sessions, global: true });
       const closed = groups.filter((group) => group.closed).flatMap((group) => group.members.map((member) => member.name));
       const open = ordered(
-        choices.filter((choice) => !choice.holds && (choice.global || choice.folders.length)),
+        choices.filter((choice) => !choice.holds && (choice.global || choice.folders.length) && receives(choice, request.account, closed)),
         request.cwd,
       );
       this.current = { request, choices: open, held: choices.filter((choice) => choice.holds), picked: firstChoice(open, request.cwd), query: "", account: reviewAccounts(accounts, usages, closed).pick, usages, stage: "choose" };

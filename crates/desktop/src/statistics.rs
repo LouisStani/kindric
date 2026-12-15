@@ -1,4 +1,4 @@
-//! Which accounts the statistics count. Isolated accounts are kept out of messages and of the
+//! Which accounts the statistics count. Isolated accounts are kept out of the
 //! statistics unless the user ticked them (`Settings::stats_isolated`).
 
 use std::path::PathBuf;
