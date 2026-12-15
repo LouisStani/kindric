@@ -1,5 +1,5 @@
-//! HTML artifacts shown inside kindric, opened or as a preview in the list. Each page runs in a
-//! sandboxed frame of the artifacts window and is served by the `kdpage` protocol at
+//! HTML pages shown inside kindric: the artifacts, opened or as a preview in the list, and the page
+//! a session shows with `edit_page`. Each page runs in a sandboxed frame and is served by the `kdpage` protocol at
 //! `/<folder number>/<path>`: a page reads only its own folder, and never the network. Tauri gives
 //! its commands to the main frame only, so a page reaches none of kindric's.
 
@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use kindric_core::page_edit::is_page_name;
 use tauri::http::{Response, StatusCode, header};
 
 /// The protocol the frame loads its page from.
@@ -35,11 +36,12 @@ const ESCAPE_SCRIPT: &str = r#"addEventListener("keydown", (event) => {
 /// Relative: a page is at the top of its folder's address.
 const ESCAPE_TAG: &[u8] = b"\n<script src=\".kindric/escape.js\"></script>\n";
 
-/// Whether kindric shows the file `name` itself, as a page.
-pub fn is_page_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.ends_with(".html") || lower.ends_with(".htm")
-}
+/// What an address asks for with `?edit`: a page the user changes by hand gets this script too,
+/// which selects and changes its elements for kindric's window (`ui/page-edit-window.js`).
+const EDIT_QUERY: &str = "edit";
+const EDIT_PATH: &str = ".kindric/edit.js";
+const EDIT_SCRIPT: &str = include_str!("../ui/page-edit-frame.js");
+const EDIT_TAG: &[u8] = b"<script type=\"module\" src=\".kindric/edit.js\"></script>\n";
 
 /// The folders of the pages shown so far, numbered in the order they came: the protocol reads
 /// only these. A folder keeps its number while kindric runs.
@@ -65,8 +67,10 @@ impl Opened {
         Ok(folders.len() - 1)
     }
 
-    /// The answer to a request for `uri_path`, a path of the protocol such as `/0/kit.js`.
-    pub fn respond(&self, uri_path: &str) -> Response<Vec<u8>> {
+    /// The answer to a request for `address`, a path of the protocol such as `/0/kit.js`, its query
+    /// included.
+    pub fn respond(&self, address: &str) -> Response<Vec<u8>> {
+        let (uri_path, query) = address.split_once('?').unwrap_or((address, ""));
         let Some((number, inside)) = uri_path.trim_start_matches('/').split_once('/') else {
             return refusal(StatusCode::NOT_FOUND, &format!("{uri_path}: no folder in this address"));
         };
@@ -77,11 +81,17 @@ impl Opened {
         if inside == ESCAPE_PATH {
             return answer(StatusCode::OK, "text/javascript; charset=utf-8", ESCAPE_SCRIPT.as_bytes().to_vec());
         }
+        if inside == EDIT_PATH {
+            return answer(StatusCode::OK, "text/javascript; charset=utf-8", EDIT_SCRIPT.as_bytes().to_vec());
+        }
         match read_under(&folder, inside) {
             Ok((path, mut bytes)) => {
                 let kind = content_type(&path);
                 if kind.starts_with("text/html") {
                     bytes.extend_from_slice(ESCAPE_TAG);
+                    if query == EDIT_QUERY {
+                        bytes.extend_from_slice(EDIT_TAG);
+                    }
                 }
                 answer(StatusCode::OK, kind, bytes)
             }
@@ -204,6 +214,19 @@ mod tests {
         assert!(body.ends_with("<script src=\".kindric/escape.js\"></script>\n"), "{body}");
         let script = opened.respond("/0/.kindric/escape.js");
         assert!(String::from_utf8(script.body().clone()).unwrap().contains("kindric:back"));
+    }
+
+    #[test]
+    fn only_a_page_to_change_gets_the_script_that_changes_it() {
+        let temporary = folder_with("edit", &[("page.html", "<p>hello</p>"), ("kit.css", "p {}")]);
+        let opened = Opened::default();
+        opened.folder_of(&temporary.join("page.html")).unwrap();
+        let body = |address: &str| String::from_utf8(opened.respond(address).body().clone()).unwrap();
+        assert!(body("/0/page.html?edit").ends_with("<script type=\"module\" src=\".kindric/edit.js\"></script>\n"));
+        assert!(!body("/0/page.html").contains("edit.js"));
+        assert!(!body("/0/page.html?other").contains("edit.js"));
+        assert_eq!(body("/0/kit.css?edit"), "p {}");
+        assert!(body("/0/.kindric/edit.js").contains("postMessage"));
     }
 
     #[test]

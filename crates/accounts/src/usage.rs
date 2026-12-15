@@ -604,7 +604,7 @@ pub fn with_additions(settings: Option<&str>, statusline: Option<&str>, hooks: &
         allow_tool(&mut settings, READ_MESSAGES_TOOL);
     }
     if hooks.kindric_tools {
-        for tool in ADD_TOOLS.iter().chain(&WORKFLOW_READ_TOOLS) {
+        for tool in ADD_TOOLS.iter().chain(&[EDIT_TOOL]).chain(&WORKFLOW_READ_TOOLS) {
             allow_tool(&mut settings, tool);
         }
     }
@@ -678,6 +678,10 @@ const ADD_TOOLS: [&str; 2] = ["mcp__kindric__search", "mcp__kindric__add"];
 
 /// The tools that read the workflows and their runs (812). Launching and stopping one stay asked.
 const WORKFLOW_READ_TOOLS: [&str; 2] = ["mcp__kindric__list_workflows", "mcp__kindric__read_run"];
+
+/// The tool that shows the user a page to change: it opens kindric's window and changes nothing, the
+/// user answers there.
+const EDIT_TOOL: &str = "mcp__kindric__edit_page";
 
 /// Allows `tool` without asking, after the user's own rules. Permissions that are not in Claude
 /// Code's form are left as they are.
@@ -1052,6 +1056,7 @@ mod tests {
                 "Bash(ls)",
                 "mcp__kindric__search",
                 "mcp__kindric__add",
+                "mcp__kindric__edit_page",
                 "mcp__kindric__list_workflows",
                 "mcp__kindric__read_run"
             ])

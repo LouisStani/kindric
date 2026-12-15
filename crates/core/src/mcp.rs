@@ -16,10 +16,12 @@ use serde_json::{Value, json};
 use crate::accounts::{self, SessionInfo};
 use kindric_accounts::agent::Agent;
 use crate::artifacts::{self, Kind};
+use crate::asking;
 use crate::catalog_search::{self, Found};
 use crate::mailbox::{self, Mailbox, Message};
 use crate::opencode;
 use crate::origins::{self, Origin};
+use crate::page_edit;
 use crate::session_add::{self, Request, What};
 
 const SERVER_NAME: &str = "kindric";
@@ -133,6 +135,10 @@ const ADD_TOOLS: [&str; 2] = ["search", "add"];
 /// no workflow uses.
 const WORKFLOW_TOOLS: [&str; 4] = ["list_workflows", "run_workflow", "read_run", "stop_workflow"];
 
+/// The tool that shows the user a page to change by hand: never for a member of a closed group, as
+/// the other windows of kindric.
+const EDIT_TOOL: &str = "edit_page";
+
 /// Says whether a workflow may use an account a session names, and why not.
 pub type AccountCheck = Box<dyn Fn(&str) -> Result<(), String>>;
 
@@ -140,7 +146,7 @@ pub type AccountCheck = Box<dyn Fn(&str) -> Result<(), String>>;
 /// code: `timeout.execution`, else 12 h).
 const OPENCODE_TOOL_SECONDS: u64 = 12 * 60 * 60;
 
-/// `add` gives up this long before the agent would end the call, and takes its request back.
+/// `add` and `edit_page` give up this long before the agent would end the call, and takes the request back.
 const GIVE_UP_MARGIN_SECONDS: u64 = 60;
 
 /// A member of a closed group gets its group's artifacts and nothing else of the server.
@@ -187,17 +193,16 @@ pub type Search = Box<dyn Fn(&str) -> Found>;
 /// Finds what a session names for `add`: its title and what it is, or why kindric cannot add it.
 pub type Lookup = Arc<dyn Fn(&str) -> Result<(String, What), String> + Send + Sync>;
 
-/// An answer now, or one that waits for the user (`add`): it runs on its own thread, so that the
+/// An answer now, or one that waits for the user (`add`, `edit_page`): it runs on its own thread, so that the
 /// server keeps answering the other calls, of the same session or, for OpenCode, of the others.
 pub enum Reply {
     Now(Value),
     Later(Box<dyn FnOnce() -> Option<Value> + Send>),
 }
 
-/// What `add` needs: where requests go, how to find what is named, how long to wait, and the
-/// calls still waiting, by JSON-RPC id, to stop the one the session cancels.
-struct Adding {
-    root: PathBuf,
+/// What the calls that wait for the user need: how `add` finds what is named, how long to wait, and
+/// the calls still waiting, by JSON-RPC id, to stop the one the session cancels.
+struct Asking {
     lookup: Lookup,
     give_up: Duration,
     poll: Duration,
@@ -212,7 +217,7 @@ pub struct Server<F> {
     place: Place,
     notify: Notify,
     search: Search,
-    adding: Adding,
+    asking: Asking,
     closed: Option<Closed>,
     /// Whether a workflow may use an account a session names.
     account_check: AccountCheck,
@@ -236,7 +241,7 @@ fn error_response(id: &Value, code: i64, message: &str) -> Value {
 fn tools_for(closed: bool) -> Value {
     let mut tools = tool_definitions();
     if closed && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name) || WORKFLOW_TOOLS.contains(&name)));
+        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name) || WORKFLOW_TOOLS.contains(&name) || name == EDIT_TOOL));
     }
     tools
 }
@@ -288,6 +293,22 @@ fn tool_definitions() -> Value {
                     "group": { "type": "string", "description": "Optional group (a folder) to put it in, created if needed" }
                 },
                 "required": ["path", "for"]
+            }
+        },
+        {
+            "name": "edit_page",
+            "description": "Show the user a page you wrote (an HTML file) in kindric's own window, where they change it by \
+                hand: they select elements, change their text, colors, sizes, spacing and order, remove and comment them. \
+                Use it when the user wants to design or rework an interface: write a static version of the real screen, with \
+                the project's real styles, then call this. The call returns once the user sends their changes or approves the \
+                page, which can take long. You apply the changes to the file and call it again until they approve.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The .html file, absolute or relative to the session's folder" },
+                    "note": { "type": "string", "description": "One sentence for the user: what the page shows, or what you changed since last time" }
+                },
+                "required": ["path"]
             }
         },
         {
@@ -443,29 +464,28 @@ pub fn format_messages(messages: &[Message], now: u64) -> String {
 
 impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     pub fn new(caller: Caller, mailbox: Mailbox, sessions: F, place: Place, notify: Notify) -> Self {
-        let adding = Adding {
-            root: place.data_dir.join("additions"),
+        let asking = Asking {
             lookup: Arc::new(catalog_search::to_add),
             give_up: Duration::from_secs(kindric_accounts::mcp::TOOL_TIMEOUT_SECONDS - GIVE_UP_MARGIN_SECONDS),
-            poll: session_add::POLL,
+            poll: asking::POLL,
             waiting: Arc::default(),
             count: AtomicU64::new(0),
         };
-        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), adding, closed: None, account_check: Box::new(workflow_account), in_a_step: false }
+        Self { caller, mailbox, sessions, place, notify, search: Box::new(catalog_search::found), asking, closed: None, account_check: Box::new(workflow_account), in_a_step: false }
     }
 
     /// The server with `lookup` in place of the registry and the plugin directory for `add`, and
     /// its waits.
     pub fn adding(mut self, lookup: Lookup, give_up: Duration, poll: Duration) -> Self {
-        self.adding.lookup = lookup;
-        self.adding.give_up = give_up;
-        self.adding.poll = poll;
+        self.asking.lookup = lookup;
+        self.asking.give_up = give_up;
+        self.asking.poll = poll;
         self
     }
 
-    /// `add` gives up `give_up` after it asked.
+    /// A call that waits for the user gives up `give_up` after it asked.
     pub fn giving_up(mut self, give_up: Duration) -> Self {
-        self.adding.give_up = give_up;
+        self.asking.give_up = give_up;
         self
     }
 
@@ -521,18 +541,19 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             "ping" => response(id, json!({})),
             "tools/list" => response(id, tools_for(self.closed.is_some())),
             "tools/call" if params.get("name").and_then(Value::as_str) == Some("add") && self.closed.is_none() => return Some(self.add(id, &params)),
+            "tools/call" if params.get("name").and_then(Value::as_str) == Some(EDIT_TOOL) && self.closed.is_none() => return Some(self.edit_page(id, &params)),
             "tools/call" => response(id, self.call_tool(&params)),
             _ => error_response(id, -32601, &format!("method not found: {method}")),
         };
         Some(Reply::Now(reply))
     }
 
-    /// Stops the `add` the session cancelled, if it still waits.
+    /// Stops the call the session cancelled, if it still waits.
     fn cancel(&self, params: &Value) {
         let Some(id) = params.get("requestId") else {
             return;
         };
-        let waiting = self.adding.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting = self.asking.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cancelled) = waiting.get(&id.to_string()) {
             cancelled.store(true, Ordering::SeqCst);
         }
@@ -553,25 +574,58 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             .ok()
             .and_then(|sessions| sessions.into_iter().find(|session| session.session_id == me.session_id).map(|session| session.cwd))
             .unwrap_or_else(|| self.place.cwd.display().to_string());
+        let (request_id, asked_at) = self.new_request();
+        let (root, lookup, give_up, poll) = (self.place.data_dir.join("additions"), self.asking.lookup.clone(), self.asking.give_up, self.asking.poll);
+        self.waiting(id, move |cancelled| match lookup(&name) {
+            Err(text) => Some(tool_text(text, true)),
+            Ok((title, what)) => {
+                let request = Request { id: request_id, session_id: me.session_id, account: me.account, cwd, asked_at, title: title.clone(), reason, what };
+                match session_add::wait(&root, &request, give_up, cancelled, poll) {
+                    Ok(waited) => session_add::tool_text(&title, &waited).map(|(text, is_error)| tool_text(text, is_error)),
+                    Err(error) => Some(tool_text(format!("kindric could not put the request before the user ({error}): nothing was added"), true)),
+                }
+            },
+        })
+    }
+
+    /// `edit_page`: shows the page in kindric's window and waits for what the user changed, on its
+    /// own thread.
+    fn edit_page(&self, id: &Value, params: &Value) -> Reply {
+        let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+        let found = self.caller.identity(params).and_then(|me| {
+            let path = arguments.get("path").and_then(Value::as_str).ok_or("missing argument: path")?;
+            Ok((me, page_edit::page_at(&self.source_path(path))?))
+        });
+        let (me, path) = match found {
+            Ok(found) => found,
+            Err(text) => return Reply::Now(response(id, tool_text(text, true))),
+        };
+        let note = arguments.get("note").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let (request_id, asked_at) = self.new_request();
+        let request = page_edit::Request { id: request_id, session_id: me.session_id, account: me.account, asked_at, path, note };
+        let (root, give_up, poll) = (self.place.data_dir.join(page_edit::FOLDER), self.asking.give_up, self.asking.poll);
+        self.waiting(id, move |cancelled| match page_edit::wait(&root, &request, give_up, cancelled, poll) {
+            Ok(waited) => page_edit::tool_text(&request.path, &waited).map(|(text, is_error)| tool_text(text, is_error)),
+            Err(error) => Some(tool_text(format!("kindric could not show the page to the user: {error}"), true)),
+        })
+    }
+
+    /// The id of a request of this server and when it is asked, in Unix seconds.
+    fn new_request(&self) -> (String, i64) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let request_id = session_add::new_id(now.as_millis(), std::process::id(), self.adding.count.fetch_add(1, Ordering::SeqCst));
+        let id = asking::new_id(now.as_millis(), std::process::id(), self.asking.count.fetch_add(1, Ordering::SeqCst));
+        (id, i64::try_from(now.as_secs()).unwrap_or(i64::MAX))
+    }
+
+    /// The call `id` answered by `job` on its own thread, told when the session cancels it.
+    fn waiting(&self, id: &Value, job: impl FnOnce(&AtomicBool) -> Option<Value> + Send + 'static) -> Reply {
         let cancelled = Arc::new(AtomicBool::new(false));
         let key = id.to_string();
-        self.adding.waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), cancelled.clone());
-        let (root, lookup, give_up, poll, waiting) = (self.adding.root.clone(), self.adding.lookup.clone(), self.adding.give_up, self.adding.poll, self.adding.waiting.clone());
+        let waiting = self.asking.waiting.clone();
+        waiting.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), cancelled.clone());
         let id = id.clone();
         Reply::Later(Box::new(move || {
-            let result = match lookup(&name) {
-                Err(text) => Some(tool_text(text, true)),
-                Ok((title, what)) => {
-                    let asked_at = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
-                    let request = Request { id: request_id, session_id: me.session_id, account: me.account, cwd, asked_at, title: title.clone(), reason, what };
-                    match session_add::wait(&root, &request, give_up, &cancelled, poll) {
-                        Ok(waited) => session_add::tool_text(&title, &waited).map(|(text, is_error)| tool_text(text, is_error)),
-                        Err(error) => Some(tool_text(format!("kindric could not put the request before the user ({error}): nothing was added"), true)),
-                    }
-                },
-            };
+            let result = job(&cancelled);
             waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
             result.map(|result| response(&id, result))
         }))
@@ -606,6 +660,10 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         if let Some(group) = self.closed_group().filter(|_| WORKFLOW_TOOLS.contains(&name)) {
             let account = self.caller.account();
             return tool_text(format!("account {account} is in the closed group {group}: kindric runs no workflow there"), true);
+        }
+        if let Some(group) = self.closed_group().filter(|_| name == EDIT_TOOL) {
+            let account = self.caller.account();
+            return tool_text(format!("account {account} is in the closed group {group}: kindric shows no page to change there"), true);
         }
         let result = self.caller.identity(params).and_then(|me| match name {
             "list_sessions" => self.list_sessions(&me),
@@ -869,7 +927,7 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes one answer whole: the threads of `add` write too.
+/// Writes one answer whole: the threads of the calls that wait write too.
 fn write_line(stdout: &Mutex<io::Stdout>, reply: &Value) -> io::Result<()> {
     let mut stdout = stdout.lock().unwrap_or_else(PoisonError::into_inner);
     writeln!(stdout, "{reply}")?;
@@ -959,6 +1017,7 @@ mod tests {
                 "send_message",
                 "read_messages",
                 "keep_artifact",
+                "edit_page",
                 "search",
                 "add",
                 "list_workflows",
@@ -1192,7 +1251,7 @@ mod tests {
         let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
         assert_eq!(names, ["keep_artifact", "list_artifacts"]);
-        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS).chain(&WORKFLOW_TOOLS) {
+        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS).chain(&WORKFLOW_TOOLS).chain(&[EDIT_TOOL]) {
             let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi", "query": "linear" }));
             assert_eq!(refused["isError"], true, "{tool}");
             assert!(text(&refused).contains("closed group work"), "{}", text(&refused));
@@ -1284,6 +1343,41 @@ mod tests {
         assert!(server.reply(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 4 } })).is_none());
         assert_eq!(waiting.join().unwrap(), None, "a cancelled call gets no answer");
         assert!(session_add::live_pending(&additions, SystemTime::now()).is_empty(), "the window closes");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_session_gets_what_the_user_changed_on_its_page() {
+        let root = temp_root("edit-page");
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(root.join("work").join("page.html"), "<p>hello</p>").unwrap();
+        let edits = root.join("data").join(page_edit::FOLDER);
+        let answering = {
+            let edits = edits.clone();
+            thread::spawn(move || {
+                let asked = (0..200).find_map(|_| {
+                    thread::sleep(Duration::from_millis(20));
+                    page_edit::live_pending(&edits, SystemTime::now()).into_iter().next()
+                });
+                let asked = asked.expect("the page reaches the window");
+                let sent = page_edit::Outcome::Changes { changes: vec!["body > p:nth-child(1): removed".into()], note: String::new() };
+                page_edit::answer(&edits, &asked.session_id, &asked.id, &sent).unwrap();
+                asked
+            })
+        };
+        let server = adding_server(&root);
+        let request = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "edit_page", "arguments": { "path": "page.html", "note": "The settings." } } });
+        let Some(Reply::Later(job)) = server.reply(&request) else {
+            panic!("edit_page waits on its own thread");
+        };
+        let reply = job().unwrap();
+        assert_eq!((&reply["id"], &reply["result"]["isError"]), (&json!(5), &json!(false)));
+        assert!(text(&reply["result"]).ends_with("\n1. body > p:nth-child(1): removed"), "{}", text(&reply["result"]));
+        let asked = answering.join().unwrap();
+        assert_eq!(asked.path, std::fs::canonicalize(root.join("work").join("page.html")).unwrap(), "relative to the session's folder");
+        assert_eq!((asked.account.as_str(), asked.note.as_str()), ("louis", "The settings."));
+        let missing = call(&server, "edit_page", json!({ "path": "none.html" }));
+        assert!(missing["isError"] == true && text(&missing).contains("Write the page first"), "{}", text(&missing));
         let _ = std::fs::remove_dir_all(root);
     }
 

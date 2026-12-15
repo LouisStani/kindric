@@ -1539,6 +1539,154 @@ class ArtifactPageInKindric(Journey):
         self.assertTrue(dialog_open(driver, "artifacts"), "Escape in the page goes back to the list, not out of the window")
 
 
+# A settings screen as a session would draw it: a menu a script opens, a modal dialog, a shared color.
+EDIT_PAGE = """<!DOCTYPE html>
+<html><head><style>
+:root { --accent: #ff2a2a; --line: #2f2f2f; }
+body { margin: 0; padding: 24px; background: #000; color: #ededed; font: 14px monospace; }
+nav { display: flex; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+main { display: grid; gap: 16px; padding-top: 24px; max-width: 480px; }
+button { background: #0a0a0a; color: #ededed; border: 1px solid var(--line); padding: 8px 16px; font: inherit; }
+</style></head>
+<body>
+<nav id="tabs"><a href="#g">General</a><a href="#s">Shortcuts</a><a href="other.html">Accounts</a></nav>
+<main>
+<h1>Settings</h1>
+<p>Theme of the window</p>
+<button id="theme">dark</button>
+<div id="menu" hidden><button>light</button></div>
+<button id="ask">reset everything</button>
+<button id="save">Save</button>
+</main>
+<dialog id="sure"><p>Reset?</p><button id="yes">yes</button></dialog>
+<script>
+document.getElementById("theme").onclick = () => (document.getElementById("menu").hidden = false);
+document.getElementById("ask").onclick = () => document.getElementById("sure").showModal();
+</script>
+</body></html>
+"""
+
+
+class PageChangedByHand(Journey):
+    """A session shows a page with the `edit_page` tool (decision 821): the user uses it, changes
+    its elements in kindric's window and sends the list, which the waiting call gives back; the
+    file stays as it was. Shown again, the page is approved, then closed."""
+
+    started = [("drawer", "draw work:0")]
+
+    def ask(self, note: str = "") -> subprocess.Popen[str]:
+        """Calls `edit_page` as the session does; the call waits until the window answers."""
+        environment = dict(os.environ, CLAUDE_CODE_SESSION_ID=session_id_of("drawer"), CLAUDE_CONFIG_DIR=ACCOUNT_DIR)
+        server = subprocess.Popen(["kindric", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment, cwd=PROJECT)
+        self.addCleanup(server.communicate)
+        assert server.stdin is not None
+        server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                       "params": {"name": "edit_page", "arguments": {"path": "settings.html", "note": note}}}) + "\n")
+        server.stdin.flush()
+        wait_until("the window of the page", lambda: dialog_open(self.driver, "page-edit"))
+        # The window takes no key at first: it may open while the user types in a session.
+        time.sleep(1)
+        return server
+
+    def answer(self, server: subprocess.Popen[str]) -> str:
+        assert server.stdout is not None
+        return str(json.loads(server.stdout.readline())["result"]["content"][0]["text"])
+
+    def click_in_page(self, css: str) -> None:
+        """A click where `css` is: kindric's layer is over it while the page is changed."""
+        self.driver.frame(self.driver.find("#page-edit iframe"))
+        self.driver.drag_by(self.driver.find(css), 0, 0)
+        self.driver.parent_frame()
+
+    def in_page(self, body: str) -> Any:
+        self.driver.frame(self.driver.find("#page-edit iframe"))
+        try:
+            return self.driver.script(body)
+        finally:
+            self.driver.parent_frame()
+
+    def field(self, label: str, value: str) -> None:
+        found = self.driver.find(f'#page-edit [aria-label="{label}"]')
+        self.driver.clear(found)
+        self.driver.type_into(found, value)
+        self.driver.press(ENTER)
+
+    def press_button(self, text: str) -> None:
+        wait_until(f"the button {text}", lambda: self.driver.script("""const found = [...document.querySelectorAll('#page-edit button')].find(
+          (button) => button.firstChild?.textContent === arguments[0] && !button.disabled);
+          if (found) found.click();
+          return Boolean(found);""", text))
+
+    def selected(self, name: str) -> None:
+        wait_until(f"{name} selected", lambda: texts(self.driver, "#page-edit .page-edit-path strong") == [name])
+
+    def test_changes_reach_the_session(self) -> None:
+        driver = self.driver
+        path = os.path.join(PROJECT, "settings.html")
+        with open(path, "w") as out:
+            out.write(EDIT_PAGE)
+        server = self.ask("The settings as they are.")
+        self.assertEqual(driver.attribute(driver.find("#page-edit iframe"), "sandbox"), "allow-scripts allow-forms")
+
+        self.click_in_page("#save")
+        self.selected("button")
+        self.field("text", "Keep")
+        self.field("background", "var(--accent)")
+        self.assertEqual(self.in_page("return getComputedStyle(document.getElementById('save')).backgroundColor;"), "rgb(255, 42, 42)")
+        self.field("comment for the session", "only when something changed")
+        driver.screenshot(os.path.join(os.environ.get("E2E_OUT", "/tmp"), "page-edit.png"))
+
+        self.click_in_page("#tabs a:nth-child(3)")
+        self.selected("a")
+        driver.press(ARROW_LEFT)
+        driver.press(ARROW_LEFT)
+        wait_until("Accounts first", lambda: self.in_page("return document.querySelector('#tabs a').textContent;") == "Accounts")
+
+        # Removed, then put back by Ctrl+Z.
+        self.click_in_page("h1")
+        self.selected("h1")
+        driver.press(DELETE)
+        wait_until("the title gone", lambda: self.in_page("return !document.querySelector('h1');"))
+        driver.press(CONTROL, "z")
+        wait_until("the title back", lambda: self.in_page("return Boolean(document.querySelector('main > h1:first-child'));"))
+
+        # The page works when used: its menu opens, and what it holds can be changed then.
+        driver.press(F2)
+        self.click_in_page("#theme")
+        wait_until("the menu of the page", lambda: self.in_page("return !document.getElementById('menu').hidden;"))
+        self.click_in_page("#ask")
+        wait_until("the dialog of the page", lambda: self.in_page("return document.getElementById('sure').open;"))
+        driver.press(F2)
+        time.sleep(0.5)
+        self.click_in_page("#yes")
+        self.selected("button")
+        self.field("text", "reset")
+
+        wait_until("the changes listed", lambda: texts(driver, "#page-edit .add-label") == ["5 changes"])
+        driver.screenshot(os.path.join(os.environ.get("E2E_OUT", "/tmp"), "page-edit-changes.png"))
+        self.press_button("send")
+        wait_until("the window closed", lambda: not dialog_open(driver, "page-edit"))
+        told = self.answer(server)
+        self.assertEqual(told.splitlines()[1:], [
+            "1. #save « Save »: text « Save » → « Keep »",
+            "2. #save « Save »: background-color #0a0a0a → var(--accent)",
+            "3. #save « Save »: comment « only when something changed »",
+            "4. #tabs > a:nth-child(3) « Accounts »: moved before #tabs > a:nth-child(1) « General »",
+            "5. #yes « yes »: text « yes » → « reset »",
+        ])
+        with open(path) as kept:
+            self.assertEqual(kept.read(), EDIT_PAGE, "kindric changes no file")
+
+        server = self.ask()
+        self.press_button("approve")
+        self.assertIn("The user approved", self.answer(server))
+        wait_until("the window closed", lambda: not dialog_open(driver, "page-edit"))
+
+        server = self.ask()
+        driver.press(ESCAPE)
+        self.assertIn("closed", self.answer(server))
+
+
 # When the fake claude says the login of the account runs out, and its log of `auth login`.
 LOGIN_EXPIRES = os.path.join(ACCOUNT_DIR, "fake/login-expires")
 LOGINS = os.path.join(ACCOUNT_DIR, "fake/logins.log")
