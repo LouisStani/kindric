@@ -144,7 +144,12 @@ def main() -> int:
             for folder, _, files in os.walk(overview):
                 print(folder, files)
             raise
-        wait_until("the sprites done", lambda: "1 done, not seen" in str(driver.script("return document.body.innerText;")), timeout=30)
+        try:
+            wait_until("the sprites done", lambda: "sprites" in texts(driver, "article.control-row.is-done .row-name"), timeout=30)
+        except AssertionError:
+            driver.screenshot(os.path.join(OUT, "readme-failed.png"))
+            print("rows:", driver.script("return [...document.querySelectorAll('article.control-row')].map((row) => row.className + ' ' + row.dataset.session);"))
+            raise
         # What docs does, on the line under its row (decisions 499, 500), once it said it.
         wait_until("what docs does", lambda: any("rate limits" in text for text in texts(driver, "article.control-row .row-task")) or None, timeout=30)
         path = os.path.join(OUT, "readme-control-center.png")
