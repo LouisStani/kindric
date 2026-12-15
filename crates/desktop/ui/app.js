@@ -1,6 +1,6 @@
 import { DirectoryField } from "./directories.js";
 import { imageType, Panes, sameSession } from "./panes.js";
-import { applyTheme, customColorsOf, nextProjectTheme, nextTheme, THEMES } from "./themes.js";
+import { applyTheme, customColorsOf, nextProjectTheme, nextTheme, themeNamed, THEMES } from "./themes.js";
 import { mark, note, startTrace, traced } from "./trace.js";
 import { askTrust } from "./helper.js";
 import { checkItems, coversOverview, toDoCount } from "./welcome.js";
@@ -33,7 +33,7 @@ const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 let lastView = { loaded: false, accounts: [], sessions: [], errors: [] };
-let currentTheme = "ember";
+let currentTheme = "ink";
 // The colors of theme.json as last read, null without one: a project may use them.
 let customColors = null;
 const picker = { rows: [], selected: 0, query: 0 };
@@ -662,7 +662,7 @@ function openChanges(key) {
 
 // The colors of theme `name`; custom ones are read from theme.json each time.
 async function themeColors(name) {
-  if (name !== "custom") return THEMES[name] ?? THEMES.ember;
+  if (name !== "custom") return THEMES[name] ?? THEMES.ink;
   const colors = await invoke("custom_theme");
   customColors = colors;
   if (!colors) throw new Error("no theme.json");
@@ -671,7 +671,8 @@ async function themeColors(name) {
 
 // The colors of theme `name` as last read, for a project; null for none, or for "custom" when
 // theme.json did not load.
-function colorsNow(name) {
+function colorsNow(saved) {
+  const name = themeNamed(saved);
   if (name === null) return null;
   if (name === "custom") return customColors ? customColorsOf(customColors) : null;
   return THEMES[name] ?? null;
@@ -723,7 +724,7 @@ async function cycleProjectTheme() {
     return;
   }
   customColors = await invoke("custom_theme").catch(() => null);
-  const theme = nextProjectTheme(project.theme ?? null, customColors !== null);
+  const theme = nextProjectTheme(themeNamed(project.theme ?? null), customColors !== null);
   try {
     panes.render(await invoke("set_project_theme", { theme }));
   } catch (error) {
@@ -1523,7 +1524,7 @@ await Promise.all([document.fonts.load('400 13px "JetBrains Mono"'), document.fo
 await startTrace();
 // Before the first terminal, which takes its colors when created.
 const savedSettings = await invoke("settings");
-currentTheme = savedSettings.theme ?? "ember";
+currentTheme = themeNamed(savedSettings.theme) ?? "ink";
 changedKeys = savedSettings.keys ?? {};
 indexShortcuts();
 // A project may show in the custom theme even when the window does not.
