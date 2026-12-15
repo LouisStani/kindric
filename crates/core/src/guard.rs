@@ -84,7 +84,8 @@ impl Guard {
             {
                 return Some(format!(
                     "Refused by kindric's guard: `git {sub}` writes, and a session runs only the git commands that read. \
-                     Give the user the command (a commit command holds its `git add -A`)."
+                     Give the user the command (a commit command holds its `git add -A`; one that switches branch \
+                     ends with `git switch main`, so the copy stays on main)."
                 ));
             }
             for target in written_files(name, args) {
@@ -557,6 +558,8 @@ mod tests {
         assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PreToolUse");
         assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(value["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("git commit"));
+        let reason = guard.command_refusal("git switch -c fix", None).unwrap();
+        assert!(reason.contains("ends with `git switch main`"), "a branch command leaves the copy on main: {reason}");
         assert_eq!(hook_answer(&guard, &bash("git status").to_string()), None);
         assert_eq!(hook_answer(&guard, "not json"), None);
         let other = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "git commit" } });
