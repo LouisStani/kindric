@@ -27,6 +27,7 @@ F3 = ""
 F4 = "\ue034"
 F5 = "\ue035"
 F6 = "\ue036"
+F7 = "\ue037"
 ARROW_DOWN = "\ue015"
 ARROW_LEFT = "\ue012"
 ARROW_RIGHT = "\ue014"
@@ -102,6 +103,15 @@ class Driver:
         moves = [{"type": "pointerMove", "origin": {ELEMENT_KEY: source}, "x": 0, "y": 0}, {"type": "pointerDown", "button": 0}]
         moves += [{"type": "pointerMove", "origin": "pointer", "x": 0, "y": 4, "duration": 50} for _ in range(3)]
         moves += [{"type": "pointerMove", "origin": {ELEMENT_KEY: target}, "x": 0, "y": 0, "duration": 200}, {"type": "pointerUp", "button": 0}]
+        action = {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}
+        self._command("POST", "/actions", {"actions": [action]})
+        self._command("DELETE", "/actions")
+
+    def drag_by(self, source: str, x: int, y: int) -> None:
+        """Presses the mouse on `source`, moves it by (x, y) pixels in a few steps, and lets go."""
+        moves: list[dict[str, Any]] = [{"type": "pointerMove", "origin": {ELEMENT_KEY: source}, "x": 0, "y": 0}, {"type": "pointerDown", "button": 0}]
+        moves += [{"type": "pointerMove", "origin": "pointer", "x": round(x / 4), "y": round(y / 4), "duration": 50} for _ in range(4)]
+        moves += [{"type": "pointerUp", "button": 0}]
         action = {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}
         self._command("POST", "/actions", {"actions": [action]})
         self._command("DELETE", "/actions")

@@ -15,7 +15,7 @@ import time
 import unittest
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, F6, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, F6, F7, SHIFT, TAB, Driver, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -4021,6 +4021,136 @@ class AgentWrittenFromItsPage(Journey):
         wait_until("its card gone", lambda: not driver.find_all("#agents .agents-card") or None)
         driver.press(ESCAPE)
         wait_until("the page closed", lambda: not dialog_open(driver, "agents"))
+
+
+# The workflows of kindric (decision 814): the blueprints and runs kindric-desktop and the service
+# read, and the service itself, started by the journey as the installer starts it for the user.
+FLOWS = os.path.join(HOME, ".local/share/kindric/flows")
+
+
+def flow_files(kind: str) -> list[dict[str, Any]]:
+    """The blueprints or runs written on disk, as the service reads them."""
+    found = []
+    folder = os.path.join(FLOWS, kind)
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        try:
+            with open(os.path.join(folder, name)) as source:
+                found.append(json.load(source))
+        except (OSError, ValueError):
+            pass
+    return found
+
+
+def node_class(driver: Driver, box: str, node: str) -> str:
+    """The classes of node `node` on the canvas of `box` (the editor or a run), "" while not drawn."""
+    return str(driver.script("""const found = document.querySelector(`#workflows ${arguments[0]} .wf-node[data-id="${arguments[1]}"]`);
+      return found ? found.className : "";""", box, node))
+
+
+class WorkflowsPage(Journey):
+    """F7: a blueprint made in the editor (two commands added, drawn edges, a node moved upward),
+    saved as it is edited, launched on the project, followed live in the run's view, stopped
+    there, then found in the history."""
+
+    service: subprocess.Popen[bytes]
+
+    @classmethod
+    def prepare(cls) -> None:
+        fresh_repository()
+        cls.log = open(os.path.join(OUT, "WorkflowsPage.service.log"), "wb")
+        cls.service = subprocess.Popen(["kindric", "flow-service"], cwd=HOME, stdin=subprocess.DEVNULL, stdout=cls.log, stderr=cls.log)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        try:
+            super().tearDownClass()
+        finally:
+            cls.service.kill()
+            cls.service.wait(timeout=30)
+            cls.log.close()
+
+    def editor(self, css: str) -> str:
+        return self.driver.find(f"#workflows .wf-editor {css}")
+
+    def saved(self) -> bool:
+        return self.driver.script("return document.querySelector('#workflows .wf-ed-state').textContent") == "saved"
+
+    def add_command(self, command: str) -> None:
+        driver = self.driver
+        driver.click(self.editor('.wf-add[data-kind="command"]'))
+        box = wait_until("the command's settings", lambda: self.editor(".wf-panel textarea"))
+        driver.type_into(box, command)
+
+    def connect(self, source: str, target: str) -> None:
+        driver = self.driver
+        edges = len(driver.find_all("#workflows .wf-editor .wf-lines path.wf-line"))
+        driver.drag(self.editor(f'.wf-node[data-id="{source}"] .wf-port'), self.editor(f'.wf-node[data-id="{target}"]'))
+        wait_until(f"the edge {source} → {target}", lambda: len(driver.find_all("#workflows .wf-editor .wf-lines path.wf-line")) == edges + 1)
+
+    def test_made_launched_followed_stopped(self) -> None:
+        driver = self.driver
+        driver.press(F7)
+        wait_until("the workflows page", lambda: dialog_open(driver, "workflows"))
+        driver.click(driver.find("#workflows .wf-new"))
+        wait_until("the new blueprint saved", self.saved)
+        name = self.editor(".wf-ed-name")
+        driver.clear(name)
+        driver.type_into(name, "Made in e2e")
+
+        self.add_command("echo first-step")
+        self.add_command("sleep 300")
+        self.connect("start", "command")
+        self.connect("command", "command-2")
+        wait_until("no problem left", lambda: driver.script("return document.querySelector('#workflows .wf-banner').hidden"))
+
+        # Moved above the node it comes from: the edge follows it, the place is kept.
+        before = driver.script("return document.querySelector('#workflows .wf-editor .wf-node[data-id=\"command-2\"]').style.top")
+        driver.drag_by(self.editor('.wf-node[data-id="command-2"] .wf-node-title'), 0, -160)
+        wait_until("the node moved", lambda: driver.script("return document.querySelector('#workflows .wf-editor .wf-node[data-id=\"command-2\"]').style.top") != before)
+        wait_until("the blueprint saved", self.saved)
+
+        def written() -> dict[str, Any] | None:
+            found = [one for one in flow_files("blueprints") if one.get("name") == "Made in e2e"]
+            return found[0] if found and len(found[0].get("edges", [])) == 2 else None
+
+        blueprint = wait_until("the blueprint on disk", written)
+        places = {node["id"]: node for node in blueprint["nodes"]}
+        self.assertEqual([(edge["from"], edge["to"]) for edge in blueprint["edges"]], [("start", "command"), ("command", "command-2")])
+        self.assertLess(places["command-2"]["y"], places["command"]["y"], "moved upward")
+        self.assertEqual(places["command"]["command"], "echo first-step")
+        self.assertEqual(len(driver.find_all("#workflows .wf-editor .wf-lines path.wf-line")), 2, "the edges are still drawn")
+
+        # Launched on the project from the editor.
+        driver.click(self.editor(".wf-ed-launch"))
+        wait_until("the launch window", lambda: not driver.script("return document.querySelector('#workflows .wf-launch').hidden"))
+        project = driver.find("#workflows .wf-launch-body input.wf-code")
+        driver.clear(project)
+        driver.type_into(project, PROJECT)
+        driver.click(driver.find("#workflows .wf-launch-go"))
+        wait_until("the launch said", lambda: "launched: run" in driver.text(driver.find("#workflows .wf-message")))
+
+        # The service starts it at its next pass (every 20 s), then the page shows it going.
+        opener = wait_until("the run going", lambda: driver.find("#workflows .wf-running-box button.wf-open"), timeout=60)
+        driver.click(opener)
+        wait_until("the first command done", lambda: "is-done" in node_class(driver, ".wf-runview", "command"), timeout=60)
+        wait_until("the second command running", lambda: "is-running" in node_class(driver, ".wf-runview", "command-2"), timeout=30)
+        driver.click(driver.find('#workflows .wf-runview .wf-node[data-id="command"]'))
+        wait_until("what the first command gave", lambda: "first-step" in driver.text(driver.find("#workflows .wf-run-panel")))
+
+        stop = driver.find("#workflows .wf-rv-stop")
+        driver.click(stop)
+        wait_until("stop asked again", lambda: driver.text(stop) != "stop")
+        driver.click(stop)
+        wait_until("the second command stopped", lambda: "is-stopped" in node_class(driver, ".wf-runview", "command-2"), timeout=60)
+        runs = [run for run in flow_files("runs") if run.get("blueprint", {}).get("name") == "Made in e2e"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["ended"]["end"], "stopped")
+
+        driver.click(driver.find("#workflows .wf-rv-back"))
+        driver.click(driver.find('#workflows .wf-view-tab[data-view="history"]'))
+        row = wait_until("the run in the history", lambda: driver.text(driver.find("#workflows .wf-history-box .wf-row.wf-history:not(.wf-head)")))
+        self.assertIn("Made in e2e", row)
+        self.assertIn("stopped", row)
 
 
 if __name__ == "__main__":
