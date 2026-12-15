@@ -15,6 +15,7 @@ pub mod git;
 mod graph;
 pub mod helper;
 pub mod launch;
+pub mod lock;
 pub mod legacy;
 pub mod notify;
 pub mod opencode;

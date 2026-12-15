@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::{self, File, TryLockError};
+use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -50,7 +50,7 @@ pub fn run() -> io::Result<()> {
     let root = store::root(&data_dir);
     fs::create_dir_all(&root)
         .map_err(|error| io::Error::other(format!("cannot make {}: {error}", root.display())))?;
-    let _lock = lock(&root)?;
+    let _lock = kindric_flows::lock::hold(&root)?;
     for line in import_lines(legacy::import(&data_dir, &|account| agent_of(&paths, account))) {
         eprintln!("kindric flow-service: {line}");
     }
@@ -66,26 +66,6 @@ pub fn run() -> io::Result<()> {
             eprintln!("kindric flow-service: {problem}");
         }
         service.wait(PASS);
-    }
-}
-
-/// Holds `<root>/service.lock` for as long as the file lives.
-fn lock(root: &Path) -> io::Result<File> {
-    let path = root.join("service.lock");
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|error| io::Error::other(format!("cannot open {}: {error}", path.display())))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(io::Error::other(
-            "the service of the workflows runs already: stop it before starting another",
-        )),
-        Err(TryLockError::Error(error)) => {
-            Err(io::Error::other(format!("cannot lock {}: {error}", path.display())))
-        },
     }
 }
 
@@ -527,16 +507,6 @@ mod tests {
         assert_eq!(new_problems(&mut told, vec!["a".into(), "c".into()]), ["c"]);
         assert!(new_problems(&mut told, Vec::new()).is_empty());
         assert_eq!(new_problems(&mut told, vec!["a".into()]), ["a"]);
-    }
-
-    #[test]
-    fn a_second_service_does_not_start() {
-        let folder = Folder::new("lock");
-        let first = lock(&folder.0).expect("first");
-        let error = lock(&folder.0).expect_err("second");
-        assert!(error.to_string().contains("runs already"), "{error}");
-        drop(first);
-        lock(&folder.0).expect("after the first stopped");
     }
 
     #[test]

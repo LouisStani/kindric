@@ -110,14 +110,12 @@ pub fn run(run: &Run, index: usize, context: &Context) -> Done {
                     "a notification cannot show the secret « {name} »"
                 )))
             };
-            // A notification that cannot be shown changes nothing for the run.
-            if let (Ok(title), Ok(body)) = (
-                exec::fill(heading, &fields, &no_secret),
-                exec::fill(body, &fields, &no_secret),
-            ) {
-                let _ = (context.notify)(&title, &body);
-            }
-            Outcome::Gave(BTreeMap::new())
+            // A notification that cannot be shown changes nothing else for the run: it says why.
+            let shown = exec::fill(heading, &fields, &no_secret)
+                .and_then(|title| Ok((title, exec::fill(body, &fields, &no_secret)?)))
+                .and_then(|(title, body)| (context.notify)(&title, &body));
+            let error = shown.err().unwrap_or_default();
+            Outcome::Gave(BTreeMap::from([("error".to_owned(), error)]))
         }
         Kind::Git {
             commit,
@@ -496,6 +494,9 @@ mod tests {
                 self.replies.borrow_mut().remove(0)
             };
             let notify = |title: &str, body: &str| {
+                if title == "unseen" {
+                    return Err("no notification service".to_owned());
+                }
                 self.shown.borrow_mut().push((title.into(), body.into()));
                 Ok(())
             };
@@ -636,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notification_shows_the_values_and_gives_nothing() {
+    fn a_notification_shows_the_values_and_gives_no_error() {
         let notify = node(
             "n",
             Kind::Notify {
@@ -645,8 +646,35 @@ mod tests {
             },
         );
         let world = World::new(Vec::new());
-        assert_eq!(world.run(&run_of(notify, &here())), ended(gave(&[])));
+        assert_eq!(world.run(&run_of(notify, &here())), ended(gave(&[("error", "")])));
         assert_eq!(*world.shown.borrow(), [("Done 7".into(), "topic ".into())]);
+    }
+
+    #[test]
+    fn a_notification_not_shown_gives_why() {
+        let notify = |heading: &str| {
+            node(
+                "n",
+                Kind::Notify {
+                    heading: heading.into(),
+                    body: String::new(),
+                },
+            )
+        };
+        let world = World::new(Vec::new());
+        assert_eq!(
+            world.run(&run_of(notify("unseen"), &here())),
+            ended(gave(&[("error", "no notification service")]))
+        );
+        let Done::Ended {
+            outcome: Outcome::Gave(gives),
+            ..
+        } = world.run(&run_of(notify("{secret.token}"), &here()))
+        else {
+            panic!("ended");
+        };
+        assert!(gives["error"].contains("cannot show the secret « token »"), "{gives:?}");
+        assert!(world.shown.borrow().is_empty());
     }
 
     fn git_node(message: &str) -> Node {

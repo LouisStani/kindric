@@ -5,8 +5,9 @@
 
 import { scheduleText } from "./workflows-board.js";
 
-// Fields every command, API request and Git node gives (COMMAND_GIVES, API_GIVES, GIT_GIVES).
-const FIXED_GIVES = { command: ["exit_code", "output"], api: ["status", "body"], git: ["commit", "branch", "pr_url", "error"] };
+// Fields every command, API request, Git and notification node gives (COMMAND_GIVES, API_GIVES,
+// GIT_GIVES, NOTIFY_GIVES).
+const FIXED_GIVES = { command: ["exit_code", "output"], api: ["status", "body"], git: ["commit", "branch", "pr_url", "error"], notify: ["error"] };
 const SECRET_PREFIX = "secret.";
 
 // The kinds of the « Add a node » list, in its order. Start only while there is none.
