@@ -112,6 +112,11 @@ param(
             return $false
         }
         $flows = Join-Path $BinDir 'kindric-flows.exe'
+        # Back to a version without the service: its start at login would run nothing.
+        if (-not (Test-Path $flows)) {
+            if (Test-OurRun) { Remove-ItemProperty -Path $RunKey -Name $RunName }
+            return $false
+        }
         New-Item -Path $RunKey -Force -ErrorAction SilentlyContinue | Out-Null
         Set-ItemProperty -Path $RunKey -Name $RunName -Value ('"' + $flows + '"')
         if ($env:KINDRIC_NO_SERVICE_START) { return $false }
@@ -143,6 +148,8 @@ param(
                 }
             }
             foreach ($name in $Programs) {
+                # kindric 1.0 has no workflows' service: its archive comes without this program.
+                if ($name -eq 'kindric-flows.exe' -and -not (Test-Path (Join-Path $From $name))) { continue }
                 Copy-Item -Force (Join-Path $From $name) (Join-Path $BinDir $name)
             }
         } catch {

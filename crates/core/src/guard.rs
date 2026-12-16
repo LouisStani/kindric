@@ -2,7 +2,8 @@
 //! tell: changing the environment (packages, tools, virtual environments), writing over a decision
 //! of the memory that already exists, git commands that write, a model server started outside its
 //! systemd unit. Claude Code runs it before each shell command and each file written; its refusal
-//! goes back to the session, which goes on with the rest. Isolated accounts do not get it.
+//! goes back to the session, which goes on with the rest. It is off until the user turns it on
+//! (see `is_on`). Isolated accounts do not get it.
 
 use std::fs;
 use std::io;
@@ -317,6 +318,13 @@ fn is_away(input: &str) -> bool {
     away::default_root().ok().and_then(|root| away::until(&root, &session)).is_some_and(|until| until > away::now())
 }
 
+/// Whether the guard refuses anything: the user turned it on with the file `guard` of
+/// kindric-accounts' configuration folder, or it runs for a workflow's agent node, whose git
+/// belongs to the workflow.
+pub fn is_on(paths: Option<&Paths>, node: bool) -> bool {
+    node || paths.is_some_and(|paths| paths.guard_file().exists())
+}
+
 /// `kindric guard-hook`: reads Claude Code's input and prints the refusal; `node` says it runs for
 /// a workflow's agent node. Nothing that goes wrong may disturb the session: it prints nothing
 /// then, and the tool runs.
@@ -326,6 +334,9 @@ pub fn run_hook(node: bool) {
         return;
     }
     let paths = Paths::from_env().ok();
+    if !is_on(paths.as_ref(), node) {
+        return;
+    }
     let guard = Guard {
         memory: paths.as_ref().and_then(|paths| Memory::default_root_for(paths).ok()),
         home: paths.as_ref().and_then(|paths| paths.home().map(Path::to_path_buf)),
@@ -359,6 +370,19 @@ mod tests {
 
     fn refused(guard: &Guard, command: &str) -> bool {
         guard.refusal(&bash(command)).is_some()
+    }
+
+    #[test]
+    fn the_guard_is_off_until_its_file_is_there_but_for_a_workflows_agent() {
+        let root = scratch("on");
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.clone());
+        assert!(!is_on(Some(&paths), false), "no file");
+        assert!(!is_on(None, false), "no configuration folder");
+        assert!(is_on(Some(&paths), true), "a workflow's agent never writes with git");
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        fs::write(paths.guard_file(), "").unwrap();
+        assert!(is_on(Some(&paths), false));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

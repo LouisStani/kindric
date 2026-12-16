@@ -151,7 +151,7 @@ Other programs can drive kindric-accounts through the commands below. Their outp
 | `groups --json` | `[{"name":"all","closed":false,"members":["default","personal"]},{"name":"work","closed":true,"members":["work"]}]` |
 | `token <name> --print` | The key of a provider account, for Claude Code's `apiKeyHelper`. `no-key` for Ollama without a key. Exit code 1 when a needed key is missing. |
 | `mcp-token <server> [--project <zone>]` | `{"Authorization":"Bearer <token>"}`, for Claude Code's `headersHelper`: the sign-in to the server kindric added to the project, or to all sessions without `--project`, renewed first when it is about to end. Exit code 1 when kindric has no sign-in to it, or the keychain refuses. |
-| `--version` | `kindric-accounts 3.0.0` |
+| `--version` | `kindric-accounts 4.0.0` |
 
 ```json
 [
@@ -362,7 +362,9 @@ kindric shows what your sessions are doing on one page, where you answer their q
 
 ## Guard, in kindric
 
-Some of your rules can be checked by a program instead of being read by the session. kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. It refuses before it runs, and tells the session why and what to do instead:
+The guard keeps git, packages and tools in your hands: the session gives you the command instead of running it. It is off until you make an empty file `guard` in kindric-accounts' configuration folder (`touch ~/.config/kindric-accounts/guard`); remove the file to turn it off. Both apply at once, to the sessions already running too.
+
+kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Once on, it refuses before it runs, and tells the session why and what to do instead:
 
 - a command that changes the environment: pacman, yay or paru installing or removing, pip install, `python -m venv`, uv sync, venv or add, a global npm or yarn package, mise use or install, cargo install, rustup install or add, omarchy pkg add. Their reads pass (`pacman -Q`, `pip list`, `npm install` in a project, `cargo add`).
 - writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`.
@@ -372,6 +374,7 @@ Some of your rules can be checked by a program instead of being read by the sess
 - It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen.
 - An isolated account does not get it: the rules are yours, not those of a closed group.
 - It is added only when the `kindric` in `PATH` knows `guard-hook`.
+- The agents of a [workflow](../../docs/workflows.md) never write with git, whether the guard is on or not: a node of the workflow does.
 - A Codex account gets it too, in its `hooks.json`: Codex gives its shell commands to PreToolUse as `Bash`. Its edits through `apply_patch` are not seen.
 
 ## Artifacts, in kindric
