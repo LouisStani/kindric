@@ -13,6 +13,7 @@ import { AtlasWindow } from "./atlas.js";
 import { expiresWithin, inHowLong, shortly, timeLeft } from "./expiry.js";
 import { Overview } from "./overview.js";
 import { inBar, summaryOf } from "./overview-board.js";
+import { ChipTip } from "./chip-tip.js";
 import { chipState, dotSign, stateWords, tabMark } from "./chips.js";
 import { pickerItems } from "./picker.js";
 import { HistoryWindow } from "./history.js";
@@ -39,6 +40,7 @@ let currentTheme = "ink";
 let customColors = null;
 const picker = { rows: [], selected: 0, query: 0 };
 const typing = new Typing();
+const chipTip = new ChipTip(document.getElementById("tip"), fillTip);
 // Counts the sessions opened: an opening that waited gives way to a later one.
 let openings = 0;
 // `lasting`: a notice that stays until the settings are opened (a login to renew).
@@ -148,13 +150,11 @@ function chip(session, index) {
   }
   if (panes.shows(session)) item.classList.add("open");
   item.addEventListener("click", () => traced("chip click", () => openSession(session)));
-  item.addEventListener("mouseenter", () => showTip(session, item));
-  item.addEventListener("mouseleave", hideTip);
+  chipTip.add(item, session);
   return item;
 }
 
-function showTip(session, item) {
-  const tip = document.getElementById("tip");
+function fillTip(session, tip) {
   const state = [stateWords(session)];
   if (session.isolated) state.push("isolated");
   if (awayNow(session)) state.push(`away until ${clockOf(session.away_until)}`);
@@ -167,15 +167,6 @@ function showTip(session, item) {
     element("div", "", `${session.short_id ?? "another terminal"}${unread}`),
   );
   if (session.progress) tip.append(element("div", "progress", session.progress));
-  // Shown before it is placed: a hidden element has no width.
-  tip.hidden = false;
-  const box = item.getBoundingClientRect();
-  tip.style.left = `${Math.max(Math.min(box.left, window.innerWidth - tip.offsetWidth - 8), 8)}px`;
-  tip.style.top = `${box.bottom + 6}px`;
-}
-
-function hideTip() {
-  document.getElementById("tip").hidden = true;
 }
 
 // Chips that do not fit are hidden from the end, where the sessions that need you least
@@ -205,7 +196,6 @@ function fitChips() {
 
 function renderChips(view) {
   const chips = document.getElementById("chips");
-  hideTip();
   const sessions = barSessions();
   const overview = Boolean(panes.state?.overview);
   if (overview) {
@@ -221,6 +211,7 @@ function renderChips(view) {
     chips.replaceChildren(...sessions.map(chip), more);
   }
   fitChips();
+  chipTip.redraw();
 }
 
 function render(view) {
