@@ -4,6 +4,10 @@
 //! only in a project the account trusts. The link stays out of git through `.git/info/exclude`.
 //! Every Codex account working in the folder reads it: it is laid only when every one of them is
 //! admitted by the zone, as the memory admits readers.
+//!
+//! The same file carries the sandbox of the project while it is on (see `sandbox`), whoever reads
+//! it: it holds no secret. Codex reads nothing above the root of the repository, so a project whose
+//! folder is above gets a second link, at that root, with the sandbox alone.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,9 +22,12 @@ use crate::memory::{Holder, Memory, Reader};
 use crate::paths::Paths;
 use crate::projects;
 use crate::registry;
+use crate::sandbox::{self, Sandbox};
 
 /// In kindric's data: one `<zone>.toml` per zone given to Codex.
 const BUILT_DIR: &str = "codex-projects";
+/// In kindric's data: one `<zone>.toml` per sandboxed zone with a repository below its folder.
+const SANDBOX_DIR: &str = "codex-sandbox";
 const CODEX_DIR: &str = ".codex";
 const CONFIG_FILE: &str = "config.toml";
 
@@ -49,23 +56,72 @@ pub fn links(paths: &Paths, directory: &Path) -> (bool, Vec<String>) {
     let built = data_dir.join(BUILT_DIR);
     let mut laid = false;
     for holder in &holders {
+        let sandbox = sandbox_for_codex(paths, &memory, holder, &codex_accounts, &mut warnings);
         let servers = servers_for_codex(paths, holder, &codex_accounts, &taken, &mut warnings);
+        // The sandbox first: what follows a table of TOML belongs to it.
+        let text = [sandbox.map(|sandbox| sandbox.codex_config()), servers].into_iter().flatten().reduce(|text, more| text + &more);
         let built_file = built.join(format!("{}.toml", holder.zone));
-        match place_link(&holder.folder, CODEX_DIR, CONFIG_FILE, &built_file, servers.as_deref()) {
+        match place_link(&holder.folder, CODEX_DIR, CONFIG_FILE, &built_file, text.as_deref()) {
             Ok(Placed::Laid(problems)) => {
                 laid = true;
                 warnings.extend(problems);
             },
             Ok(Placed::Absent) => {},
             Ok(Placed::NotOurs(path)) => warnings.push(format!(
-                "MCP servers of the project {} not given to Codex: {} exists and was not written by kindric",
+                "MCP servers and sandbox of the project {} not given to Codex: {} exists and was not written by kindric",
                 holder.zone,
                 path.display()
             )),
-            Err(error) => warnings.push(format!("MCP servers of the project {} not given to Codex: {error}", holder.zone)),
+            Err(error) => warnings.push(format!("MCP servers and sandbox of the project {} not given to Codex: {error}", holder.zone)),
         }
     }
+    if let Some(deepest) = holders.first() {
+        let sandbox = sandbox_for_codex(paths, &memory, deepest, &codex_accounts, &mut Vec::new());
+        laid |= sandbox_at_the_root(deepest, directory, &data_dir.join(SANDBOX_DIR), sandbox.as_ref(), &mut warnings);
+    }
     (laid, warnings)
+}
+
+/// The sandbox of the zone of `holder`, when it is on and a Codex account would read it. Every one
+/// of them reads the same file: the notes of the zone are writable only when it admits them all.
+/// Windows: Codex's sandbox there is not checked yet.
+fn sandbox_for_codex(
+    paths: &Paths,
+    memory: &Memory,
+    holder: &Holder,
+    codex_accounts: &[(String, bool)],
+    warnings: &mut Vec<String>,
+) -> Option<Sandbox> {
+    if codex_accounts.is_empty() || cfg!(windows) {
+        return None;
+    }
+    sandbox::of_zone(paths, memory, &holder.zone, refused(holder, codex_accounts).is_empty()).unwrap_or_else(|error| {
+        warnings.push(format!("sandbox of the project {} not given to Codex: {error}", holder.zone));
+        None
+    })
+}
+
+/// Links `sandbox` at the root Codex reads from for a session in `directory` (its repository, else
+/// the folder itself) when the folder of `holder` is above it; without a sandbox, takes the link
+/// back. Returns whether it is in place.
+fn sandbox_at_the_root(holder: &Holder, directory: &Path, built: &Path, sandbox: Option<&Sandbox>, warnings: &mut Vec<String>) -> bool {
+    let root = git_root(directory).map_or_else(|| directory.to_path_buf(), |(root, _)| root);
+    if holder.folder.starts_with(&root) {
+        return false;
+    }
+    let text = sandbox.map(Sandbox::codex_config);
+    let failed = |reason: String| format!("sandbox of the project {} not given to Codex: {reason}", holder.zone);
+    match place_link(&root, CODEX_DIR, CONFIG_FILE, &built.join(format!("{}.toml", holder.zone)), text.as_deref()) {
+        Ok(Placed::Laid(problems)) => {
+            warnings.extend(problems);
+            return true;
+        },
+        // Without a sandbox to give, the user's own file is nobody's problem.
+        Ok(Placed::NotOurs(path)) if text.is_some() => warnings.push(failed(format!("{} exists and was not written by kindric", path.display()))),
+        Ok(_) => {},
+        Err(error) => warnings.push(failed(error.to_string())),
+    }
+    false
 }
 
 /// The accounts that run one of `agents`, each with whether it is in a closed group.
@@ -284,7 +340,7 @@ pub(crate) fn git_root(dir: &Path) -> Option<(PathBuf, PathBuf)> {
 
 /// The folder git keeps `info/exclude` in: `.git`, or for a worktree the common folder its
 /// `.git` file leads to. Read from the files, no git command.
-fn common_git_dir(root: &Path, dot_git: &Path) -> io::Result<PathBuf> {
+pub(crate) fn common_git_dir(root: &Path, dot_git: &Path) -> io::Result<PathBuf> {
     if dot_git.is_dir() {
         return Ok(dot_git.to_path_buf());
     }
@@ -616,6 +672,77 @@ mod tests {
         assert!(!laid);
         assert!(warnings[0].starts_with("MCP servers of the project api not given to Codex: cannot read which servers"), "{warnings:?}");
         assert!(fs::symlink_metadata(link(&root)).is_err(), "the link laid before is taken back");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sandbox_goes_before_the_servers_and_leaves_with_its_switch() {
+        let (root, paths) = setup("sandbox", &["cx"]);
+        servers(&paths, "api", ECHO);
+        sandbox::set(&paths, "api", true).unwrap();
+        let inside = root.join("home/repo/api/src");
+        let (laid, warnings) = links(&paths, &inside);
+        assert!(laid && warnings.is_empty(), "{warnings:?}");
+        let config = |file: PathBuf| toml::from_str::<toml::Table>(&fs::read_to_string(file).unwrap()).unwrap();
+        let read = config(link(&root));
+        assert_eq!(read["sandbox_mode"].as_str(), Some("workspace-write"));
+        assert!(read["mcp_servers"].get("echo").is_some());
+        assert!(!root.join("home/repo/.codex").exists(), "the folder of the zone is in the repository: one link is enough");
+
+        servers(&paths, "api", "{}");
+        assert!(links(&paths, &inside).0, "the sandbox alone");
+        assert!(config(link(&root)).get("mcp_servers").is_none());
+        sandbox::set(&paths, "api", false).unwrap();
+        assert_eq!(links(&paths, &inside), (false, Vec::new()));
+        assert!(!root.join("home/repo/api/.codex").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_below_the_folder_of_the_zone_gets_the_sandbox_alone() {
+        let (root, paths) = setup("sandbox-above", &["cx"]);
+        zone(&root, "all", "directory: ~/all");
+        servers(&paths, "all", ECHO);
+        let repository = root.join("home/all/game");
+        fs::create_dir_all(repository.join(".git/info")).unwrap();
+        fs::create_dir_all(repository.join("src")).unwrap();
+        let link = repository.join(".codex/config.toml");
+        links(&paths, &repository.join("src"));
+        assert!(!repository.join(".codex").exists(), "nothing while the sandbox is off");
+
+        sandbox::set(&paths, "all", true).unwrap();
+        let (laid, warnings) = links(&paths, &repository.join("src"));
+        assert!(laid && warnings.is_empty(), "{warnings:?}");
+        let text = fs::read_to_string(&link).unwrap();
+        assert!(text.contains("workspace-write") && !text.contains("mcp_servers"), "{text}");
+        assert_eq!(fs::read_to_string(repository.join(".git/info/exclude")).unwrap(), "/.codex/config.toml\n");
+        sandbox::set(&paths, "all", false).unwrap();
+        links(&paths, &repository);
+        assert!(!repository.join(".codex").exists());
+
+        write(&link, "model = \"mine\"\n");
+        assert!(links(&paths, &repository).1.is_empty(), "the user's file is not a problem while the sandbox is off");
+        sandbox::set(&paths, "all", true).unwrap();
+        let (_, warnings) = links(&paths, &repository);
+        assert!(warnings[0].contains("was not written by kindric"), "{warnings:?}");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "model = \"mine\"\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_notes_of_a_zone_are_not_opened_to_an_account_it_does_not_admit() {
+        let (root, paths) = setup("sandbox-notes", &["cx", "work"]);
+        sandbox::set(&paths, "api", true).unwrap();
+        let notes = root.join("home/.kindric/memory/projets/api").to_string_lossy().into_owned();
+        links(&paths, &root.join("home/repo/api"));
+        assert!(fs::read_to_string(link(&root)).unwrap().contains(&notes));
+        zone(&root, "api", "directory: ~/repo/api\naccounts: work");
+        links(&paths, &root.join("home/repo/api"));
+        let text = fs::read_to_string(link(&root)).unwrap();
+        assert!(text.contains("workspace-write") && !text.contains(&notes), "{text}");
         fs::remove_dir_all(root).unwrap();
     }
 

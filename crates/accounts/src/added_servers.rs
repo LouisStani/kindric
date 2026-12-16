@@ -116,7 +116,7 @@ fn read_file(file: &Path) -> Result<Added> {
     serde_json::from_str(&text).map_err(|error| crate::Error(format!("{} is not what kindric writes ({error}): fix it or delete it", file.display())))
 }
 
-fn known_zone(paths: &Paths, zone: &str) -> Result<()> {
+pub(crate) fn known_zone(paths: &Paths, zone: &str) -> Result<()> {
     let names = Memory::default_root_for(paths).ok().map(Memory::at).filter(Memory::exists).map(|memory| memory.zone_names()).transpose();
     let names = names.map_err(|error| crate::Error(format!("cannot read the projects of the memory: {error}")))?.unwrap_or_default();
     if names.iter().any(|name| name == zone) { Ok(()) } else { fail(format!("no project {zone} in the memory")) }

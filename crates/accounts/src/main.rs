@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use kindric_accounts::agent::{self, Agent};
 use kindric_accounts::provider::{self, Kind, Provider};
-use kindric_accounts::{Error, Paths, Result, account, groups, injection, launch, mcp, registry, secrets, status, usage};
+use kindric_accounts::{Error, Paths, Result, account, groups, injection, launch, mcp, opencode_sandbox, registry, sandbox, secrets, status, usage};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -37,6 +37,9 @@ Usage:
   kindric-accounts group close|open <group>
                                      close a group (members share nothing with the others) or open it
   kindric-accounts statusline        status line of the sessions it starts (reads Claude Code's input)
+  kindric-accounts sandbox-hook      keeps a session of a sandboxed project in it (reads Claude Code's input)
+  kindric-accounts sandbox-shell <account> <directory> <args>
+                                     runs a command of an OpenCode session in the project's sandbox
   kindric-accounts mcp-token <server> [--project <zone>]
                                      header with the token of an MCP server kindric signed in to
   kindric-accounts --version         print the version
@@ -485,6 +488,46 @@ fn cmd_statusline(paths: &Paths) -> Result<Exit> {
     }
 }
 
+/// Run by Claude Code in a session of a sandboxed project: when it starts, and before a tool writes
+/// a file.
+fn cmd_sandbox_hook(paths: &Paths) -> Result<Exit> {
+    let mut input = Vec::new();
+    let input = match io::stdin().read_to_end(&mut input) {
+        Ok(_) => String::from_utf8_lossy(&input).into_owned(),
+        Err(error) => format!("not read: {error}"),
+    };
+    let (settings, job) = (std::env::var_os(sandbox::FILE_VARIABLE), std::env::var_os("CLAUDE_JOB_DIR"));
+    if let Some(answer) = sandbox::hook_answer(paths, &input, settings.as_deref(), job.as_deref()) {
+        println!("{answer}");
+    }
+    Ok(Exit::Success)
+}
+
+/// Run by the plugin of an OpenCode account: to ask what holds a folder, and as the shell of the
+/// commands of a sandboxed project. A command that cannot be sandboxed does not run.
+fn cmd_sandbox_shell(paths: &Paths, args: &[OsString]) -> Result<Exit> {
+    let mut command = match opencode_sandbox::asked(paths, args)? {
+        opencode_sandbox::Asked::Answer(answer) => {
+            println!("{answer}");
+            return Ok(Exit::Success);
+        },
+        opencode_sandbox::Asked::Run(command) => command,
+    };
+    let error = replace_process(&mut command);
+    Err(Error(format!("the command did not run, its sandbox does not start ({}): {error}", command.get_program().to_string_lossy())))
+}
+
+/// Becomes `command`: OpenCode stops a command by its process. Returns only when it cannot.
+#[cfg(unix)]
+fn replace_process(command: &mut std::process::Command) -> io::Error {
+    std::os::unix::process::CommandExt::exec(command)
+}
+
+#[cfg(not(unix))]
+fn replace_process(_command: &mut std::process::Command) -> io::Error {
+    io::Error::from(io::ErrorKind::Unsupported)
+}
+
 fn dispatch(args: &[String], raw_args: &[OsString]) -> Result<Exit> {
     let command = args.first().map(String::as_str).unwrap_or("");
     match command {
@@ -515,6 +558,8 @@ fn dispatch(args: &[String], raw_args: &[OsString]) -> Result<Exit> {
         ("groups", _) => cmd_groups(&paths, &args[1..]),
         ("group", _) => cmd_group(&paths, &args[1..]),
         (usage::SUBCOMMAND, _) => cmd_statusline(&paths),
+        (sandbox::SUBCOMMAND, _) => cmd_sandbox_hook(&paths),
+        (opencode_sandbox::SUBCOMMAND, _) => cmd_sandbox_shell(&paths, &raw_args[1..]),
         ("mcp-token", _) => cmd_mcp_token(&args[1..]),
         _ => Ok(Exit::Usage),
     }

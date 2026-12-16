@@ -123,6 +123,8 @@ Or just run `kindric-accounts` to open the menu. It shows whether each account i
 | `kindric-accounts group close <group>` | Closes a group: its members are kept apart from the other accounts. Refused while one of them is in another group. |
 | `kindric-accounts group open <group>` | Opens a closed group again. |
 | `kindric-accounts statusline` | The status line of the sessions it starts. Claude Code runs it; it notes how much of its limits the account used, then shows your own status line. See [Usage of the limits](#usage-of-the-limits). |
+| `kindric-accounts sandbox-hook` | Keeps a session of a sandboxed project in it. Claude Code runs it; see [Sandbox of a project](#sandbox-of-a-project). |
+| `kindric-accounts sandbox-shell` | Runs a shell command of an OpenCode session in the sandbox of its project. The plugin kindric gives OpenCode runs it; see [Sandbox of a project](#sandbox-of-a-project). |
 | `kindric-accounts mcp-token <server> [--project <zone>]` | The header with the token of an MCP server kindric signed in to. Claude Code runs it; see [Projects](#projects). |
 | `kindric-accounts --version` | Prints the installed version. |
 
@@ -198,6 +200,7 @@ Each account gets its own `CLAUDE_CONFIG_DIR`.
 | The user away, in kindric | Hooks added to the same `.shared-settings/<name>.json`, see below |
 | The overview and the artifacts of kindric | Hooks added to the same `.shared-settings/<name>.json`, see below |
 | The memory of kindric | `CLAUDE.md` and `AGENTS.md` written in the project, the rest passed with `--append-system-prompt-file` and `--plugin-dir`, see [Memory of kindric](#memory-of-kindric) |
+| Sandbox of a project | On while `~/.config/kindric-accounts/projects/<zone>/sandbox` exists; the settings with the sandbox are in `.shared-settings/sandbox/<name>/<zone>.json`, see [Sandbox of a project](#sandbox-of-a-project) |
 | Claude Code theme of the sessions kindric starts | A copy of that file with `"theme": "custom:<theme>"`, `.shared-settings/<name>.<theme>.json`; `run` never writes it |
 
 Links are checked on every launch. On Linux and macOS, account directories use `700` permissions and the account list uses `600`.
@@ -434,6 +437,53 @@ A session of Codex or OpenCode receives the skills of the projects: kindric link
 The plugins of a project (`plugins/<plugin>/`) give Codex and OpenCode their skills, agents and MCP servers, after the project's own and in the order of their folders: the first of a name wins, and one left out says so at launch. A plugin's servers are those of its `.mcp.json` and of `mcpServers` in its `.claude-plugin/plugin.json`, written there or as the paths of files inside the plugin; `${CLAUDE_PLUGIN_ROOT}` is the plugin's folder. They go the same way as the project's own. The rest of a plugin (hooks, commands, output styles) is for Claude Code only.
 
 The plugins of all sessions (`global/plugins/<plugin>/`) give every Codex and OpenCode account their skills and agents, at each launch. Their skills are linked in the account's own `skills/` (`<account>/skills/` for Codex, after those of `~/.codex/skills`; `config/opencode/skills/` for OpenCode), the first of a name winning. Their agents come after those of `global/agents/` and go the way the agents of all sessions go. Their MCP servers go in the account's own configuration, which serves every folder: for Codex, declared through Codex (`config/batchWrite`) and remembered in `.kindric-mcp`, so that one leaving the plugins is taken out at the next launch; a server the account declares itself under the same name keeps its place, and a project's server of that name then gives way, as Codex would mix the two. For OpenCode, written in the account's `opencode.json` beside kindric's own server while that file is kindric-accounts' (`.kindric-global-servers` remembers them); a project's `opencode.json` with a server of the same name wins in its folder, as OpenCode reads it over the account's. The MCP servers kindric added to all sessions from the registry (`global/.kindric-mcp.json`) go the same way, before those of the plugins; adding one is refused when a plugin of all sessions has a server of that name.
+
+### Sandbox of a project
+
+While the file `~/.config/kindric-accounts/projects/<zone>/sandbox` exists, the sessions started in the folders of that zone write only in the project. Off by default; the switch is in kindric's window (`F5`, **projects**). The deepest zone of the folder decides.
+
+They may write in:
+
+- the folders of the zone, and the zone's notes in kindric's memory;
+- the temporary folder;
+- the caches of build tools that exist: `~/.cache`, cargo's folder (not its programs nor its settings), npm, Gradle, Bun, pnpm, Go;
+- the two folders of kindric behind `kindric ask` and `kindric away`.
+
+Reading and the network stay open, all domains included, unless your own settings of Claude Code set `network.strictAllowlist`. A session that the sandbox stops gives you the command to run.
+
+| | Claude Code | Codex | OpenCode |
+|---|---|---|---|
+| Shell commands | its own sandbox (`bubblewrap` and `socat` on Linux, built in on macOS) | its own sandbox | `bubblewrap` on Linux, `sandbox-exec` on macOS, run by kindric |
+| File tools | a hook, `kindric-accounts sandbox-hook` | its own sandbox | a plugin of kindric's |
+| A change of the switch acts | on the next new session | on the next new session | at once, open sessions included |
+| Without a working sandbox | Claude Code does not start | Codex decides | no session starts |
+| Windows | file tools only | not held | not held |
+
+What runs outside the sandbox later is refused too: `.git/config`, `.git/hooks` and the configurations of the agents (each agent keeps at least its own).
+
+Claude Code:
+
+- The settings of the sandbox are added to yours in a single file, since Claude Code reads only the last `--settings`. A `--settings` you pass yourself replaces it, sandbox included.
+
+Codex:
+
+- The sandbox goes in the `.codex/config.toml` kindric links for the MCP servers of the project, since Codex forgets the sandbox a session was started with when its daemon starts again. kindric also links one at the root of the repository of the zone. `kindric-accounts run` gives the sandbox as options as well.
+- A session Codex would start without a sandbox is refused: the case of a `.codex/config.toml` of yours in the place of kindric's, which kindric does not change. In a project the account does not trust, Codex reads neither file and starts the session read-only.
+- Codex asks you when a command needs more. A command you allow runs outside the sandbox.
+- Every Codex account working in the folder reads these files. A zone whose sandbox is on also holds the zones inside it.
+- Codex keeps `.git`, `.codex` and `.agents` by itself, but a command can change the project's `.claude/settings.json`.
+
+OpenCode:
+
+- kindric writes a plugin in the folder of each account (`kindric-sandbox/`) and gives it to OpenCode through `OPENCODE_CONFIG_CONTENT`, which OpenCode reads after the files of the project: none of them can remove the plugin. Yours, if you set that variable, is kept. The plugin asks `kindric-accounts sandbox-shell` before each change of a file and each command; when that fails, the change or the command does not run.
+- A service started before kindric had the plugin does not hold its sessions: none starts in a sandboxed project until `kindric-accounts run <account> service restart`.
+- What OpenCode starts itself runs outside the sandbox: formatters, language servers, MCP servers, plugins. The file tools cannot change the configurations that name them, and a command cannot change one that exists, but a command can create an `opencode.json`, an `.opencode` or a `.codex` where there is none.
+
+Good to know:
+
+- A zone whose folder is your home folder leaves the whole home writable.
+- MCP servers run outside the sandbox, and the sockets of the system stay reachable: it guards against mistakes, not against hostile code.
+- A closed group keeps its own sandbox, and this switch changes nothing for its accounts.
 
 ## Groups
 

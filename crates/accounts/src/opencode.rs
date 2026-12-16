@@ -22,6 +22,7 @@ use crate::agent::{self, Agent};
 use crate::error::{Error, Result, fail};
 use crate::files;
 use crate::launch;
+use crate::opencode_sandbox;
 use crate::paths::Paths;
 use crate::registry;
 use crate::shared;
@@ -53,7 +54,11 @@ const MISE_DIRS: [(&str, &str, &[&str]); 4] = [
     ("MISE_CACHE_DIR", "XDG_CACHE_HOME", &[".cache"]),
 ];
 
-/// Where the user's own value of an XDG variable travels to `kindric-shell`.
+/// A configuration OpenCode reads after those of the project and the account, which cannot undo it:
+/// it loads the plugin of the sandbox (see `opencode_sandbox`). Checked on OpenCode 2.5.1.
+pub const CONTENT_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// Where the user's own value of a variable changed for OpenCode travels to `kindric-shell`.
 const USER_PREFIX: &str = "KINDRIC_USER_";
 
 /// The shell OpenCode runs the commands of the account's sessions with.
@@ -101,13 +106,23 @@ pub fn command(opencode: &Path, dir: &Path) -> Command {
     command_from(opencode, dir, std::env::vars_os())
 }
 
+/// The variables changed for OpenCode, which its commands get back as the user had them.
+fn changed_variables() -> impl Iterator<Item = &'static str> {
+    XDG.into_iter().map(|(variable, _)| variable).chain([CONTENT_VARIABLE])
+}
+
 /// `opencode` for the account in `dir`, from the environment `env`: the account's XDG
-/// directories, the user's own kept for `kindric-shell`, the keys and session variables removed.
+/// directories and the plugin of the sandbox, the user's own values kept for `kindric-shell`, the
+/// keys and session variables removed.
 fn command_from(opencode: &Path, dir: &Path, env: impl Iterator<Item = (OsString, OsString)>) -> Command {
     let env: Vec<(OsString, OsString)> = env.collect();
     let mut command = Command::new(opencode);
     for (variable, folder) in mise_dirs(&env) {
         command.env(variable, folder);
+    }
+    let content = env.iter().find(|(name, _)| name == CONTENT_VARIABLE).map(|(_, value)| value.clone());
+    if let Some(content) = opencode_sandbox::config_content(dir, content.as_deref()) {
+        command.env(CONTENT_VARIABLE, content);
     }
     for (name, value) in env {
         let Some(text) = name.to_str() else {
@@ -116,7 +131,7 @@ fn command_from(opencode: &Path, dir: &Path, env: impl Iterator<Item = (OsString
         if STRIPPED_ENV.contains(&text) || text.starts_with(STRIPPED_PREFIX) || text.starts_with(USER_PREFIX) {
             command.env_remove(&name);
         }
-        if XDG.iter().any(|(variable, _)| *variable == text) {
+        if changed_variables().any(|variable| variable == text) {
             command.env(format!("{USER_PREFIX}{text}"), &value);
         }
     }
@@ -139,20 +154,27 @@ fn mise_dirs(env: &[(OsString, OsString)]) -> Vec<(&'static str, PathBuf)> {
         .collect()
 }
 
-/// The text of `kindric-shell`: each XDG variable back to the user's value, or unset when they had
-/// none, then the user's shell with what OpenCode gave (`-c <command>`).
+/// The text of `kindric-shell`: the user's own variables back, then their shell with what OpenCode
+/// gave (`-c <command>`).
 fn shell_script() -> String {
-    let mut script = format!(
+    format!(
         "#!/bin/sh\n{SHELL_MARK}: OpenCode runs the commands of this account's sessions with it.\n\
-         # It gives them the user's own XDG directories back, then runs the user's shell.\n"
-    );
-    for (variable, _) in XDG {
+         # It gives them the user's own XDG directories back, then runs the user's shell.\n\
+         {}exec \"${{SHELL:-/bin/sh}}\" \"$@\"\n",
+        user_variables()
+    )
+}
+
+/// Lines of `sh` that give each variable changed for OpenCode the user's value back, or unset it
+/// when they had none.
+pub(crate) fn user_variables() -> String {
+    let mut script = String::new();
+    for variable in changed_variables() {
         script.push_str(&format!(
             "if [ -n \"${{{USER_PREFIX}{variable}+set}}\" ]; then export {variable}=\"${USER_PREFIX}{variable}\"; else unset {variable}; fi\n\
              unset {USER_PREFIX}{variable}\n"
         ));
     }
-    script.push_str("exec \"${SHELL:-/bin/sh}\" \"$@\"\n");
     script
 }
 
@@ -180,13 +202,13 @@ fn write_shell(dir: &Path) -> Result<Option<String>> {
 }
 
 #[cfg(unix)]
-fn make_executable(file: &Path) -> Result<()> {
+pub(crate) fn make_executable(file: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(file, fs::Permissions::from_mode(0o700)).map_err(|error| Error(format!("cannot make {} executable: {error}", file.display())))
 }
 
 #[cfg(not(unix))]
-fn make_executable(_file: &Path) -> Result<()> {
+pub(crate) fn make_executable(_file: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -199,7 +221,7 @@ pub fn config_dir(dir: &Path) -> PathBuf {
 const MESSAGES_SERVER: &str = "kindric";
 
 /// `text` as one word of `sh`, fish or zsh, between single quotes.
-fn shell_word(text: &str) -> String {
+pub(crate) fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -362,6 +384,7 @@ pub fn prepare(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
     let (global, problems) = opencode_servers(&global);
     warnings.extend(problems);
     warnings.extend([write_shell(dir)?, write_config(dir, server.as_ref(), &global)?].into_iter().flatten());
+    opencode_sandbox::write_plugin(paths, dir, &name)?;
     warnings.extend(link_global_skills(paths, dir)?);
     if let Some(root) = paths.opencode_root() {
         warnings.extend(shared::link_entries(&root, &config_dir(dir), &SHARED_ENTRIES)?);

@@ -732,6 +732,12 @@ pub fn projects() -> io::Result<Vec<ProjectView>> {
     Ok(kindric_accounts::effective::projects(&paths))
 }
 
+/// Turns the sandbox of the project `zone` on or off.
+pub fn set_project_sandbox(zone: &str, on: bool) -> io::Result<()> {
+    let paths = Paths::from_env().map_err(library_error)?;
+    kindric_accounts::sandbox::switch_project(&paths, zone, on).map_err(library_error)
+}
+
 /// What `name` runs: Claude Code for the implicit `default`, and for an account whose agent cannot
 /// be read.
 pub fn agent_of(name: &str) -> Agent {

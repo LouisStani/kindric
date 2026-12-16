@@ -86,6 +86,16 @@ export function projectBadges(project) {
   return badges;
 }
 
+// What the sandbox of a project does to its sessions, under its switch. `windows`: what is not held
+// there is said too.
+export function sandboxNote(on, windows) {
+  if (!on) return "kindric does not limit where its sessions write.";
+  if (windows) {
+    return "Its sessions of Claude Code change files only in the project, from the next new session. On Windows, shell commands are not held, nor are Codex and OpenCode.";
+  }
+  return "Its sessions write only in the project: from the next new session for Claude Code and Codex, at once for OpenCode. When something is refused, the session gives you the command to run.";
+}
+
 // Why Codex and OpenCode get nothing of a project although it gives something, if that is so:
 // the reason of the first item every one of them is refused.
 export function linkWarning(project) {

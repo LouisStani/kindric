@@ -9,7 +9,7 @@ use kindric_accounts::agent::Agent;
 use kindric_accounts::injection;
 use kindric_accounts::memory::Memory;
 use kindric_accounts::paths::expand_home;
-use kindric_accounts::{Paths, codex, codex_project, isolation, launch, mcp, opencode as opencode_account, opencode_project, project_agents, project_skills, projects, registry};
+use kindric_accounts::{Paths, codex, codex_project, isolation, launch, mcp, opencode as opencode_account, opencode_project, opencode_sandbox, project_agents, project_skills, projects, registry, sandbox};
 
 use crate::accounts;
 use crate::opencode;
@@ -128,7 +128,9 @@ fn launch_codex(paths: &Paths, request: &Request) -> Result<Launched, String> {
         warnings.extend(codex::project_trust_warning(&codex, &dir, &request.account, &request.directory));
     }
     codex::ensure_daemon(&codex, &dir).map_err(failed)?;
-    let short_id = codex::start_session(&dir, &request.directory, &request.name).map_err(failed)?;
+    let sandboxed = sandbox::for_session(paths, &request.account, &request.directory).map_err(library_error)?.is_some();
+    let started = codex::start_session(&dir, &request.directory, &request.name, sandboxed);
+    let short_id = started.map_err(|error| [vec![failed(error)], warnings.clone()].concat().join("\n"))?;
     Ok(Launched { short_id, warnings })
 }
 
@@ -146,6 +148,7 @@ fn launch_opencode(paths: &Paths, request: &Request) -> Result<Launched, String>
     warnings.extend(project_agents::global_links(paths, &request.account, Agent::OpenCode, &request.directory));
     warnings.extend(opencode_project::links(paths, &request.directory));
     let service = opencode::ensure_service(&dir).map_err(failed)?;
+    opencode_sandbox::check(paths, &request.account, &request.directory).map_err(library_error)?;
     let short_id = service.create(&request.directory, &request.name).map_err(failed)?;
     Ok(Launched { short_id, warnings })
 }
@@ -192,10 +195,11 @@ pub fn launch(request: &Request, theme: Option<&str>) -> Result<Launched, String
     Ok(Launched { short_id, warnings })
 }
 
-/// The options of the implicit `default`: its rules when it is isolated, the theme when one is
-/// given, in one `--settings` file. Claude Code adds these settings to the ones it reads there. A
-/// `--bg` launch opens a conversation, so its rules of `global/` come too.
-fn default_settings(paths: &Paths, theme: Option<&str>) -> Result<(Vec<OsString>, Vec<String>), String> {
+/// The options of the implicit `default` in `directory`: its rules when it is isolated, the theme
+/// when one is given, the sandbox of the project when it is on, in one `--settings` file. Claude
+/// Code adds these settings to the ones it reads there. A `--bg` launch opens a conversation, so
+/// its rules of `global/` come too.
+fn default_settings(paths: &Paths, theme: Option<&str>, directory: &Path) -> Result<(Vec<OsString>, Vec<String>), String> {
     let mut isolated = isolation::prepare_settings(paths, registry::DEFAULT_ACCOUNT).map_err(library_error)?;
     let mut warnings = isolated.as_ref().map(|settings| settings.warnings.clone()).unwrap_or_default();
     let mut themed = None;
@@ -205,6 +209,9 @@ fn default_settings(paths: &Paths, theme: Option<&str>) -> Result<(Vec<OsString>
             Ok(file) => themed = Some(file),
             Err(error) => warnings.push(format!("theme {theme} not given to the session: {error}")),
         }
+    }
+    if let Some(sandbox) = sandbox::for_session(paths, registry::DEFAULT_ACCOUNT, directory).map_err(library_error)? {
+        themed = Some(sandbox::write_settings(paths, registry::DEFAULT_ACCOUNT, themed.as_deref(), &sandbox).map_err(library_error)?);
     }
     let args = match (isolated.as_mut(), themed) {
         (Some(settings), Some(file)) => {
@@ -222,7 +229,7 @@ fn default_settings(paths: &Paths, theme: Option<&str>) -> Result<(Vec<OsString>
 /// servers there, so only the environment is cleaned.
 fn launch_default(paths: &Paths, request: &Request, theme: Option<&str>) -> Result<Launched, String> {
     let claude = launch::require_claude().map_err(library_error)?;
-    let (settings, settings_warnings) = default_settings(paths, theme)?;
+    let (settings, settings_warnings) = default_settings(paths, theme, &request.directory)?;
     let mut command = Command::new(claude);
     for variable in accounts::default_removed_env() {
         command.env_remove(variable);
@@ -253,9 +260,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("kindric-default-settings-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let paths = Paths::from_roots(root.join("config"), root.join("data"), root.clone());
-        assert_eq!(default_settings(&paths, None).unwrap(), (Vec::new(), Vec::new()));
+        assert_eq!(default_settings(&paths, None, &root).unwrap(), (Vec::new(), Vec::new()));
         close_default(&paths);
-        let (args, warnings) = default_settings(&paths, None).unwrap();
+        let (args, warnings) = default_settings(&paths, None, &root).unwrap();
         let file = paths.shared_settings_file(registry::DEFAULT_ACCOUNT);
         assert_eq!(args, [OsString::from("--settings"), file.clone().into_os_string()]);
         assert!(warnings.is_empty());
@@ -274,12 +281,12 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let paths = Paths::from_roots(root.join("config"), root.join("data"), root.clone());
         // Claude Code reads the user's settings there itself: only the theme is added.
-        let (args, warnings) = default_settings(&paths, Some("kindric")).unwrap();
+        let (args, warnings) = default_settings(&paths, Some("kindric"), &root).unwrap();
         assert_eq!(args.len(), 2);
         assert_eq!(settings_of(&args), serde_json::json!({ "theme": "custom:kindric" }));
         assert!(warnings.is_empty(), "{warnings:?}");
         close_default(&paths);
-        let (args, _) = default_settings(&paths, Some("kindric")).unwrap();
+        let (args, _) = default_settings(&paths, Some("kindric"), &root).unwrap();
         let settings = settings_of(&args);
         assert_eq!(settings["theme"], "custom:kindric");
         assert!(settings["permissions"]["deny"].as_array().is_some_and(|deny| !deny.is_empty()), "{settings}");

@@ -2272,6 +2272,35 @@ button.market-group:hover:not(:disabled) {
   font-size: 12px;
 }
 
+.groups-sandbox {
+  padding: 10px 14px 4px;
+}
+
+.groups-sandbox-switch {
+  font-size: 12px;
+  padding: 3px 10px;
+  color: var(--muted);
+  background: none;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: 999px;
+}
+
+.groups-sandbox-switch[aria-checked="true"] {
+  color: var(--done);
+  border-color: currentColor;
+}
+
+.groups-sandbox-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--faint-text);
+}
+
+.groups-sandbox-note.error {
+  color: var(--error);
+}
+
 .groups-project-note {
   margin: 12px 14px;
   line-height: 1.5;
