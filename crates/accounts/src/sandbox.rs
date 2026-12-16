@@ -602,10 +602,13 @@ mod tests {
         let text = with_sandbox(Some(&strict.to_string()), &sandbox(), "hook", Path::new("/s/api.json"), true).unwrap();
         let settings: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(settings["sandbox"]["network"]["allowedDomains"], json!(["example.com"]), "the user's own rule");
-        let text = with_sandbox(None, &sandbox(), "hook", Path::new("/s/api.json"), false).unwrap();
+        // The hook leaves out a path that is not absolute, as `/p/api` on Windows.
+        let project = std::env::temp_dir().join("api");
+        let free = Sandbox { writable: vec![project.clone()], ..sandbox() };
+        let text = with_sandbox(None, &free, "hook", Path::new("/s/api.json"), false).unwrap();
         let settings: Value = serde_json::from_str(&text).unwrap();
         assert!(settings["sandbox"].get("enabled").is_none(), "shell commands stay free");
-        assert!(!held(&text, Path::new("/home/l")).unwrap().writable.is_empty(), "the hook still holds the file tools");
+        assert_eq!(held(&text, Path::new("/home/l")).unwrap().writable, [project], "the hook still holds the file tools");
         assert!(with_sandbox(Some("{broken"), &sandbox(), "hook", Path::new("/s"), true).is_err());
     }
 
