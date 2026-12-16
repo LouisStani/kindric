@@ -24,6 +24,7 @@ import {
   projectBadges,
   reachLetters,
   rows,
+  sandboxNote,
   sessionChoice,
   stateText,
   summary,
@@ -489,7 +490,7 @@ export class GroupsPage {
     title.append(element("h2", "", project.zone));
     for (const badge of projectBadges(project)) title.append(element("span", `groups-badge groups-badge-${badge.kind}`, badge.text));
     head.append(title, element("div", "groups-project-folder", project.folders.join(", ") || "no folder"));
-    column.append(head);
+    column.append(head, this.projectSandbox(project));
     if (empty) {
       column.append(element("p", "muted groups-project-note", "Gives nothing yet: its sessions get their groups and the memory of the zone."));
     }
@@ -498,6 +499,38 @@ export class GroupsPage {
     if (warning) column.append(element("p", "groups-project-warning", warning));
     for (const text of project.warnings) column.append(element("p", "groups-project-warning", text));
     return column;
+  }
+
+  // The switch of the project's sandbox, with what it does.
+  projectSandbox(project) {
+    const block = element("div", "groups-sandbox");
+    const button = element("button", "groups-sandbox-switch");
+    button.type = "button";
+    button.setAttribute("role", "switch");
+    const note = element("p", "groups-sandbox-note");
+    const show = (on) => {
+      button.setAttribute("aria-checked", String(on));
+      button.textContent = on ? "sandbox on" : "sandbox off";
+      note.classList.remove("error");
+      note.textContent = sandboxNote(on, navigator.userAgent.includes("Windows"));
+    };
+    let on = project.sandbox;
+    show(on);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await invoke("set_project_sandbox", { zone: project.zone, on: !on });
+        on = !on;
+        show(on);
+      } catch (error) {
+        note.classList.add("error");
+        note.textContent = `${error}`;
+      }
+      button.disabled = false;
+      button.focus();
+    });
+    block.append(button, note);
+    return block;
   }
 
   async open() {

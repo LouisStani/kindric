@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { UndoStack, agentLetter, changedAccounts, consequence, describe, differences, homeShort, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, sessionChoice, stateText, summary, waitingSessions } from "./groups-board.js";
+import { UndoStack, agentLetter, changedAccounts, consequence, describe, differences, homeShort, linkWarning, originText, otherAgents, projectBadges, reachLetters, rows, sandboxNote, sessionChoice, stateText, summary, waitingSessions } from "./groups-board.js";
 
 // The shape `effective` sends, as kindric-accounts' test of it fixes it.
 const item = (kind, name, origin, state = "given") => ({ kind, name, origin, state });
@@ -96,6 +96,12 @@ test("a project tells the project it is in, whom it is for, and why it is not li
   assert.deepEqual(projectBadges({ ...project, parent: "Roblox", accounts: [] }), [{ kind: "parent", text: "+ Roblox" }]);
   assert.equal(linkWarning(project), "Not linked for Codex and OpenCode: the zone is not for louiscod, which would read it.");
   assert.equal(linkWarning({ ...project, items: [] }), null);
+});
+
+test("the sandbox says when it acts, and on Windows what it does not hold", () => {
+  assert.match(sandboxNote(false, false), /does not limit/);
+  assert.match(sandboxNote(true, false), /next new session for Claude Code and Codex, at once for OpenCode/);
+  assert.match(sandboxNote(true, true), /shell commands are not held, nor are Codex and OpenCode/);
 });
 
 const groupsOf = (...groups) => ({ groups: groups.map(([name, closed, members]) => ({ name, closed, members })) });

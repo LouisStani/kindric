@@ -11,13 +11,15 @@ use crate::project_agents;
 use crate::project_skills;
 use crate::opencode;
 use crate::opencode_project;
-use crate::error::{Result, fail};
+use crate::opencode_sandbox;
+use crate::error::{Error, Result, fail};
 use crate::injection;
 use crate::isolation::{self, IsolatedSettings};
 use crate::paths::Paths;
 use crate::projects;
 use crate::provider::{self, Provider};
 use crate::registry;
+use crate::sandbox;
 use crate::shared;
 use crate::theme;
 use crate::usage;
@@ -159,6 +161,18 @@ fn apply_provider(
     Ok(())
 }
 
+/// Keeps the session in the project of `directory` when its sandbox is on: a copy of the settings
+/// file it would get, with the sandbox, in place of that file. Last, so that the file is that of
+/// the account and the project: another session of the account never writes over it. A failure
+/// stops the launch. An account of a closed group has no sandbox (decision 181).
+fn apply_sandbox(paths: &Paths, name: &str, directory: &Path, settings: &mut Option<PathBuf>) -> Result<()> {
+    if let Some(sandbox) = sandbox::for_session(paths, name, directory)? {
+        let source = settings.clone().unwrap_or_else(|| paths.shared_root.join("settings.json"));
+        *settings = Some(sandbox::write_settings(paths, name, Some(&source), &sandbox)?);
+    }
+    Ok(())
+}
+
 /// The hooks of kindric a session gets: all of them, an isolated account too (decision 822), but
 /// the guard, which it does not get: the rules it holds are the user's own, not those of a closed
 /// group.
@@ -198,6 +212,9 @@ pub fn prepare(
     if let Some(provider) = provider::read(&dir)? {
         apply_provider(paths, name, &provider, isolated.as_mut(), &mut settings)?;
     }
+    if let Some(directory) = conversation_dir {
+        apply_sandbox(paths, name, directory, &mut settings)?;
+    }
     let memory = conversation_dir.map(|directory| injection::for_session(paths, name, directory)).unwrap_or_default();
     // Claude Code keeps only the last `--append-system-prompt-file`: a startup file of the memory
     // carries the rules of `global/` itself.
@@ -233,7 +250,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
     warnings.extend(project_skill_links(paths, user_args));
     warnings.extend(global_agent_links(paths, name, Agent::Codex, user_args));
     let mut command = codex::command(&codex, &dir);
-    command.args(user_args);
+    command.args(codex_sandbox(paths, name, user_args)?).args(user_args);
     Ok(Launch { command, warnings })
 }
 
@@ -249,6 +266,7 @@ pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Re
     warnings.extend(project_skill_links(paths, user_args));
     warnings.extend(global_agent_links(paths, name, Agent::OpenCode, user_args));
     warnings.extend(opencode_project_servers(paths, user_args));
+    opencode_sandbox_check(paths, name, user_args)?;
     let mut command = opencode::command(&program, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })
@@ -280,6 +298,16 @@ fn codex_project_servers(paths: &Paths, name: &str, codex: &Path, dir: &Path, us
     warnings
 }
 
+/// The options that hold a session of the Codex account `name` in the sandbox of the project of the
+/// current directory. Not for a session of the daemon (`--remote`), which holds it itself.
+fn codex_sandbox(paths: &Paths, name: &str, user_args: &[OsString]) -> Result<Vec<OsString>> {
+    if cfg!(windows) || user_args.iter().any(|arg| arg == "--remote") {
+        return Ok(Vec::new());
+    }
+    let directory = std::env::current_dir().map_err(|error| Error(format!("current directory: {error}")))?;
+    Ok(sandbox::for_session(paths, name, &directory)?.map(|sandbox| sandbox.codex_args()).unwrap_or_default())
+}
+
 /// The skills and agents of the projects of the current directory, linked where Codex and OpenCode read
 /// them, for a session that `user_args` open.
 fn project_skill_links(paths: &Paths, user_args: &[OsString]) -> Vec<String> {
@@ -309,6 +337,18 @@ fn opencode_project_servers(paths: &Paths, user_args: &[OsString]) -> Vec<String
         Some(Err(error)) => vec![format!("MCP servers of the projects not given to OpenCode: current directory: {error}")],
         None => Vec::new(),
     }
+}
+
+/// Refuses a session of the OpenCode account `name` that the sandbox of the project of the current
+/// directory would not hold. `run` opens one too; with `--standalone` it starts a server of its own,
+/// which always has the plugin.
+fn opencode_sandbox_check(paths: &Paths, name: &str, user_args: &[OsString]) -> Result<()> {
+    let opens = session_dir(user_args).is_some() || user_args.iter().any(|arg| arg == "run");
+    if !opens || user_args.iter().any(|arg| arg == "--standalone") {
+        return Ok(());
+    }
+    let directory = std::env::current_dir().map_err(|error| Error(format!("current directory: {error}")))?;
+    opencode_sandbox::check(paths, name, &directory)
 }
 
 /// The current directory, when every argument is an option: `codex` opens a session there.

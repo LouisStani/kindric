@@ -600,7 +600,8 @@ fn session_name(name: &str, cwd: &Path) -> String {
 /// joins it. It is always named (see `session_name`): Codex 0.171.0 writes the file of a session
 /// only at its first turn or when it is named, and `codex resume` refuses a session without one
 /// ("no rollout found"), so a pane opened on an unnamed new session closed at once. Returns its id.
-pub fn start_session(dir: &Path, cwd: &Path, name: &str) -> io::Result<String> {
+/// With `sandboxed`, refuses a session Codex would run without a sandbox.
+pub fn start_session(dir: &Path, cwd: &Path, name: &str, sandboxed: bool) -> io::Result<String> {
     let Some(mut daemon) = AppServer::connect_daemon(dir)? else {
         return Err(io::Error::other("the Codex daemon of this account does not run"));
     };
@@ -608,8 +609,18 @@ pub fn start_session(dir: &Path, cwd: &Path, name: &str) -> io::Result<String> {
     let Some(id) = started.get("thread").and_then(|thread| thread.get("id")).and_then(Value::as_str) else {
         return Err(io::Error::other("Codex daemon, thread/start: no session id in the answer"));
     };
+    if sandboxed && !in_sandbox(&started) {
+        return Err(io::Error::other(
+            "the sandbox of the project is on and Codex would start this session without one: look for a .codex/config.toml of your own in the project, or turn the sandbox off",
+        ));
+    }
     daemon.request("thread/name/set", json!({ "threadId": id, "name": session_name(name, cwd) }))?;
     Ok(id.to_string())
+}
+
+/// Whether the session `started`, an answer of `thread/start`, writes in its folders at most.
+fn in_sandbox(started: &Value) -> bool {
+    matches!(started.pointer("/sandbox/type").and_then(Value::as_str), Some("workspaceWrite" | "readOnly"))
 }
 
 /// The turn of a session that is running, from one page of `thread/turns/list`.
@@ -833,15 +844,15 @@ fn trusts(read: &Value, root: &Path) -> bool {
 }
 
 /// A warning when the Codex account `account` in `dir` does not trust the project of `directory`:
-/// its root of git, else the folder itself. Codex then leaves out the MCP servers kindric links
-/// in it. Trusting is the user's choice: it also lets Codex write in the folder.
+/// its root of git, else the folder itself. Codex then leaves out the MCP servers and the sandbox
+/// kindric links in it. Trusting is the user's choice: it also lets Codex write in the folder.
 pub fn project_trust_warning(codex: &Path, dir: &Path, account: &str, directory: &Path) -> Option<String> {
     let root = crate::codex_project::git_root(directory).map_or_else(|| directory.to_path_buf(), |(root, _)| root);
     let read = app_server(codex, dir).and_then(|mut server| server.request("config/read", json!({ "includeLayers": false })));
     match read {
         Ok(read) if trusts(&read, &root) => None,
         Ok(_) => Some(format!(
-            "{} is not trusted in {account}: Codex leaves out the MCP servers of its project (trusting it also lets Codex write in the folder)",
+            "{} is not trusted in {account}: Codex leaves out the MCP servers and the sandbox of its project (trusting it also lets Codex write in the folder)",
             root.display()
         )),
         Err(error) => Some(format!("whether {account} trusts {} not read: {error}", root.display())),
@@ -1101,6 +1112,14 @@ pub fn prepare_mcp(codex: &Path, dir: &Path, name: &str, kindric: Option<&Path>,
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_session_without_a_sandbox_is_told_apart() {
+        assert!(in_sandbox(&json!({ "sandbox": { "type": "workspaceWrite", "writableRoots": [] } })));
+        assert!(in_sandbox(&json!({ "sandbox": { "type": "readOnly" } })));
+        assert!(!in_sandbox(&json!({ "sandbox": { "type": "dangerFullAccess" } })));
+        assert!(!in_sandbox(&json!({ "thread": { "id": "a" } })), "an answer that does not say");
+    }
 
     #[test]
     fn a_project_is_trusted_only_when_its_root_says_trusted() {

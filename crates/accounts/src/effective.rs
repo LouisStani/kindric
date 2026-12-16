@@ -22,6 +22,7 @@ use crate::paths::Paths;
 use crate::project_skills;
 use crate::projects::{self, project_dir};
 use crate::registry;
+use crate::sandbox;
 use crate::shared;
 
 const MCP_FILE: &str = ".mcp.json";
@@ -365,13 +366,15 @@ pub struct ProjectItem {
 }
 
 /// A project for the page: its zone, folders (`~` for the home directory), the project above it,
-/// the accounts it is reserved to (none: every account outside closed groups) and what it gives.
+/// the accounts it is reserved to (none: every account outside closed groups), whether its sessions
+/// write only in it (see `sandbox`) and what it gives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectView {
     pub zone: String,
     pub folders: Vec<String>,
     pub parent: Option<String>,
     pub accounts: Vec<String>,
+    pub sandbox: bool,
     pub items: Vec<ProjectItem>,
     pub warnings: Vec<String>,
 }
@@ -509,7 +512,8 @@ pub fn projects(paths: &Paths) -> Vec<ProjectView> {
         if !has(Agent::OpenCode) {
             items.iter_mut().for_each(|item| item.reach.opencode = None);
         }
-        views.push(ProjectView { zone, folders: folders.iter().map(|folder| tilde(folder, home)).collect(), parent, accounts, items, warnings });
+        let sandbox = sandbox::is_on(paths, &zone);
+        views.push(ProjectView { zone, folders: folders.iter().map(|folder| tilde(folder, home)).collect(), parent, accounts, sandbox, items, warnings });
     }
     // A project covers what the projects above it give under the same name.
     let snapshot = views.clone();
@@ -933,6 +937,7 @@ mod tests {
             folders: vec!["~/Roblox/game".into()],
             parent: Some("roblox".into()),
             accounts: Vec::new(),
+            sandbox: false,
             items: vec![ProjectItem {
                 kind: Kind::Skill,
                 name: "shared".into(),
@@ -943,7 +948,8 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&project).unwrap(),
-            json!({ "zone": "game", "folders": ["~/Roblox/game"], "parent": "roblox", "accounts": [], "warnings": [],
+            json!({ "zone": "game", "folders": ["~/Roblox/game"], "parent": "roblox", "accounts": [],
+                "sandbox": false, "warnings": [],
                 "items": [{ "kind": "skill", "name": "shared", "covers": "roblox", "reach": { "claude": "given", "codex": { "blocked": "no" }, "opencode": null } }] })
         );
     }

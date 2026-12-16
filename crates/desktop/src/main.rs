@@ -1028,6 +1028,13 @@ fn projects_overview(shared: State<'_, Shared>) -> Result<Vec<accounts::ProjectV
     accounts::projects().map_err(|error| error.to_string())
 }
 
+/// Turns the sandbox of a project on or off (same view).
+#[tauri::command(async)]
+fn set_project_sandbox(shared: State<'_, Shared>, zone: String, on: bool) -> Result<(), String> {
+    let _span = shared.trace.span("set_project_sandbox");
+    accounts::set_project_sandbox(&zone, on).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Serialize)]
 struct Ended {
     pane: PaneId,
@@ -2645,6 +2652,7 @@ fn main() -> ExitCode {
             account_agents,
             session_effective,
             projects_overview,
+            set_project_sandbox,
             agents_list,
             agents_found,
             agent_take,
