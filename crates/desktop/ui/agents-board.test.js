@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ROLES, changed, checks, codexReadOnly, folderAgentsIn, folderLine, folderReach, givesOwnInstead, modAgentsIn, modsLine, inheritedIn, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, codexReadOnly, folderAgentsIn, folderLine, folderReach, givesOwnInstead, modAgentsIn, modsLine, inheritedIn, matchesSearch, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const agents = [
   { name: "explainer", file: "explainer", zone: null, description: "Explains code to a beginner, one idea at a time.", tools: null, others: [], instructions: "" },
@@ -139,6 +139,12 @@ test("who gets an agent, in words, with the tone of each letter", () => {
 test("the search finds an agent by its name, place and description", () => {
   assert.ok(searchText(agents[0]).includes("all sessions"));
   assert.ok(searchText(agents[1]).includes("reviews a diff"));
+});
+
+test("an agent matches a search when it has every word of it, in any order and case", () => {
+  assert.ok(matchesSearch(agents[1], ""));
+  assert.ok(matchesSearch(agents[1], "  Diff REVIEWER "));
+  assert.ok(!matchesSearch(agents[1], "reviewer beginner"));
 });
 
 test("an agent in a folder goes to its tool only, and the mods' agents are named with their mod", () => {

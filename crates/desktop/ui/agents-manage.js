@@ -7,7 +7,7 @@
 // project after a second click (decision 779); the agents of the mods are named under the place.
 // Rust writes the files (agents.rs).
 
-import { folderAgentsIn, folderLine, folderReach, givesOwnInstead, inheritedIn, modAgentsIn, modsLine, moveRefusal, placeName, reachOf, roleOf, ROLES, searchText } from "./agents-board.js";
+import { folderAgentsIn, folderLine, folderReach, givesOwnInstead, inheritedIn, matchesSearch, modAgentsIn, modsLine, moveRefusal, placeName, reachOf, roleOf, ROLES } from "./agents-board.js";
 import { reachLetters } from "./agents-view.js";
 import { homeShort } from "./groups-board.js";
 
@@ -63,11 +63,6 @@ export class AgentsManage {
     this.draw();
   }
 
-  found(agent) {
-    const text = searchText(agent).toLowerCase();
-    return this.search.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
-  }
-
   draw() {
     const { agents, zones } = this.data();
     const scrolled = [...this.box.querySelectorAll("[data-keep]")].map((node) => [node.dataset.keep, node.scrollTop]);
@@ -89,8 +84,8 @@ export class AgentsManage {
     const { folders, found = [] } = this.data();
     const box = element("section", "agents-column");
     box.dataset.keep = `column ${zone ?? ""}`;
-    const shown = agents.filter((agent) => agent.zone === zone && this.found(agent));
-    const inFolder = folderAgentsIn(found, zone).filter((agent) => this.found(agent));
+    const shown = agents.filter((agent) => agent.zone === zone && matchesSearch(agent, this.search));
+    const inFolder = folderAgentsIn(found, zone).filter((agent) => matchesSearch(agent, this.search));
     const count = shown.length + inFolder.length;
     const head = element("div", "agents-column-head");
     const title = element("div", "agents-column-title");

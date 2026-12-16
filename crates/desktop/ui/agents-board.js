@@ -166,6 +166,12 @@ export function searchText(agent) {
   return `agents subagents ${agent.name} ${placeName(agent.zone)} ${agent.description}`.toLowerCase();
 }
 
+// Whether `agent` has every word of `search`, the words typed in the search of the page.
+export function matchesSearch(agent, search) {
+  const text = searchText(agent);
+  return search.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
+}
+
 // The agents put in a folder of the project `zone` (agents_found), which only the tool reading
 // that folder gets.
 export function folderAgentsIn(found, zone) {

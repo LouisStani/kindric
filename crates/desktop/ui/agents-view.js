@@ -4,7 +4,7 @@
 // « ! » in red stops the saving), and « try it », which asks haiku which agent it would hand a few
 // typical requests to (agent_try.rs). Rust writes the files (agents.rs).
 
-import { ROLES, changed, checks, modelChoices, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, matchesSearch, modelChoices, placeName, reachLines, reachOf, roleOf, savable, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -165,17 +165,11 @@ export class AgentsView {
     this.drawChecks();
   }
 
-  // The words of the search all in the agent's name, place or description.
-  found(agent) {
-    const text = searchText(agent).toLowerCase();
-    return this.search.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
-  }
-
   listColumn() {
     const column = element("div", "agents-list");
     column.dataset.keep = "list";
     for (const zone of [null, ...this.zones]) {
-      const shown = this.agents.map((agent, index) => ({ agent, index })).filter(({ agent }) => agent.zone === zone && this.found(agent));
+      const shown = this.agents.map((agent, index) => ({ agent, index })).filter(({ agent }) => agent.zone === zone && matchesSearch(agent, this.search));
       const place = element("section", "agents-place-list");
       const head = element("div", "agents-place-head");
       const add = button("+", () => this.startNew(zone), "agents-add");
