@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "kindric"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "jiff 1.1.1",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "kindric-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "flate2",
  "kindric-accounts",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "kindric-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "fontdue",
  "kindric-core",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "kindric-flows"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dbus",
  "jiff 1.1.1",

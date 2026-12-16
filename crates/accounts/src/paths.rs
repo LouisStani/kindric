@@ -113,6 +113,11 @@ impl Paths {
         self.config_dir.join("task-check")
     }
 
+    /// The file that turns `kindric guard-hook` on: without it, the guard refuses nothing.
+    pub fn guard_file(&self) -> PathBuf {
+        self.config_dir.join("guard")
+    }
+
     pub fn home(&self) -> Option<&Path> {
         self.shared_root.parent()
     }

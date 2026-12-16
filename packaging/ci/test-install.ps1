@@ -138,11 +138,32 @@ try {
     Check ((Get-Flows).Count -eq 0) 'and the service is not started'
     & $Installer -Uninstall
     Check ((Get-RunValue) -eq $foreign) 'uninstall leaves it too'
+    Remove-ItemProperty -Path $RunKey -Name 'kindric-flows'
+
+    # An archive of kindric 1.0, without kindric-flows.exe, installed over the one of today.
+    $target = 'kindric-x86_64-pc-windows-msvc'
+    $older = Join-Path $Dist 'older'
+    New-Item -ItemType Directory -Force $older | Out-Null
+    Expand-Archive -Path (Join-Path $Dist "$target.zip") -DestinationPath $older -Force
+    Remove-Item (Join-Path $older "$target\kindric-flows.exe")
+    Compress-Archive -Path (Join-Path $older $target) -DestinationPath (Join-Path $older "$target.zip") -Force
+    $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $older "$target.zip")).Hash.ToLower()
+    Set-Content (Join-Path $older 'SHA256SUMS') "$hash  $target.zip"
+    & $Installer
+    Check ($null -ne (Get-RunValue)) 'the version of today starts the service at login'
+    $env:KINDRIC_DOWNLOAD_URL = "http://127.0.0.1:$Port/older"
+    & $Installer
+    Check (Test-Path (Join-Path $bin 'kindric.exe')) 'an archive without kindric-flows.exe is installed'
+    Check (-not (Test-Path (Join-Path $bin 'kindric-flows.exe'))) 'the kindric-flows.exe of before is gone'
+    Check ($null -eq (Get-RunValue)) 'and its start at login too'
+    Check (Wait-Until { (Get-Flows).Count -eq 0 -and (Get-FlowService).Count -eq 0 }) 'and its service is stopped'
+    & $Installer -Uninstall
 } finally {
     Get-Flows | Stop-Process -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $RunKey -Name 'kindric-flows' -ErrorAction SilentlyContinue
     Set-RawUserPath $runnerPath
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force (Join-Path $Dist 'older') -ErrorAction SilentlyContinue
 }
 
 if ($script:Failures -gt 0) {
