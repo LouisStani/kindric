@@ -66,8 +66,7 @@ pub struct SharedMcp {
 }
 
 /// Prepares the MCP file of `name`: kindric's messages server, run by `kindric`. A member of a
-/// closed group gets it too, and the server gives it its artifacts only, no messages; it always
-/// gets a file, empty when there is no server to give. Nothing is declared for an account that
+/// closed group gets it too, and the server keeps it to its group; it always gets a file, empty when there is no server to give. Nothing is declared for an account that
 /// declares `kindric` itself, nor without `kindric`. A write failure means Claude Code starts
 /// without the server.
 pub fn prepare(paths: &Paths, name: &str, kindric: Option<&Path>) -> Result<SharedMcp> {

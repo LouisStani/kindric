@@ -51,7 +51,7 @@ pub struct SessionInfo {
     pub name: String,
     pub cwd: String,
     pub state: SessionState,
-    /// Account of a closed group of kindric-accounts: kept out of messages.
+    /// Account of a closed group of kindric-accounts: its messages stay within its group.
     pub isolated: bool,
     /// What the session last said it is doing (see `progress`); background sessions only.
     pub progress: Option<String>,
@@ -267,6 +267,16 @@ pub fn unreadable_by(account: &str) -> io::Result<Vec<PathBuf>> {
     kindric_accounts::isolation::unreadable(&paths()?, account).map_err(library_error)
 }
 
+/// The closed group `account` is a member of, if any, and its members.
+pub fn closed_group(account: &str) -> io::Result<Option<(String, Vec<String>)>> {
+    let groups = kindric_accounts::groups::load(&paths()?).map_err(library_error)?;
+    let Some(name) = groups.closed_group_of(account) else {
+        return Ok(None);
+    };
+    let members = groups.groups.iter().find(|group| group.name == name).map(|group| group.members.clone()).unwrap_or_default();
+    Ok(Some((name.to_string(), members)))
+}
+
 /// The closed group `account` is a member of, if any: the one place of its artifacts.
 pub fn closed_group_of(account: &str) -> io::Result<Option<String>> {
     let groups = kindric_accounts::groups::load(&paths()?).map_err(library_error)?;
@@ -279,20 +289,30 @@ pub fn mark_isolated(sessions: &mut [SessionInfo], isolated: &[String]) {
     }
 }
 
-/// Sessions that may take part in messages: never those of an isolated account.
-pub fn messaging_sessions(sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
-    sessions.into_iter().filter(|session| !session.isolated).collect()
+/// Whether a session of `account`, `isolated` or not, exchanges messages with a caller: the
+/// members of a closed group, `group`, with each other; the accounts outside closed groups, None,
+/// with each other (decisions 628 and 822).
+fn exchanges(account: &str, isolated: bool, group: Option<&[String]>) -> bool {
+    group.map_or(!isolated, |members| members.iter().any(|member| member == account))
 }
 
-/// The sessions a message can reach: those of the snapshot, and those at rest of OpenCode accounts.
+/// The sessions a caller may see and write to, `group` the members of its closed group if any.
+pub fn messaging_sessions(sessions: Vec<SessionInfo>, group: Option<&[String]>) -> Vec<SessionInfo> {
+    sessions.into_iter().filter(|session| exchanges(&session.account, session.isolated, group)).collect()
+}
+
+/// The sessions a message can reach: those of the snapshot, and those at rest of OpenCode accounts,
+/// among those that exchange with a caller whose closed group holds `group`, if any.
 /// OpenCode never stops a session, so kindric shows them paused, but its service keeps them alive
 /// and a prompt starts them again. An account whose service cannot be asked only gives fewer.
-pub fn messaging_snapshot() -> io::Result<Vec<SessionInfo>> {
+pub fn messaging_snapshot(group: Option<&[String]>) -> io::Result<Vec<SessionInfo>> {
     let paths = paths()?;
     let snapshot = snapshot()?;
     let mut sessions = snapshot.sessions;
-    let opencode_accounts =
-        snapshot.accounts.iter().filter(|account| !snapshot.isolated.contains(account) && is_opencode(&paths, account));
+    let opencode_accounts = snapshot
+        .accounts
+        .iter()
+        .filter(|account| exchanges(account, snapshot.isolated.contains(account), group) && is_opencode(&paths, account));
     for account in opencode_accounts {
         for session in opencode::sessions_if_running(&paths.account_dir(account)).unwrap_or_default() {
             if !sessions.iter().any(|known| known.session_id == session.id) {
@@ -300,7 +320,7 @@ pub fn messaging_snapshot() -> io::Result<Vec<SessionInfo>> {
             }
         }
     }
-    Ok(messaging_sessions(sessions))
+    Ok(messaging_sessions(sessions, group))
 }
 
 /// `default` joins the accounts, first, when Claude Code's own configuration is logged in
@@ -567,7 +587,7 @@ pub fn costs(paths: &Paths, names: &[String]) -> BTreeMap<String, Vec<usage::Cos
     names.iter().map(|name| (name.clone(), usage::read_costs(paths, name))).collect()
 }
 
-/// The accounts registered, then those kept out of messages: two small files.
+/// The accounts registered, then those of closed groups: two small files.
 pub fn registered(paths: &Paths) -> io::Result<(Vec<String>, Vec<String>)> {
     let accounts = registry::list_accounts(paths).map_err(library_error)?;
     let isolated = registry::list_isolated(paths).map_err(library_error)?;
@@ -1186,14 +1206,19 @@ mod tests {
     }
 
     #[test]
-    fn isolated_accounts_are_marked_and_kept_out_of_messages() {
+    fn messages_stay_among_open_accounts_or_within_a_closed_group() {
         let mut sessions = parse_agents("louis", AGENTS).unwrap();
         sessions.extend(parse_agents("pro", AGENTS).unwrap());
         mark_isolated(&mut sessions, &["pro".to_string()]);
         assert!(sessions.iter().all(|s| s.isolated == (s.account == "pro")));
-        let messaging = messaging_sessions(sessions);
-        assert_eq!(messaging.len(), 4);
-        assert!(messaging.iter().all(|s| s.account == "louis"));
+        let open = messaging_sessions(sessions.clone(), None);
+        assert_eq!(open.len(), 4);
+        assert!(open.iter().all(|s| s.account == "louis"));
+        let group = ["pro".to_string(), "joe".to_string()];
+        let closed = messaging_sessions(sessions.clone(), Some(&group));
+        assert_eq!(closed.len(), 4);
+        assert!(closed.iter().all(|s| s.account == "pro"));
+        assert!(messaging_sessions(sessions, Some(&group[1..])).is_empty(), "another closed group");
     }
 
     #[test]

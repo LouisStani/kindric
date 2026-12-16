@@ -85,7 +85,7 @@ kindric's MCP server gives every session four tools (see [Messages](messages.md#
 
 Claude Code runs `list_workflows` and `read_run` without asking; `run_workflow` and `stop_workflow` ask for your permission, as any tool does. A Codex session uses the tools of kindric without asking (see [Messages](messages.md#the-tools)).
 
-The agent of a node, and the helper, cannot launch a run. The sessions of an account in a closed group get none of these tools.
+The agent of a node, and the helper, cannot launch a run. The sessions of an account in a closed group get these tools too, kept to their group: a run they launch uses the session's own account, or another one of the group named in `account`, and they only see and stop the runs on the accounts of the group.
 
 ## Files
 

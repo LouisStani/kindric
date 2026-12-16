@@ -1301,7 +1301,7 @@ def away_hook(event: str, session_id: str, command: str | None = None, **fields:
 
 class AwayOnAnIsolatedAccount(Journey):
     """A session of an isolated account, started from Ctrl+N with the account picked in the list,
-    gets the hook of the absence and none of the messages. Ctrl+Shift+Y then says the user is away:
+    gets the hooks of the absence and of the messages, as any account. Ctrl+Shift+Y then says the user is away:
     the session is told so in the user's name, and the hook keeps it working and refuses a push."""
 
     @classmethod
@@ -1329,7 +1329,8 @@ class AwayOnAnIsolatedAccount(Journey):
         for event in ("Stop", "PreToolUse", "PermissionRequest"):
             self.assertTrue(any("away-hook" in command for command in hooks.get(event, [])), f"no away-hook on {event}: {hooks}")
         every = [command for commands in hooks.values() for command in commands]
-        self.assertFalse([command for command in every if "wait-message" in command or "unread" in command], hooks)
+        for hook in ("wait-message", "unread", "manage-start"):
+            self.assertTrue([command for command in every if hook in command], f"no {hook}: {hooks}")
 
         driver.press(CONTROL, SHIFT, "y")
         wait_until("the away form", lambda: dialog_open(driver, "away"))
@@ -2097,18 +2098,10 @@ def stop_sessions_of(account: str) -> None:
             subprocess.run(["kindric-accounts", "run", account, "stop", session["id"]], cwd=PROJECT, capture_output=True, timeout=30)
 
 
-def mcp_start(account_dir: str) -> subprocess.CompletedProcess[str]:
-    """`kindric mcp` started as Claude Code starts it for a session of the account in `account_dir`."""
-    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}}}
-    return subprocess.run(["kindric", "mcp"], input=json.dumps(hello) + "\n", capture_output=True, text=True, timeout=30, cwd=PROJECT,
-                          env=dict(os.environ, CLAUDE_CODE_SESSION_ID="00000000-0000-0000-0000-000000000000", CLAUDE_CONFIG_DIR=account_dir))
-
-
-class IsolatedOutOfMessages(Journey):
-    """A session of an isolated account shows in the bar, but stays out of the messages: the
-    other sessions do not see it in list_sessions, cannot leave it a message by name or by id, and
-    the messages server refuses to start in its account."""
+class ClosedGroupKeepsItsMessages(Journey):
+    """The sessions of an isolated account show in the bar and have every tool of kindric's server,
+    as any account. Their messages stay within their group: they list and write to each other, and
+    neither they nor the sessions of the other accounts see or reach across."""
 
     started = [("open", "a task work:0")]
 
@@ -2122,28 +2115,40 @@ class IsolatedOutOfMessages(Journey):
     @classmethod
     def before_app(cls) -> None:
         accounts("run", ISOLATED, "--bg", "-n", "alone", "a private task work:0")
+        accounts("run", ISOLATED, "--bg", "-n", "mate", "another private task work:0")
 
-    def test_isolated_session_unreachable(self) -> None:
+    def test_messages_stay_within_the_group(self) -> None:
         driver = self.driver
-        wait_until("both sessions in the bar", lambda: chip_state(driver, "open") and chip_state(driver, "alone"))
-        alone = next(session for session in sessions_of(ISOLATED) if session.get("name") == "alone")
+        wait_until("the three sessions in the bar", lambda: all(chip_state(driver, name) for name in ("open", "alone", "mate")))
+        closed = {session["name"]: session for session in sessions_of(ISOLATED)}
+        alone, mate = closed["alone"], closed["mate"]
         me = session_id_of("open")
+        isolated_dir = os.path.join(HOME, ".local/share/kindric-accounts", ISOLATED)
 
         listed, refused = mcp_answer(me, "list_sessions", {})
         self.assertFalse(refused, listed)
         self.assertIn("open (you)", listed)
-        self.assertNotIn("alone", listed)
-        self.assertNotIn(alone["sessionId"], listed)
-
+        for name in ("alone", "mate", alone["sessionId"]):
+            self.assertNotIn(name, listed)
         for to in ("alone", alone["sessionId"], alone["id"]):
             said, refused = mcp_answer(me, "send_message", {"to": to, "text": "secret"})
             self.assertTrue(refused, f"a message reached the isolated session through {to!r}: {said}")
-        self.assertFalse(os.path.exists(os.path.join(MAILBOX, alone["sessionId"])), "a mailbox for the isolated session")
 
-        started = mcp_start(os.path.join(HOME, ".local/share/kindric-accounts", ISOLATED))
-        self.assertNotEqual(started.returncode, 0, started.stdout)
-        self.assertIn("closed group", started.stderr)
-        self.assertNotIn('"id":1', started.stdout.replace(" ", ""))
+        listed, refused = mcp_answer(alone["sessionId"], "list_sessions", {}, isolated_dir)
+        self.assertFalse(refused, listed)
+        self.assertIn("alone (you)", listed)
+        self.assertIn("mate", listed)
+        self.assertNotIn(me, listed)
+        said, refused = mcp_answer(alone["sessionId"], "send_message", {"to": me, "text": "secret"}, isolated_dir)
+        self.assertTrue(refused, f"a message left the closed group: {said}")
+        for session in (alone["sessionId"], me):
+            self.assertFalse(os.path.exists(os.path.join(MAILBOX, session)), "a message crossed")
+
+        said, refused = mcp_answer(alone["sessionId"], "send_message", {"to": "mate", "text": "within the group"}, isolated_dir)
+        self.assertFalse(refused, said)
+        read, refused = mcp_answer(mate["sessionId"], "read_messages", {}, isolated_dir)
+        self.assertFalse(refused, read)
+        self.assertIn("within the group", read)
 
     @classmethod
     def tearDownClass(cls) -> None:

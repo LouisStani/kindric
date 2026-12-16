@@ -558,10 +558,10 @@ pub struct KindricHooks {
     pub guard: Option<String>,
     /// Tools of kindric's MCP server allowed without asking: those that find and add servers and
     /// plugins (decisions 723, 724) and those that read the workflows (812). Not a hook: given
-    /// with them, never to a closed group.
+    /// with them.
     pub kindric_tools: bool,
     /// Tells a session, when it starts, that kindric manages its MCP servers, skills and mods and
-    /// how it adds one (decision 725). Never for a closed group, whose server has no such tools.
+    /// how it adds one (decision 725).
     pub manage: Option<String>,
 }
 
@@ -1069,7 +1069,7 @@ mod tests {
     fn without_the_wake_nothing_is_allowed() {
         let hooks = KindricHooks { unread: Some("k unread".into()), away: Some("k away-hook".into()), ..KindricHooks::default() };
         let (text, _) = with_additions(None, None, &hooks);
-        assert!(serde_json::from_str::<Value>(&text).unwrap().get("permissions").is_none(), "an isolated account gets no wake either");
+        assert!(serde_json::from_str::<Value>(&text).unwrap().get("permissions").is_none());
         let wake = KindricHooks { wake: Some("k wait-message".into()), ..hooks };
         let (odd, _) = with_additions(Some(r#"{"permissions":{"allow":"all"}}"#), None, &wake);
         assert_eq!(serde_json::from_str::<Value>(&odd).unwrap()["permissions"]["allow"], "all", "left as it is");

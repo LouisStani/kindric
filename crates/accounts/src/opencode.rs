@@ -342,13 +342,10 @@ fn write_config(dir: &Path, server: Option<&Value>, global: &Map<String, Value>)
     }
 }
 
-/// kindric's MCP server for the account `name` in `dir`: none for an isolated account, whose
-/// sessions take no part in messages, nor without a `kindric` in `PATH` that runs it.
-fn messages_server(paths: &Paths, dir: &Path, name: &str) -> Result<Option<Value>> {
-    if registry::is_isolated(paths, name)? {
-        return Ok(None);
-    }
-    Ok(usage::kindric_program().filter(|kindric| usage::runs_mcp_for(kindric, name)).map(|kindric| mcp_server(dir, &kindric, name)))
+/// kindric's MCP server for the account `name` in `dir`: none without a `kindric` in `PATH` that
+/// runs it.
+fn messages_server(dir: &Path, name: &str) -> Option<Value> {
+    usage::kindric_program().filter(|kindric| usage::runs_mcp_for(kindric, name)).map(|kindric| mcp_server(dir, &kindric, name))
 }
 
 /// Makes the account in `dir` ready to run: its XDG folders (700), `kindric-shell`, its
@@ -360,7 +357,7 @@ pub fn prepare(paths: &Paths, dir: &Path) -> Result<Vec<String>> {
     }
     files::create_private_dir(&config_dir(dir))?;
     let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let server = messages_server(paths, dir, &name)?;
+    let server = messages_server(dir, &name);
     let (global, mut warnings) = crate::projects::global_servers(paths);
     let (global, problems) = opencode_servers(&global);
     warnings.extend(problems);

@@ -274,7 +274,7 @@ pub fn launch_by_hand(root: &Path, asked: ByHand, now: i64) -> Result<String, St
 
 /// Stops a run, or keeps one waiting for the service from starting; says which.
 pub fn stop(root: &Path, id: &str) -> Result<String, String> {
-    tool::stop(root, id)
+    tool::stop(root, id, None)
 }
 
 /// The thread of one pass of an Agent node, read only: which agent, on which account, and its

@@ -33,7 +33,7 @@ While something is left to set up and no pane of the visible tab shows a session
 - the messages server, on each side that lacks it
 - a first session
 
-Each missing step comes with the command to copy. For the messages server, an **add** button runs the commands for you, skipping isolated accounts. Claude Code writes its own configuration: the app never edits it. If a command fails, its error shows under the button.
+Each missing step comes with the command to copy. For the messages server, an **add** button runs the commands for you. Claude Code writes its own configuration: the app never edits it. If a command fails, its error shows under the button.
 
 `F1` shows the same list, followed by every shortcut.
 
@@ -154,7 +154,7 @@ kindric reads the folders in the session's transcript, a file Claude Code does n
 
 ## Artifacts
 
-Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else. Their server offers them these two tools, no messages.
+Sessions keep the files they made for you (a page, an image, a PDF) with the `keep_artifact` tool of the [messages server](messages.md). kindric copies them into its data folder, by project. The sessions of an account in a closed group keep theirs apart, for their group alone: the other accounts never see them, and they see nothing else.
 
 `Ctrl+Shift+A` opens the artifacts of the visible tab's project, those of its closed group when the active pane's account is in one (the title names the group): every file in one list, the newest first, each with its group (or « unsorted »). Above the list, a bar of the groups: **all**, **unsorted**, then each group with its count, empty ones included; the one chosen keeps its files in the list, still the newest first. The files new since the last opening are marked **new**; the control center counts them too.
 
@@ -217,7 +217,7 @@ Above the tabs, **mcp registry** switches the view to the official MCP Registry 
 
 ### A session asks to add
 
-A session can look in the marketplace itself, with the `search` tool of [kindric's MCP server](messages.md#the-tools), and ask to add what it found with `add`. kindric then opens its own window over the page, whatever view is shown: on the left what it is (kind, origin, the name sessions will call it by, its address or package, what the registry checked) and the reason the session gave; on the right where it goes, the session's project first, then the projects holding its folder, **all sessions**, and the others (`↑` `↓` pick, `/` searches the projects). **review and add** (`Enter`) runs the same review as the marketplace, on the Claude Code account outside a closed group that used the least of its five hours, and the window shows whether it was added or why not. **refuse** (`Esc`) adds nothing. Closing the window during the review refuses it too: what the review adds meanwhile is taken out again. The session waits for the answer and is told what became of it; it only gets what was added once it starts again. Several requests are shown one after the other, the oldest first. A request whose session stopped waiting (it was interrupted, or ended) leaves the window by itself. kindric lets a call of its server run a day (`timeout` for Claude Code, `tool_timeout_sec` for Codex); OpenCode stops it after 12 h whatever it is told, and `add` gives up a minute before. Claude Code does not ask before `search` and `add` run: the window is where you decide. A member of a closed group has neither tool.
+A session can look in the marketplace itself, with the `search` tool of [kindric's MCP server](messages.md#the-tools), and ask to add what it found with `add`. kindric then opens its own window over the page, whatever view is shown: on the left what it is (kind, origin, the name sessions will call it by, its address or package, what the registry checked) and the reason the session gave; on the right where it goes, the session's project first, then the projects holding its folder, **all sessions**, and the others (`↑` `↓` pick, `/` searches the projects). **review and add** (`Enter`) runs the same review as the marketplace, on the Claude Code account outside a closed group that used the least of its five hours, and the window shows whether it was added or why not. **refuse** (`Esc`) adds nothing. Closing the window during the review refuses it too: what the review adds meanwhile is taken out again. For a session of an account in a closed group, the window offers only the places that account gets: **all sessions** and the projects reserved to it. The session waits for the answer and is told what became of it; it only gets what was added once it starts again. Several requests are shown one after the other, the oldest first. A request whose session stopped waiting (it was interrupted, or ended) leaves the window by itself. kindric lets a call of its server run a day (`timeout` for Claude Code, `tool_timeout_sec` for Codex); OpenCode stops it after 12 h whatever it is told, and `add` gives up a minute before. Claude Code does not ask before `search` and `add` run: the window is where you decide.
 
 ### A session shows a page to change
 
@@ -237,7 +237,7 @@ To rework a screen of any project, ask a session for a version of it you can cha
 
 The list of changes is what the session will read. **send** gives it to the session, which makes the changes in its page and shows it again. **approve** ends the loop, with the last changes if there are some: the session then brings the page into the project's real code. Closing the window with changes not sent asks first.
 
-kindric changes no file itself. The page runs in a sandboxed frame, as the [HTML artifacts](#artifacts) do: no network, no access to kindric. An element moves among its neighbours only, it is not placed freely. An account of a closed group does not get this tool.
+kindric changes no file itself. The page runs in a sandboxed frame, as the [HTML artifacts](#artifacts) do: no network, no access to kindric. An element moves among its neighbours only, it is not placed freely. For an account of a closed group, `edit_page` refuses a page from a folder the account may not read.
 
 Agents learn how to do all this from the skill `kindric-page`, written at each start beside `kindric-ui` (see [Arranging the page](#arranging-the-page)).
 

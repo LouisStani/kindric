@@ -159,26 +159,11 @@ fn apply_provider(
     Ok(())
 }
 
-/// The hooks of kindric a session gets. An isolated account gets those of the user being away
-/// (309) and of the overview (329, 366, 368): they only put its questions and its progress
-/// before the user and give back the user's answers, while messages and waking would let
-/// something cross from one account to another (039). Its artifacts are kept apart (710), so the
-/// Stop hook that asks to keep them comes too. The guard neither: the rules it holds are the
-/// user's own, not those of a closed group.
+/// The hooks of kindric a session gets: all of them, an isolated account too (decision 822), but
+/// the guard, which it does not get: the rules it holds are the user's own, not those of a closed
+/// group.
 fn hooks_for(isolated: bool, all: usage::KindricHooks) -> usage::KindricHooks {
-    if isolated {
-        usage::KindricHooks {
-            away: all.away,
-            permission: all.permission,
-            start: all.start,
-            artifacts: all.artifacts,
-            tasks: all.tasks,
-            question: all.question,
-            ..usage::KindricHooks::default()
-        }
-    } else {
-        all
-    }
+    usage::KindricHooks { guard: all.guard.filter(|_| !isolated), ..all }
 }
 
 /// Prepares `claude` for `name`: links the shared configuration again (a shared
@@ -393,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn an_isolated_account_gets_the_away_overview_and_artifacts_hooks_alone() {
+    fn an_isolated_account_gets_every_hook_but_the_guard() {
         let all = usage::KindricHooks {
             unread: Some("k unread".into()),
             away: Some("k away-hook".into()),
@@ -408,16 +393,7 @@ mod tests {
             manage: Some("k manage-start".into()),
         };
         let isolated = hooks_for(true, all.clone());
-        let expected = usage::KindricHooks {
-            away: Some("k away-hook".into()),
-            permission: Some("k permission-hook".into()),
-            start: Some("k overview-start".into()),
-            artifacts: Some("k artifact-check".into()),
-            tasks: Some("k task-check".into()),
-            question: Some("k question-check".into()),
-            ..usage::KindricHooks::default()
-        };
-        assert_eq!(isolated, expected, "no messages, no waking, no guard, no adding through kindric");
+        assert_eq!(isolated, usage::KindricHooks { guard: None, ..all.clone() }, "the user's own rules stay out of a closed group");
         assert_eq!(hooks_for(false, all.clone()), all, "a shared account gets them all");
         assert_eq!(hooks_for(true, usage::KindricHooks::default()), usage::KindricHooks::default(), "none when kindric has none");
     }

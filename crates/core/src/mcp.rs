@@ -124,21 +124,6 @@ fn current_session(file: &Path) -> Option<String> {
     mailbox::is_valid_session_id(&session).then_some(session)
 }
 
-/// The tools that let sessions see each other: never for a member of a closed group.
-const MESSAGE_TOOLS: [&str; 3] = ["list_sessions", "send_message", "read_messages"];
-
-/// The tools that find and add servers and plugins through kindric: never for a member of a
-/// closed group, whose servers and plugins are its own (decision 725).
-const ADD_TOOLS: [&str; 2] = ["search", "add"];
-
-/// The tools that run the user's workflows: never for a member of a closed group, whose accounts
-/// no workflow uses.
-const WORKFLOW_TOOLS: [&str; 4] = ["list_workflows", "run_workflow", "read_run", "stop_workflow"];
-
-/// The tool that shows the user a page to change by hand: never for a member of a closed group, as
-/// the other windows of kindric.
-const EDIT_TOOL: &str = "edit_page";
-
 /// Says whether a workflow may use an account a session names, and why not.
 pub type AccountCheck = Box<dyn Fn(&str) -> Result<(), String>>;
 
@@ -149,11 +134,14 @@ const OPENCODE_TOOL_SECONDS: u64 = 12 * 60 * 60;
 /// `add` and `edit_page` give up this long before the agent would end the call, and takes the request back.
 const GIVE_UP_MARGIN_SECONDS: u64 = 60;
 
-/// A member of a closed group gets its group's artifacts and nothing else of the server.
+/// The closed group of the caller's account. It gets every tool, as any account (decision 822),
+/// kept to its group: its artifacts, its sessions and the runs on its accounts.
 pub struct Closed {
     pub group: String,
-    /// What the account may not read (`kindric_accounts::isolation::unreadable`): no copy is made
-    /// from there, it would hand the file over to the session.
+    /// The accounts of the group, the caller's included.
+    pub members: Vec<String>,
+    /// What the account may not read (`kindric_accounts::isolation::unreadable`): no file from
+    /// there is kept nor shown, it would hand it over to the session.
     pub unreadable: Vec<PathBuf>,
 }
 
@@ -169,7 +157,7 @@ fn check_reachable(source: &Path, closed: &Closed) -> Result<(), String> {
     });
     if barred {
         return Err(format!(
-            "{} is out of reach of the sessions of the closed group {}: kindric keeps no copy of it",
+            "{} is out of reach of the sessions of the closed group {}: kindric neither keeps nor shows it",
             source.display(),
             closed.group
         ));
@@ -235,15 +223,6 @@ fn response(id: &Value, result: Value) -> Value {
 
 fn error_response(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-}
-
-/// The tools a caller is offered: the artifacts alone for a member of a closed group.
-fn tools_for(closed: bool) -> Value {
-    let mut tools = tool_definitions();
-    if closed && let Some(list) = tools["tools"].as_array_mut() {
-        list.retain(|tool| !tool["name"].as_str().is_some_and(|name| MESSAGE_TOOLS.contains(&name) || ADD_TOOLS.contains(&name) || WORKFLOW_TOOLS.contains(&name) || name == EDIT_TOOL));
-    }
-    tools
 }
 
 fn tool_definitions() -> Value {
@@ -495,7 +474,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         self
     }
 
-    /// The server of a member of a closed group: its artifacts only.
+    /// The server of a member of a closed group.
     pub fn closed(mut self, closed: Closed) -> Self {
         self.closed = Some(closed);
         self
@@ -515,6 +494,11 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
 
     fn closed_group(&self) -> Option<&str> {
         self.closed.as_ref().map(|closed| closed.group.as_str())
+    }
+
+    /// The accounts of the caller's closed group, which its workflows keep to.
+    fn group_members(&self) -> Option<&[String]> {
+        self.closed.as_ref().map(|closed| closed.members.as_slice())
     }
 
     /// Answers one JSON-RPC message, the answer of a call that waits included; notifications get
@@ -539,9 +523,9 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         let reply = match method {
             "initialize" => response(id, self.initialize(&params)),
             "ping" => response(id, json!({})),
-            "tools/list" => response(id, tools_for(self.closed.is_some())),
-            "tools/call" if params.get("name").and_then(Value::as_str) == Some("add") && self.closed.is_none() => return Some(self.add(id, &params)),
-            "tools/call" if params.get("name").and_then(Value::as_str) == Some(EDIT_TOOL) && self.closed.is_none() => return Some(self.edit_page(id, &params)),
+            "tools/list" => response(id, tool_definitions()),
+            "tools/call" if params.get("name").and_then(Value::as_str) == Some("add") => return Some(self.add(id, &params)),
+            "tools/call" if params.get("name").and_then(Value::as_str) == Some("edit_page") => return Some(self.edit_page(id, &params)),
             "tools/call" => response(id, self.call_tool(&params)),
             _ => error_response(id, -32601, &format!("method not found: {method}")),
         };
@@ -594,7 +578,11 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
         let found = self.caller.identity(params).and_then(|me| {
             let path = arguments.get("path").and_then(Value::as_str).ok_or("missing argument: path")?;
-            Ok((me, page_edit::page_at(&self.source_path(path))?))
+            let page = page_edit::page_at(&self.source_path(path))?;
+            if let Some(closed) = &self.closed {
+                check_reachable(&page, closed)?;
+            }
+            Ok((me, page))
         });
         let (me, path) = match found {
             Ok(found) => found,
@@ -631,51 +619,31 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
         }))
     }
 
-    /// The handshake, with how a session adds through kindric when it can (decision 725): a closed
-    /// group has no `search` nor `add`, so nothing is said there.
+    /// The handshake, with how a session adds through kindric (decision 725).
     fn initialize(&self, params: &Value) -> Value {
         let protocol = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(FALLBACK_PROTOCOL);
-        let mut answer = json!({
+        json!({
             "protocolVersion": protocol,
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") }
-        });
-        if self.closed.is_none() {
-            answer["instructions"] = Value::from(session_add::MANAGE);
-        }
-        answer
+            "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+            "instructions": session_add::MANAGE
+        })
     }
 
     fn call_tool(&self, params: &Value) -> Value {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-        if let Some(group) = self.closed_group().filter(|_| MESSAGE_TOOLS.contains(&name)) {
-            let account = self.caller.account();
-            return tool_text(format!("account {account} is in the closed group {group}: messages between sessions are disabled"), true);
-        }
-        if let Some(group) = self.closed_group().filter(|_| ADD_TOOLS.contains(&name)) {
-            let account = self.caller.account();
-            return tool_text(format!("account {account} is in the closed group {group}: kindric adds no servers or plugins there"), true);
-        }
-        if let Some(group) = self.closed_group().filter(|_| WORKFLOW_TOOLS.contains(&name)) {
-            let account = self.caller.account();
-            return tool_text(format!("account {account} is in the closed group {group}: kindric runs no workflow there"), true);
-        }
-        if let Some(group) = self.closed_group().filter(|_| name == EDIT_TOOL) {
-            let account = self.caller.account();
-            return tool_text(format!("account {account} is in the closed group {group}: kindric shows no page to change there"), true);
-        }
         let result = self.caller.identity(params).and_then(|me| match name {
             "list_sessions" => self.list_sessions(&me),
             "send_message" => self.send_message(&me, &arguments),
             "read_messages" => self.read_messages(&me),
             "keep_artifact" => self.keep_artifact(&me, &arguments),
             "list_artifacts" => self.list_artifacts(&arguments),
-            "list_workflows" => kindric_flows::tool::list(&self.flows_root()),
+            "list_workflows" => kindric_flows::tool::list(&self.flows_root(), self.group_members()),
             "run_workflow" => self.run_workflow(&me, &arguments),
-            "read_run" => kindric_flows::tool::read_here(&self.flows_root(), arguments.get("id").and_then(Value::as_str), &me.session_id),
+            "read_run" => kindric_flows::tool::read_here(&self.flows_root(), arguments.get("id").and_then(Value::as_str), &me.session_id, self.group_members()),
             "stop_workflow" => match arguments.get("id").and_then(Value::as_str) {
-                Some(id) => kindric_flows::tool::stop(&self.flows_root(), id),
+                Some(id) => kindric_flows::tool::stop(&self.flows_root(), id, self.group_members()),
                 None => Err("stop_workflow needs the run's id, as run_workflow gave it".to_string()),
             },
             "search" => catalog_search::answer(arguments.get("query").and_then(Value::as_str).unwrap_or_default(), &self.search),
@@ -833,10 +801,21 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
                 values.insert(name.clone(), value);
             }
         }
-        let account = arguments.get("account").and_then(Value::as_str).filter(|account| !account.trim().is_empty()).map(str::to_string);
-        if let Some(account) = &account {
-            (self.account_check)(account)?;
-        }
+        let named = arguments.get("account").and_then(Value::as_str).filter(|account| !account.trim().is_empty()).map(str::to_string);
+        let group = self.group_members();
+        let account = match (named, group) {
+            (Some(account), Some(members)) if !members.contains(&account) => {
+                return Err(format!("a workflow cannot use the account « {account} » from here: the accounts it can use are {}", members.join(", ")));
+            },
+            (Some(account), None) => {
+                (self.account_check)(&account)?;
+                Some(account)
+            },
+            (Some(account), Some(_)) => Some(account),
+            // Left to the workflow, its agents could run on an account out of the group.
+            (None, Some(_)) => Some(me.account.clone()),
+            (None, None) => None,
+        };
         // The session's own folder: Claude Code starts its servers there, others may not.
         let project = self
             .sessions()
@@ -845,7 +824,7 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
             .map(|session| PathBuf::from(session.cwd))
             .filter(|cwd| cwd.is_absolute())
             .unwrap_or_else(|| self.place.cwd.clone());
-        let asked = kindric_flows::tool::Asked { workflow, project: &project, account, values, session: &me.session_id };
+        let asked = kindric_flows::tool::Asked { workflow, project: &project, account, values, session: &me.session_id, group };
         kindric_flows::tool::run(&self.flows_root(), asked, mailbox::now_secs() as i64)
     }
 
@@ -862,8 +841,8 @@ impl<F: Fn() -> io::Result<Vec<SessionInfo>>> Server<F> {
     }
 }
 
-/// `account`: given by `kindric mcp --account`, for Codex; else Claude Code's environment says.
-/// A workflow may use a registered account outside closed groups.
+/// A workflow launched from an account outside closed groups may use a registered account outside
+/// them too.
 fn workflow_account(account: &str) -> Result<(), String> {
     let paths = accounts::paths().map_err(|error| format!("the accounts could not be read: {error}"))?;
     let (registered, _) = accounts::registered(&paths).map_err(|error| format!("the accounts could not be read: {error}"))?;
@@ -875,13 +854,15 @@ fn workflow_account(account: &str) -> Result<(), String> {
     Err(format!("a workflow cannot use the account « {account} »: the accounts it can use are {}", usable.join(", ")))
 }
 
+/// `account`: given by `kindric mcp --account`, for Codex and OpenCode; else Claude Code's
+/// environment says.
 pub fn run(account: Option<&str>) -> io::Result<()> {
     let caller = match account {
         Some(account) => Caller::Account(account.to_string()),
         None => caller_from_env()?,
     };
-    let closed = match accounts::closed_group_of(caller.account())? {
-        Some(group) => Some(Closed { group, unreadable: accounts::unreadable_by(caller.account())? }),
+    let closed = match accounts::closed_group(caller.account())? {
+        Some((group, members)) => Some(Closed { group, members, unreadable: accounts::unreadable_by(caller.account())? }),
         None => None,
     };
     let place = Place { data_dir: mailbox::data_dir()?, cwd: std::env::current_dir()? };
@@ -894,7 +875,9 @@ pub fn run(account: Option<&str>) -> io::Result<()> {
         Caller::Session(_) | Caller::Followed { .. } => Agent::ClaudeCode,
     };
     let limit = if agent == Agent::OpenCode { OPENCODE_TOOL_SECONDS } else { kindric_accounts::mcp::TOOL_TIMEOUT_SECONDS };
-    let mut server = Server::new(caller, Mailbox::new(mailbox::default_root()?), accounts::messaging_snapshot, place, notify)
+    let members = closed.as_ref().map(|closed| closed.members.clone());
+    let sessions = move || accounts::messaging_snapshot(members.as_deref());
+    let mut server = Server::new(caller, Mailbox::new(mailbox::default_root()?), sessions, place, notify)
         .giving_up(Duration::from_secs(limit - GIVE_UP_MARGIN_SECONDS))
         .in_a_step(kindric_flows::agent::in_an_agent_node());
     if let Some(closed) = closed {
@@ -1179,7 +1162,8 @@ mod tests {
     }
 
     fn closed_server(root: &Path, unreadable: Vec<PathBuf>) -> Server<impl Fn() -> io::Result<Vec<SessionInfo>> + use<>> {
-        server("cccccccc-3333", "pro", root).closed(Closed { group: "work".into(), unreadable })
+        let members = vec!["pro".to_string(), "joe".to_string()];
+        server("cccccccc-3333", "pro", root).closed(Closed { group: "work".into(), members, unreadable })
     }
 
     #[test]
@@ -1241,29 +1225,22 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_group_gets_its_artifacts_and_no_messages() {
+    fn a_closed_group_gets_every_tool_and_its_own_artifacts() {
         let root = temp_root("closed");
         std::fs::create_dir_all(root.join("work")).unwrap();
         std::fs::write(root.join("work").join("plan.pdf"), b"pdf").unwrap();
         let pro = closed_server(&root, Vec::new());
         let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-11-25" } });
-        assert!(pro.handle(&init).unwrap()["result"].get("instructions").is_none(), "no tools to add there, nothing said");
-        let list = pro.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
-        let names: Vec<_> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
-        assert_eq!(names, ["keep_artifact", "list_artifacts"]);
-        for tool in MESSAGE_TOOLS.iter().chain(&ADD_TOOLS).chain(&WORKFLOW_TOOLS).chain(&[EDIT_TOOL]) {
-            let refused = call(&pro, tool, json!({ "to": "aaaaaaaa", "text": "hi", "query": "linear" }));
-            assert_eq!(refused["isError"], true, "{tool}");
-            assert!(text(&refused).contains("closed group work"), "{}", text(&refused));
-        }
-        assert_eq!(Mailbox::new(root.clone()).unread_count("aaaaaaaa-1111").unwrap(), 0, "nothing was sent");
+        let open = server("aaaaaaaa-1111", "louis", &root);
+        assert_eq!(pro.handle(&init), open.handle(&init), "told how to add as the others");
+        let tools = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        assert_eq!(pro.handle(&tools), open.handle(&tools), "the same tools as the others");
         let kept = call(&pro, "keep_artifact", json!({ "path": "plan.pdf", "for": "user" }));
         assert_eq!(kept["isError"], false, "{}", text(&kept));
         let store = artifacts::root_of(&root.join("data"), None, Some("work"));
         assert!(store.join("user").join("plan.pdf").is_file());
         assert!(!root.join("data").join("artifacts").exists(), "nothing in the open accounts' folder");
         assert!(text(&call(&pro, "list_artifacts", json!({ "for": "user" }))).contains("plan.pdf"));
-        let open = server("aaaaaaaa-1111", "louis", &root);
         assert!(!text(&call(&open, "list_artifacts", json!({ "for": "user" }))).contains("plan.pdf"), "the others never see it");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1322,8 +1299,6 @@ mod tests {
         assert_eq!(reply["result"]["isError"], true);
         assert_eq!(text(&reply["result"]), "kindric cannot add io.example/keyed: needs sign-in. Tell the user; do not write its config yourself.");
         assert!(!root.join("data").join("additions").exists(), "nothing was put before the user");
-        let refused = call(&closed_server(&root, Vec::new()), "add", json!({ "name": "app.linear/linear", "reason": "x" }));
-        assert_eq!(text(&refused), "account pro is in the closed group work: kindric adds no servers or plugins there");
     }
 
     #[test]
@@ -1390,8 +1365,8 @@ mod tests {
         assert!(text(&found).contains("The MCP Registry could not be searched: no registry in tests, asked for linear"), "{}", text(&found));
         let empty = call(&open, "search", json!({}));
         assert_eq!(empty["isError"], true, "{}", text(&empty));
-        let refused = call(&closed_server(&root, Vec::new()), "search", json!({ "query": "linear" }));
-        assert_eq!(text(&refused), "account pro is in the closed group work: kindric adds no servers or plugins there");
+        let closed = call(&closed_server(&root, Vec::new()), "search", json!({ "query": "linear" }));
+        assert_eq!(text(&closed), text(&found), "a closed group searches as the others");
     }
 
     #[test]
@@ -1400,30 +1375,101 @@ mod tests {
         let other = root.join("accounts").join("louis");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
-        std::fs::write(other.join("secret.md"), b"s").unwrap();
+        std::fs::write(other.join("secret.html"), b"s").unwrap();
         let server = closed_server(&root, vec![other.clone()]);
-        for path in [other.join("secret.md"), root.join("work").join("..").join("accounts").join("louis").join("secret.md")] {
+        for path in [other.join("secret.html"), root.join("work").join("..").join("accounts").join("louis").join("secret.html")] {
             let refused = call(&server, "keep_artifact", json!({ "path": path, "for": "claude" }));
             assert_eq!(refused["isError"], true, "{}", path.display());
             assert!(text(&refused).contains("out of reach"), "{}", text(&refused));
+            let hidden = call(&server, "edit_page", json!({ "path": path }));
+            assert!(hidden["isError"] == true && text(&hidden).contains("out of reach"), "not shown either: {}", text(&hidden));
         }
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(other.join("secret.md"), root.join("work").join("link.md")).unwrap();
-            let linked = call(&server, "keep_artifact", json!({ "path": "link.md", "for": "claude" }));
+            std::os::unix::fs::symlink(other.join("secret.html"), root.join("work").join("link.html")).unwrap();
+            let linked = call(&server, "keep_artifact", json!({ "path": "link.html", "for": "claude" }));
             assert_eq!(linked["isError"], true, "a link to it is refused too: {}", text(&linked));
         }
         assert!(!artifacts::root_of(&root.join("data"), None, Some("work")).exists(), "nothing was copied");
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The server of `me` as `run` builds it, over a fleet of two open accounts and the closed
+    /// group `work`, pro and joe.
+    fn served(me: &str, account: &str, root: &Path) -> Server<impl Fn() -> io::Result<Vec<SessionInfo>> + use<>> {
+        let members = vec!["pro".to_string(), "joe".to_string()];
+        let closed = members.iter().any(|member| member == account).then(|| members.clone());
+        let group = closed.clone();
+        let sessions = move || {
+            let mut sessions = fleet();
+            sessions.push(session("joe", "site", "dddddddd-4444", Some("dddddddd")));
+            accounts::mark_isolated(&mut sessions, &members);
+            Ok(accounts::messaging_sessions(sessions, group.as_deref()))
+        };
+        let identity = Identity { session_id: me.into(), account: account.into() };
+        let place = Place { data_dir: root.join("data"), cwd: root.join("work") };
+        let server = Server::new(Caller::Session(identity), Mailbox::new(root.to_path_buf()), sessions, place, Box::new(|_, _| Ok(())));
+        match closed {
+            Some(members) => server.closed(Closed { group: "work".into(), members, unreadable: Vec::new() }),
+            None => server,
+        }
+    }
+
     #[test]
-    fn sessions_of_isolated_accounts_cannot_be_reached() {
-        let mut sessions = fleet();
-        accounts::mark_isolated(&mut sessions, &["pro".to_string()]);
-        let reachable = accounts::messaging_sessions(sessions);
-        assert!(resolve(&reachable, "cccccccc", "aaaaaaaa-1111").is_err());
-        assert!(resolve(&reachable, "bbbbbbbb", "aaaaaaaa-1111").is_ok());
+    fn a_closed_group_exchanges_messages_within_itself_alone() {
+        let root = temp_root("closed-messages");
+        let pro = served("cccccccc-3333", "pro", &root);
+        let joe = served("dddddddd-4444", "joe", &root);
+        let louis = served("aaaaaaaa-1111", "louis", &root);
+        let listed = call(&pro, "list_sessions", json!({}));
+        assert!(text(&listed).contains("account pro") && text(&listed).contains("account joe"), "{}", text(&listed));
+        assert!(!text(&listed).contains("louis") && !text(&listed).contains("lystriq"), "{}", text(&listed));
+        let seen = call(&louis, "list_sessions", json!({}));
+        assert!(text(&seen).contains("lystriq") && !text(&seen).contains("joe") && !text(&seen).contains("account pro"), "{}", text(&seen));
+
+        let sent = call(&pro, "send_message", json!({ "to": "dddddddd", "text": "the build is green" }));
+        assert_eq!(sent["isError"], false, "{}", text(&sent));
+        assert!(text(&call(&joe, "read_messages", json!({}))).contains("the build is green"));
+        for (from, to) in [(&pro, "aaaaaaaa"), (&louis, "dddddddd")] {
+            let refused = call(from, "send_message", json!({ "to": to, "text": "hi" }));
+            assert!(refused["isError"] == true && text(&refused).starts_with("No other session matches"), "{}", text(&refused));
+        }
+        let mailbox = Mailbox::new(root.clone());
+        assert_eq!(mailbox.unread_count("aaaaaaaa-1111").unwrap() + mailbox.unread_count("dddddddd-4444").unwrap(), 0, "nothing crossed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_closed_group_runs_workflows_on_its_accounts_alone() {
+        use kindric_flows::blueprint::{Blueprint, Kind, Node};
+        let root = temp_root("closed-workflows");
+        let flows = kindric_flows::store::root(&root.join("data"));
+        let start = Node {
+            id: "start".into(),
+            title: "Start".into(),
+            kind: Kind::Start { inputs: Vec::new(), schedules: Vec::new(), events: Vec::new() },
+            needs: Vec::new(),
+            x: 0.0,
+            y: 0.0,
+        };
+        let blueprint = Blueprint { id: "triage".into(), name: "Triage".into(), description: String::new(), nodes: vec![start], edges: Vec::new() };
+        kindric_flows::store::save(&flows, &blueprint).unwrap();
+        let _service = kindric_flows::lock::hold(&flows).unwrap();
+        let pro = closed_server(&root, Vec::new());
+        assert!(text(&call(&pro, "list_workflows", json!({}))).contains("Triage"));
+        let refused = call(&pro, "run_workflow", json!({ "workflow": "Triage", "account": "louis" }));
+        assert_eq!(text(&refused), "a workflow cannot use the account « louis » from here: the accounts it can use are pro, joe");
+        for (named, used) in [(json!({ "workflow": "Triage" }), "pro"), (json!({ "workflow": "Triage", "account": "joe" }), "joe")] {
+            let ran = call(&pro, "run_workflow", named);
+            assert_eq!(ran["isError"], false, "{}", text(&ran));
+            let (launches, _) = kindric_flows::launch::asked(&flows).unwrap();
+            let [(id, launch, _)] = launches.as_slice() else { panic!("one launch: {launches:?}") };
+            assert_eq!(launch.account.as_deref(), Some(used));
+            assert!(text(&call(&pro, "read_run", json!({ "id": id }))).contains("waits for"), "its group's run");
+            let stopped = call(&pro, "stop_workflow", json!({ "id": id }));
+            assert_eq!(stopped["isError"], false, "{}", text(&stopped));
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

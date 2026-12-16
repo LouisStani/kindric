@@ -256,7 +256,7 @@ How it works:
 - `skills/` is a folder of links, made again before each session (since 3.0.0): one per skill of `~/.codex/skills`. A file or folder you put there yourself is kept, and so is the `.system` folder Codex writes. The links to the skills of groups (3.x) are taken out. Before 3.0.0, `skills/` was a link to `~/.codex/skills`: it gives way to the folder.
 - The MCP servers of groups that 3.x declared through Codex, `mcp_servers.<group>-<server>`, are taken out before the next session (since 4.0.0).
 - `run` starts `codex` with `CODEX_HOME` set to the account's directory, without `OPENAI_API_KEY` and `CODEX_API_KEY`, and without the variables of a Claude Code or Codex session (`CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR`, `CLAUDE_JOB_DIR`, `CODEX_THREAD_ID`): the daemon keeps the environment it starts with and hands it to every command of every session. To use an OpenAI key instead of ChatGPT: `printenv OPENAI_API_KEY | kindric-accounts run cx login --with-api-key`. Codex keeps that key itself.
-- Before a session, kindric-accounts declares kindric's MCP server in the account through Codex (`config/batchWrite`, never by writing `config.toml`): `mcp_servers.kindric` runs `kindric mcp --account <name>`, with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` passed on and its tools allowed without asking. Only when the `kindric` in `PATH` can run it, and never for an isolated account. `.kindric-mcp` in the account's directory remembers what was declared, so that Codex is asked again only when it changes.
+- Before a session, kindric-accounts declares kindric's MCP server in the account through Codex (`config/batchWrite`, never by writing `config.toml`): `mcp_servers.kindric` runs `kindric mcp --account <name>`, with `XDG_CONFIG_HOME` and `XDG_DATA_HOME` passed on and its tools allowed without asking. Only when the `kindric` in `PATH` can run it. `.kindric-mcp` in the account's directory remembers what was declared, so that Codex is asked again only when it changes.
 - Before a session, kindric-accounts also adds kindric's overview folder (`overview` next to kindric's data) to the account's `sandbox_workspace_write.writable_roots`, through Codex, after the folders already there: `kindric ask` writes its question there from Codex's sandbox. `.kindric-overview` in the account's directory remembers it.
 - `status` asks `codex login status` whether the account is signed in. Its sessions are those loaded in the account's Codex daemon, asked over its socket, `<CODEX_HOME>/app-server-control/app-server-control.sock`.
 - [kindric](../../docs/desktop.md#codex-accounts) lists, opens, starts and stops the sessions of a Codex account through the same daemon.
@@ -265,7 +265,7 @@ Limits:
 
 - A Unix socket path cannot be longer than 103 bytes on every system, so `add` refuses a name that would make it longer. Take a shorter name.
 - On Windows, the sessions of a Codex account are not counted yet.
-- `--provider` and `token` do not apply to a Codex account yet. In a closed group, it does not get kindric's server.
+- `--provider` and `token` do not apply to a Codex account yet.
 
 ## OpenCode accounts
 
@@ -291,7 +291,7 @@ How it works:
 Limits:
 
 - kindric lists, opens and starts the sessions of an OpenCode account through its service, which kindric itself asks: kindric-accounts makes no request to it.
-- `--provider` and `token` do not apply to an OpenCode account: OpenCode keeps its own providers. In a closed group, it does not get kindric's server.
+- `--provider` and `token` do not apply to an OpenCode account: OpenCode keeps its own providers.
 
 ## kindric's messages server
 
@@ -301,7 +301,7 @@ The sessions of an account still get kindric's messages server, without adding i
 
 - Only when the `kindric` in `PATH` can run the server. Without kindric, nothing is passed.
 - An account that declares a server named `kindric` itself, at any scope, keeps its own.
-- A member of a closed group gets the server too, which then offers it its artifacts alone: `keep_artifact` and `list_artifacts`, kept apart for its group, no messages, no `search`, no `add` and no `edit_page`. Without kindric, it gets an empty file.
+- A member of a closed group gets the server too, with the same tools, kept to its group: its messages, its artifacts and its workflow runs stay among the accounts of the group. Without kindric, it gets an empty file.
 
 Before 4.0.0, the user-scope servers of every account went to the accounts that shared a group with it, and kindric's server reached them that way. A `kindric` you added in an account before 4.0.0 still works, in that account only.
 
@@ -321,13 +321,13 @@ Claude Code tells how much of its limits an account used, over five hours and ov
 When `kindric` is installed, sessions can send each other messages through its MCP server. A session only reads them when it calls `read_messages`, so kindric-accounts adds a hook to the sessions it starts: before each prompt and after each tool, `kindric unread` tells the session, once per new message, that a message is waiting and who sent it. The message itself stays to be read with the tool.
 
 - The hook comes after your own hooks for these events; your `settings.json` is never written.
-- An isolated account gets no hook: it is kept out of the messages.
+- An isolated account gets them too: its messages are those of its group.
 - It is added only when the `kindric` in `PATH` knows `unread`. An older one is left out.
 - A session waiting for you sees the notice with your next prompt, unless the message asks it to act now (below).
 
 A message sent with `wake` asks the other session to act now. kindric-accounts adds a hook for it on Stop and on SessionStart, run in the background (`asyncRewake`, timeout 24 h): after each turn, and each time the session starts or starts again, `kindric wait-message` waits for such a message and exits with code 2, which wakes the session with the notice. A session that has not ended a turn yet waits too. Only the latest wait of a session stays; an older one ends without a word. A session at rest for more than a day wakes no more until its next turn.
 
-- It is added only when the `kindric` in `PATH` knows `wait-message`, and never for an isolated account.
+- It is added only when the `kindric` in `PATH` knows `wait-message`.
 - With it, `mcp__kindric__read_messages` is allowed in the same file, after your own rules: a session woken while you are not there can read the message. Sending one still asks.
 
 ## Away, in kindric
@@ -341,7 +341,7 @@ In kindric, you can say you are away for a while from a session. kindric-account
 A session that has finished runs `kindric away done <session id>` and stops. A session that cannot go on without you runs `kindric away blocked <session id> "<what it needs>"`: what it needs goes to the overview, and Stop lets it end its turns until you answer. Stop also lets a session stop when, relaunched by the hook, it ran no tool: that turn goes to the overview with its last words, and the session is not relaunched in a loop. Stop lets a session end its turn, too, while a command, an agent or a Monitor it started in the background still runs and showed a sign of life (its launch, new output, a Monitor event) in the last 30 minutes: Claude Code wakes the session when it ends. Only a session that `kindric wait-message` waits for (not one of an isolated account), since that hook also wakes it after 30 minutes asleep if the task still runs: a server that keeps logging never ends. Commands are still checked until you are back.
 
 - The hook comes after your own hooks, and does nothing for a session you are not away from: Claude Code decides and asks as usual.
-- An isolated account gets this hook too, with those of the overview (below) and no other hook of kindric's: it reads only kindric's marks of absence, nothing of another account.
+- An isolated account gets this hook too: it reads only kindric's marks of absence, nothing of another account.
 - It is added only when the `kindric` in `PATH` knows `away-hook`.
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have it.
 
@@ -357,7 +357,7 @@ kindric shows what your sessions are doing on one page, where you answer their q
 - The hooks come after your own hooks, and after the hook of absence: while you are away from a session, that one answers and the overview stays out of it.
 - An isolated account gets them too: they put its questions before you and give back your answers, nothing of another account.
 - Each is added only when the `kindric` in `PATH` knows it (`permission-hook`, `overview-start`, `question-check`, `task-check`).
-- SessionStart, `kindric manage-start`, for an account outside a closed group, Claude Code and Codex: tells the session that kindric manages its MCP servers, skills and mods, and that it adds one with the `search` and `add` tools of kindric's MCP server, never `claude mcp add` or the config files. The server says the same in its instructions, which OpenCode passes on to the model.
+- SessionStart, `kindric manage-start`, Claude Code and Codex: tells the session that kindric manages its MCP servers, skills and mods, and that it adds one with the `search` and `add` tools of kindric's MCP server, never `claude mcp add` or the config files. The server says the same in its instructions, which OpenCode passes on to the model.
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have them.
 
 ## Guard, in kindric
@@ -381,7 +381,7 @@ kindric keeps the files a session made for you (a page, an image, a PDF) when th
 - A file counts when the session wrote it with Write, or when a shell command names it as its output (`-o`, `--output=`, `--screenshot=`, `>`), with one of the extensions `.html`, `.svg`, `.png`, `.jpg`, `.gif`, `.webp`, `.pdf`, `.mp4` and a few more. A path the shell still has to expand (`$OUT/a.png`) and a file a script writes on its own are not seen.
 - It asks once per turn: at the second stop, Claude Code says the hook refused already (`stop_hook_active`), and the hook lets it stop.
 - The hook comes after your own Stop hooks and kindric's others.
-- Not yet for an isolated account, though it can keep artifacts.
+- An isolated account gets it too.
 - It is added only when the `kindric` in `PATH` knows `artifact-check`.
 - Claude Code reads the settings when a session starts: only sessions started after kindric is installed have it.
 
@@ -470,9 +470,9 @@ From 3.0.0 to 4.0.0, each group had a folder, `~/.config/kindric-accounts/groups
 
 ### Isolated accounts
 
-The members of a closed group are isolated: kept apart from every other account, the members of their own group included (since 4.0.0). They do not send each other messages yet.
+The members of a closed group are isolated: kept apart from every other account, the members of their own group included (since 4.0.0). They can send each other messages.
 
-An isolated account gets kindric's server for its artifacts only: it lists no session and sends or reads no message. What its sessions keep goes to `~/.local/share/kindric/closed-artifacts/<group>/`, which no other account sees, and the server copies no file from a folder the account may not read. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
+An isolated account gets kindric's server with every tool, as any account, kept to its group: its sessions list and write to those of its group's accounts only, and its workflows run on them. What its sessions keep goes to `~/.local/share/kindric/closed-artifacts/<group>/`, which no other account sees, and the server neither keeps nor shows a file from a folder the account may not read. Its own servers, added in that account, still work. It keeps the shared `CLAUDE.md`, skills, agents, commands, plugins, themes and settings.
 
 Joining or leaving a closed group applies from the next launch: restart the sessions already running.
 
@@ -482,7 +482,7 @@ Its sessions also receive the files of `~/.kindric/memory/global-ferme`, a copy 
 
 These are rules of Claude Code, not a wall. Its file tools and the file commands it recognizes in Bash obey them. A script that opens a file itself, or a `grep -r` run from inside the folder, does not. For a real barrier, run the account under another system user.
 
-[kindric](https://github.com/LouisStani/kindric) also keeps isolated accounts out of its messages between sessions. It shows `~/.claude` as the account `default`: putting `default` in a closed group keeps it out of messages too.
+[kindric](https://github.com/LouisStani/kindric) also keeps the messages between sessions within a closed group, or among the accounts outside every closed group. It shows `~/.claude` as the account `default`: putting `default` in a closed group does the same for it.
 
 ## Security and billing
 
