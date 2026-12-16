@@ -1250,10 +1250,13 @@ class QuestionOfTheReply(Journey):
         self.assertEqual(texts(driver, ".control-stage .request.is-ask .request-context"), ["The menu is ready."])
         self.assertEqual(texts(driver, "article.control-row .row-badge.keeps"), [], "its turn is over: it does not work meanwhile")
         question_check(session)
-        self.assertEqual(len(overview_requests()), 1, "asked once")
+        waiting = overview_requests()
+        self.assertEqual(len(waiting), 1, "asked once")
+        # The second check replaced the question (734): an answer to the first one, which the page
+        # shows until it reads the requests again, would go with it.
+        key = waiting[0].split(".")[0]
+        field = wait_until("the field of the question that waits", lambda: driver.find_all(f'.control-stage .request-field[data-key="{key}"]') or None)
         driver.screenshot(os.path.join(OUT, "QuestionOfTheReply-asked.png"))
-
-        field = wait_until("the answer field", lambda: driver.find_all(".control-stage .request.is-ask .request-field") or None)
         driver.type_into(field[0], "orange" + ENTER)
         typed = 'Answer to your question "Which colour for the buttons?": orange'
         wait_until("the answer typed into the session", lambda: prompts_of(session["sessionId"])[-1:] == [typed], timeout=30)
@@ -1395,8 +1398,11 @@ def opened() -> list[str]:
 
 
 def artifact_heads(driver: Driver) -> list[str]:
-    """The groups of the artifacts window, as "name · count"."""
-    return texts(driver, "#artifacts li.artifact-group")
+    """The chips of the groups in the bar of the artifacts window (706), as "name · count", without
+    the one of every file."""
+    heads = driver.script("""return [...document.querySelectorAll('#artifacts .artifacts-chip[data-group]')].map(
+      (chip) => `${chip.firstChild.textContent} · ${chip.querySelector('.artifacts-chip-count').textContent.trim()}`);""")
+    return [str(head) for head in heads] if isinstance(heads, list) else []
 
 
 def artifact_row(driver: Driver, name: str) -> str:
@@ -1409,7 +1415,8 @@ def artifact_row(driver: Driver, name: str) -> str:
 
 
 def artifact_head(driver: Driver, group: str) -> str:
-    found = driver.script("return document.querySelector(`#artifacts li.artifact-group[data-group='${arguments[0]}']`);", group)
+    """The chip of `group` in the bar, "" for the files in no group."""
+    found = driver.script("return document.querySelector(`#artifacts .artifacts-chip[data-group='${arguments[0]}']`);", group)
     if not isinstance(found, dict) or ELEMENT_KEY not in found:
         raise AssertionError(f"no group {group} in the artifacts window")
     return str(found[ELEMENT_KEY])
@@ -1454,12 +1461,14 @@ class ArtifactsWindow(Journey):
         driver.type_into(field, "final" + ENTER)
         wait_until("the group renamed", lambda: "final · 1" in artifact_heads(driver))
 
+        # The list shows the files of the chip chosen alone.
+        driver.click(artifact_head(driver, ""))
         driver.click(artifact_row(driver, "plan.md"))
         found = wait_until("plan.md handed to the system's app", lambda: [line for line in opened() if line.endswith("/plan.md")] or None)
         self.assertTrue(os.path.isfile(found[0]), found)
 
         driver.click(artifact_head(driver, "final"))
-        driver.press(DELETE)
+        driver.press(SHIFT, DELETE)
         wait_until("the question before removing", lambda: "remove the group final" in driver.text(driver.find("#artifacts .artifacts-body")))
         driver.press(ENTER)
         wait_until("the group gone, its file back in unsorted", lambda: artifact_heads(driver) == ["unsorted · 2"])
@@ -3306,6 +3315,8 @@ class UsageWindow(Journey):
         driver.press(CONTROL, ",")
         wait_until("the settings", lambda: dialog_open(driver, "settings"))
         click_text(driver, "#settings .settings-categories li", "accounts")
+        # The accounts, read as the settings open, push the button down when they come.
+        wait_until("the accounts read", lambda: texts(driver, "#settings li.account .account-name") or None)
         driver.click(driver.find("#settings .usage-open"))
         wait_until("the usage window, the settings closed", lambda: dialog_open(driver, "usage") and not dialog_open(driver, "settings"))
 
@@ -3348,6 +3359,8 @@ class StatsWindow(Journey):
         driver.press(CONTROL, ",")
         wait_until("the settings", lambda: dialog_open(driver, "settings"))
         click_text(driver, "#settings .settings-categories li", "accounts")
+        # The accounts, read as the settings open, push the button down when they come.
+        wait_until("the accounts read", lambda: texts(driver, "#settings li.account .account-name") or None)
         driver.click(driver.find("#settings .stats-open"))
         wait_until("the stats window, the settings closed", lambda: dialog_open(driver, "stats") and not dialog_open(driver, "settings"))
 
