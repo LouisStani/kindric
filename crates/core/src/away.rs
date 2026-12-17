@@ -395,8 +395,126 @@ pub fn user_words(session: &str, minutes: Option<u32>) -> String {
 /// A shell command cut into its simple commands (split on `;`, `&`, `|`, new lines, parentheses
 /// and backquotes, so that `(…)`, `$(…)` and `` `…` `` count as commands of their own), each into
 /// its words, quotes taken off. Quoted text is one word and never splits: `git commit -m "a; rm b"`
-/// is one command. Not a shell: what `sh -c` and `eval` run is read again by `what_waits`.
+/// is one command. Not a shell: what `sh -c` and `eval` run is read again by `what_waits`. The text
+/// of a here-document is no command, unless a shell reads it (`without_documents`).
 pub(crate) fn simple_commands(line: &str) -> Vec<Vec<String>> {
+    cut_commands(&without_documents(line))
+}
+
+/// Words of a line whose here-document may be run: the shells, what hands them a text or runs one
+/// elsewhere, and the end of a loop that reads it.
+const DOCUMENT_READERS: [&str; 12] = ["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "source", ".", "ssh", "su", "done"];
+
+/// A here-document announced on a line: the word that ends it, whether tabs may come before that
+/// word (`<<-`), and whether the shell still runs the `$(…)` of its text (a word without quotes).
+struct Document {
+    end: String,
+    tabs: bool,
+    expanded: bool,
+}
+
+/// The here-document whose mark `<<` comes just before `text`, and the length of the rest of it.
+fn document_mark(text: &str) -> Option<(Document, usize)> {
+    let tabs = text.starts_with('-');
+    let word = text[usize::from(tabs)..].trim_start_matches([' ', '\t']);
+    let start = text.len() - word.len();
+    let mut document = Document { end: String::new(), tabs, expanded: true };
+    let mut quote: Option<char> = None;
+    let mut length = word.len();
+    for (at, character) in word.char_indices() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => document.end.push(character),
+            (None, '\'' | '"') => {
+                quote = Some(character);
+                document.expanded = false;
+            },
+            (None, '\\') => document.expanded = false,
+            (None, c) if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')') => {
+                length = at;
+                break;
+            },
+            (None, c) => document.end.push(c),
+        }
+    }
+    (quote.is_none() && !document.end.is_empty()).then_some((document, start + length))
+}
+
+/// What follows the texts of `documents` in `text`, which starts with the first; nothing when one
+/// has no end (`$((1 << 2))` announces none) or when the shell runs a part of it.
+fn past_documents<'a>(text: &'a str, documents: &[Document]) -> Option<&'a str> {
+    let mut rest = text;
+    for document in documents {
+        loop {
+            if rest.is_empty() {
+                return None;
+            }
+            let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+            rest = after;
+            let word = if document.tabs { line.trim_start_matches('\t') } else { line };
+            if word == document.end {
+                break;
+            }
+            if document.expanded && (line.contains("$(") || line.contains('`')) {
+                return None;
+            }
+        }
+    }
+    Some(rest)
+}
+
+/// Whether a shell may run the here-documents announced on `line`: it names one, or goes on with
+/// the next command of a pipe. When in doubt, their text is read as commands.
+fn runs_documents(line: &str) -> bool {
+    line.trim_end().ends_with(['|', '\\'])
+        || cut_commands(line).iter().flatten().any(|word| DOCUMENT_READERS.contains(&word.rsplit('/').next().unwrap_or(word)))
+}
+
+/// `command` without the text of its here-documents, which is data: a note that says "git push"
+/// pushes nothing, and an apostrophe in it opens no quote.
+fn without_documents(command: &str) -> String {
+    let mut kept = String::with_capacity(command.len());
+    let mut line_start = 0;
+    let mut waiting: Vec<Document> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut rest = command;
+    while let Some(character) = rest.chars().next() {
+        if quote.is_none() && rest.starts_with("<<<") {
+            kept.push_str("<<<");
+            rest = &rest[3..];
+            continue;
+        }
+        if quote.is_none()
+            && let Some((document, length)) = rest.strip_prefix("<<").and_then(document_mark)
+        {
+            let (mark, after) = rest.split_at(2 + length);
+            kept.push_str(mark);
+            waiting.push(document);
+            rest = after;
+            continue;
+        }
+        kept.push(character);
+        rest = &rest[character.len_utf8()..];
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '\n') => {
+                let documents = std::mem::take(&mut waiting);
+                if !documents.is_empty()
+                    && !runs_documents(&kept[line_start..])
+                    && let Some(after) = past_documents(rest, &documents)
+                {
+                    rest = after;
+                }
+                line_start = kept.len();
+            },
+            _ => {},
+        }
+    }
+    kept
+}
+
+fn cut_commands(line: &str) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();

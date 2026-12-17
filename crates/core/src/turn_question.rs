@@ -111,6 +111,30 @@ fn readable_lines(text: &str) -> Vec<String> {
     lines
 }
 
+/// The text of each code block of a reply written in Markdown, the last one even when nothing
+/// closes it.
+pub(crate) fn code_blocks(text: &str) -> Vec<String> {
+    let mut open: Option<(char, usize)> = None;
+    let mut blocks: Vec<String> = Vec::new();
+    for line in text.lines() {
+        match (open, fence(line.trim())) {
+            (None, Some((mark, length, _))) => {
+                open = Some((mark, length));
+                blocks.push(String::new());
+            },
+            (Some((mark, length)), Some((closing, longer, true))) if closing == mark && longer >= length => open = None,
+            (Some(_), _) => {
+                if let Some(block) = blocks.last_mut() {
+                    block.push_str(line);
+                    block.push('\n');
+                }
+            },
+            (None, None) => {},
+        }
+    }
+    blocks
+}
+
 /// The mark of a line that opens or closes a code block, its length, and whether it is alone on
 /// the line, as one that closes a block is.
 fn fence(line: &str) -> Option<(char, usize, bool)> {
@@ -374,6 +398,13 @@ mod tests {
         assert_eq!(context_of("Options:\n- A\n- Je continue ?", "Je continue ?"), "Options:\n- A");
         assert_eq!(context_of("Étapes\n1. Je continue ?", "Je continue ?"), "Étapes");
         assert_eq!(context_of("Reste 3. Je continue ?", "Je continue ?"), "Reste 3.");
+    }
+
+    #[test]
+    fn the_code_blocks_of_a_reply_come_whole() {
+        let reply = "Run:\n```sh\na &&\n  b\n```\nthen `c`\n  ~~~\n```\nd\n  ~~~\n````\ne";
+        assert_eq!(code_blocks(reply), ["a &&\n  b\n", "```\nd\n", "e\n"]);
+        assert!(code_blocks("no code").is_empty());
     }
 
     #[test]

@@ -702,7 +702,8 @@ pub fn running_sessions(dir: &Path) -> usize {
 /// `prepare_mcp`), how kindric adds MCP servers, skills and mods, and for an account that is not
 /// isolated, the guard, as for Claude Code: Codex
 /// gives its shell commands to PreToolUse as `Bash`, in Claude Code's form, and keeps to a refusal
-/// (seen on Codex 0.173.0). Its edits through `apply_patch` are not seen by the guard. Not:
+/// (seen on Codex 0.173.0); its Stop gives the reply as `last_assistant_message`. Its edits through
+/// `apply_patch` are not seen by the guard. Not:
 /// - the questions put on kindric's page: Codex waits for this hook before it shows the question
 ///   in its TUI, which would stay blank until the page answers;
 /// - the wait for a message, which relies on a feature of Claude Code (`asyncRewake`);
@@ -1439,7 +1440,9 @@ mod tests {
         assert_eq!(written["hooks"]["SessionStart"][0]["hooks"][0]["command"], "k overview-start");
         assert_eq!(written["hooks"]["PreToolUse"][0]["matcher"], "Bash");
         assert_eq!(written["hooks"]["PreToolUse"][1]["hooks"][0]["command"], "k guard-hook", "the guard after the away hook");
-        assert_eq!(written["hooks"]["Stop"].as_array().map(Vec::len), Some(1), "only the away hook on Stop");
+        let stop = written["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "the away hook and the guard, nothing that reads Claude Code's transcript");
+        assert_eq!(stop[1]["hooks"][0]["command"], "k guard-hook");
         // Written again by kindric: replaced.
         let fewer = usage::KindricHooks { start: None, ..hooks.clone() };
         assert_eq!(write_hooks(&dir, &fewer).unwrap(), None);
