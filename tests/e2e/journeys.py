@@ -2488,7 +2488,7 @@ class ProgressLine(Journey):
     def tip(self) -> str:
         return str(self.driver.script("""const chip = [...document.querySelectorAll('#chips li.chip:not(.more)')].find(
           (chip) => chip.querySelector('.chip-title').textContent === arguments[0]);
-          chip.dispatchEvent(new MouseEvent('mouseenter'));
+          chip.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
           const progress = document.querySelector('#tip .progress');
           return progress ? progress.textContent : '';""", "long-one"))
 
@@ -2522,6 +2522,29 @@ class ProgressLine(Journey):
         wait_until("the session stopped", lambda: not fake_running("long-one"))
         self.find()
         wait_until("its last step, from the history, in the finder", lambda: self.picker_progress() == self.STEP or None)
+
+
+class TipStaysWhileSessionsWork(Journey):
+    """The pointer left on a chip: its tip stays shown and follows the session while the bar is drawn
+    again, which a session at work does all the time. It goes once the pointer leaves the chip."""
+
+    started = [("long-one", "a long task work:45")]
+
+    def test_no_flash(self) -> None:
+        driver = self.driver
+        wait_until("the session at work", lambda: chip_state(driver, "long-one") == "working")
+        driver.hover(driver.find("#chips li.chip .chip-title"))
+        wait_until("its tip", lambda: driver.script("return !document.getElementById('tip').hidden") or None)
+        driver.script("""window.tipSeen = { draws: 0, hides: 0 };
+          new MutationObserver(() => (window.tipSeen.draws += 1)).observe(document.getElementById('chips'), { childList: true });
+          new MutationObserver((records) => (window.tipSeen.hides += records.length))
+            .observe(document.getElementById('tip'), { attributes: true, attributeFilter: ['hidden'] });""")
+        seen = wait_until("the bar drawn again three times",
+                          lambda: (lambda now: now if now["draws"] >= 3 else None)(driver.script("return window.tipSeen")), timeout=45)
+        self.assertEqual(seen["hides"], 0, f"the tip flashed: {seen}")
+        self.assertRegex(texts(driver, "#tip .progress")[0], r"^step [2-4] of: a long task", "the tip follows the session")
+        driver.hover(driver.find("#panes"))
+        wait_until("no tip away from the chips", lambda: driver.script("return document.getElementById('tip').hidden") or None)
 
 
 VISIBLE_PANES = "#panes .tab-page:not([hidden]) .pane"
