@@ -40,6 +40,7 @@ pub mod page_edit;
 pub mod permission;
 pub mod progress;
 pub mod refresher;
+pub mod rules;
 pub mod registry;
 pub mod registry_add;
 pub mod search;

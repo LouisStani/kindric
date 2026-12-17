@@ -17,5 +17,8 @@ ureq = "3.5"
 # (known_malware.rs); its long paths need a reader of pax headers.
 flate2 = "1"
 tar = "0.4"
+# The rules the user asked for (rules.rs): their file and their patterns, as kindric-accounts reads them.
+regex = "1"
+toml = "1"
 serde.workspace = true
 serde_json.workspace = true

@@ -554,7 +554,9 @@ pub struct KindricHooks {
     /// its turn as waiting for the user.
     pub question: Option<String>,
     /// Refuses before it runs what a rule of the user forbids: changing the environment, writing
-    /// over a decision, git that writes, a model server started by hand.
+    /// over a decision, git that writes, a model server started by hand, what the rules the user
+    /// asked for forbid; and gives a session, with each message of the user, the reminders of
+    /// those rules that fit it.
     pub guard: Option<String>,
     /// Tools of kindric's MCP server allowed without asking: those that find and add servers and
     /// plugins (decisions 723, 724) and those that read the workflows (812). Not a hook: given
@@ -655,8 +657,10 @@ const START_EVENTS: [(&str, Option<&str>); 1] = [("SessionStart", None)];
 
 /// The event of the task list: before each tool, whatever it is.
 const TASK_EVENTS: [(&str, Option<&str>); 1] = [("PreToolUse", None)];
-/// The event of the guard: before each shell command and each file a tool writes.
-const GUARD_EVENTS: [(&str, Option<&str>); 1] = [("PreToolUse", Some("Bash|Write|Edit|MultiEdit|NotebookEdit"))];
+/// The events of the guard: before each shell command and each file a tool writes, and before
+/// each message of the user, for the reminders of the user's rules (decision 826).
+const GUARD_EVENTS: [(&str, Option<&str>); 2] =
+    [("PreToolUse", Some("Bash|Write|Edit|MultiEdit|NotebookEdit")), ("UserPromptSubmit", None)];
 
 /// The event of the question a reply asks: when the turn ends.
 const QUESTION_EVENTS: [(&str, Option<&str>); 1] = [("Stop", None)];
@@ -1001,6 +1005,9 @@ mod tests {
         assert_eq!(pre[1]["hooks"][0]["command"], "k away-hook");
         assert_eq!(pre[2]["hooks"][0], serde_json::json!({ "type": "command", "command": "k guard-hook" }));
         assert_eq!(pre[2]["matcher"], "Bash|Write|Edit|MultiEdit|NotebookEdit");
+        let prompt = &serde_json::from_str::<Value>(&text).unwrap()["hooks"]["UserPromptSubmit"];
+        assert_eq!(prompt[0]["hooks"][0]["command"], "k guard-hook", "the reminders of the user's rules");
+        assert!(prompt[0].get("matcher").is_none(), "every message");
         let alone = KindricHooks { guard: Some("k guard-hook".into()), ..KindricHooks::default() };
         assert!(!alone.is_empty(), "enough for a settings file");
     }

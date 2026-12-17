@@ -2496,9 +2496,11 @@ dependencies = [
  "kindric-accounts",
  "kindric-flows",
  "notify",
+ "regex",
  "serde",
  "serde_json",
  "tar",
+ "toml 1.1.8+spec-1.1.0",
  "ureq",
 ]
 

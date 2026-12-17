@@ -364,7 +364,7 @@ kindric shows what your sessions are doing on one page, where you answer their q
 
 The guard keeps git, packages and tools in your hands: the session gives you the command instead of running it. It is off until you make an empty file `guard` in kindric-accounts' configuration folder (`touch ~/.config/kindric-accounts/guard`); remove the file to turn it off. Both apply at once, to the sessions already running too.
 
-kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Once on, it refuses before it runs, and tells the session why and what to do instead:
+kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, and on UserPromptSubmit for [your own rules](#your-rules-as-hooks). Once on, it refuses before it runs, and tells the session why and what to do instead:
 
 - a command that changes the environment: pacman, yay or paru installing or removing, pip install, `python -m venv`, uv sync, venv or add, a global npm or yarn package, mise use or install, cargo install, rustup install or add, omarchy pkg add. Their reads pass (`pacman -Q`, `pip list`, `npm install` in a project, `cargo add`).
 - writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`.
@@ -376,6 +376,35 @@ kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreTool
 - It is added only when the `kindric` in `PATH` knows `guard-hook`.
 - The agents of a [workflow](../../docs/workflows.md) never write with git, whether the guard is on or not: a node of the workflow does.
 - A Codex account gets it too, in its `hooks.json`: Codex gives its shell commands to PreToolUse as `Bash`. Its edits through `apply_patch` are not seen.
+
+### Your rules as hooks
+
+A rule you ask a session for is kept as a hook, not as a line of text it may forget. It goes in `regles-hooks.toml`, in the memory's `global/` folder for every project, or in a zone (`projets/<zone>/`) for the sessions in its folders. These rules apply whether the guard is on or not.
+
+```toml
+[[rule]]
+id = "no-push"
+on = "command"                 # "command", "write" or "prompt"
+pattern = '^git push\b'        # a regular expression, case ignored
+message = "Do not push: give the user the command."
+triggers = ["git push origin main", "cd app && git push"]
+ignores = ["git status"]
+
+[[rule]]
+id = "say-what-you-understood"
+on = "prompt"
+pattern = '\S'
+max_words = 12                 # only short messages
+unless = '^(yes|go|ok)\b'      # and not these
+message = "If a word can mean two things, say in one line what you understood before acting."
+triggers = ["add coderabbit to kindric"]
+ignores = ["go"]
+```
+
+- `command` refuses a shell command when one of its simple commands matches, read as its words through `sudo`, `env`, `sh -c` and `eval`. `write` refuses a file written, by its full path, with a tool or with `>`, `tee`, `sed -i`, `mv` or `cp`. `prompt` adds the message to what the session reads with your message.
+- `triggers` must set the rule off and `ignores` must not. `kindric rule check [<folder>]` runs every example of the rules a session in that folder gets (the current folder by default) and exits 1 when one fails or a file cannot be read. A rule with no example in `triggers` fails.
+- When your message may ask for a new rule (« nouvelle règle », « retiens », « désormais », "new rule", "from now on"…), the session is told to write it in the file of the deepest zone that holds its folder (or `global/`'s), with its examples, and to run `kindric rule check` until it passes. What a program cannot check, such as how to answer, can only be a `prompt` reminder: the session tells you so.
+- A file that cannot be read holds no rule for the hook; `kindric rule check` says why.
 
 ## Artifacts, in kindric
 

@@ -26,7 +26,7 @@ use ratatui::layout::Rect;
 use crate::app::{App, Flow};
 use crate::pane::PaneKey;
 
-const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | flow-service | flow-hook | flow-shell -c <command> | flow-helper <blueprint> <account> | flow-check <file> | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
+const USAGE: &str = "usage: kindric [mcp [--account <name>] | unread | wait-message | away-hook | permission-hook | artifact-check | question-check | task-check | guard-hook | rule check [<folder>] | flow-service | flow-hook | flow-shell -c <command> | flow-helper <blueprint> <account> | flow-check <file> | overview-start | manage-start | ask <question> <context> | away done <session id> | away blocked <session id> <what you need> | --version]";
 
 pub enum AppEvent {
     Input(Event),
@@ -104,12 +104,17 @@ fn main() -> ExitCode {
             kindric_core::task_list::run_hook();
             Ok(())
         },
-        // The PreToolUse hook of the sessions kindric-accounts starts: refuses what a rule of the
-        // user forbids and a program can tell (environment, decisions, git that writes, model servers).
+        // The PreToolUse and UserPromptSubmit hook of the sessions kindric-accounts starts: refuses what
+        // a rule of the user forbids and a program can tell (environment, decisions, git that writes,
+        // model servers, the rules of regles-hooks.toml), and reminds a session of the rules that fit
+        // the user's message.
         ["guard-hook"] => {
             kindric_core::guard::run_hook(kindric_flows::agent::in_an_agent_node());
             Ok(())
         },
+        // The rules the user asked for, each with its examples run (rules.rs): exit 1 when one fails.
+        ["rule", "check"] => return kindric_core::rules::run_check(None),
+        ["rule", "check", folder] => return kindric_core::rules::run_check(Some(std::path::Path::new(folder))),
         // The service of the workflows, with no window: started at login, runs until stopped.
         ["flow-service"] => flow_service::run(),
         // The PreToolUse hook of a workflow's agent nodes: refuses a file written outside the run.

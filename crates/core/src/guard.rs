@@ -2,8 +2,11 @@
 //! tell: changing the environment (packages, tools, virtual environments), writing over a decision
 //! of the memory that already exists, git commands that write, a model server started outside its
 //! systemd unit. Claude Code runs it before each shell command and each file written; its refusal
-//! goes back to the session, which goes on with the rest. It is off until the user turns it on
-//! (see `is_on`). Isolated accounts do not get it.
+//! goes back to the session, which goes on with the rest. These checks are off until the user turns
+//! them on (see `is_on`). The rules the user asked for, in `regles-hooks.toml` (rules.rs), apply
+//! whenever their file is there: a command or a file they forbid is refused the same way, and
+//! before each message of the user the session reads the reminders that fit it, and how to make a
+//! rule a hook when the message asks for one. Isolated accounts do not get it.
 
 use std::fs;
 use std::io;
@@ -14,6 +17,7 @@ use kindric_accounts::memory::Memory;
 use serde_json::Value;
 
 use crate::away::{self, SHELL_DEPTH, git_subcommand, program, shell_script, simple_commands};
+use crate::rules::{self, On, Rule};
 
 /// The tools of Claude Code that write the file they name.
 const FILE_WRITERS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -27,6 +31,12 @@ pub struct Guard {
     pub home: Option<PathBuf>,
     pub away: bool,
     pub node: bool,
+    /// Whether kindric's own checks run (`is_on`); the user's rules run either way.
+    pub builtin: bool,
+    /// The rules the user asked for, for the session's folder.
+    pub rules: Vec<Rule>,
+    /// Where a new rule goes: the file of the deepest zone holding the folder, or `global/`'s.
+    pub rule_file: Option<PathBuf>,
 }
 
 impl Guard {
@@ -34,16 +44,63 @@ impl Guard {
     pub fn refusal(&self, input: &Value) -> Option<String> {
         let tool = input.get("tool_name")?.as_str()?;
         let tool_input = input.get("tool_input")?;
+        let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
         if FILE_WRITERS.contains(&tool) {
             let file = tool_input.get("file_path").or_else(|| tool_input.get("notebook_path"))?.as_str()?;
-            return self.existing_decision(Path::new(file)).map(|decision| decision_refusal(&decision));
+            let path = self.resolve(file, cwd.as_deref());
+            let decision = if self.builtin { self.existing_decision(&path).map(|decision| decision_refusal(&decision)) } else { None };
+            return decision.or_else(|| self.written_by_a_rule(&path));
         }
         if tool != "Bash" {
             return None;
         }
         let command = tool_input.get("command")?.as_str()?;
-        let cwd = input.get("cwd").and_then(Value::as_str).map(PathBuf::from);
-        self.command_refusal(command, cwd)
+        let builtin = if self.builtin { self.command_refusal(command, cwd.clone()) } else { None };
+        builtin.or_else(|| self.rules_refusal(command, cwd))
+    }
+
+    /// The refusal of the user's first rule that forbids writing `path`.
+    fn written_by_a_rule(&self, path: &Path) -> Option<String> {
+        let text = path.to_string_lossy();
+        self.rules.iter().find(|rule| rule.on == On::Write && rule.goes_off(&text)).map(rule_refusal)
+    }
+
+    /// The refusal of the user's first rule that forbids `command` or a file it writes.
+    fn rules_refusal(&self, command: &str, cwd: Option<PathBuf>) -> Option<String> {
+        if let Some(rule) = self.rules.iter().find(|rule| rule.on == On::Command && rule.matches_command(command)) {
+            return Some(rule_refusal(rule));
+        }
+        if !self.rules.iter().any(|rule| rule.on == On::Write) {
+            return None;
+        }
+        let mut cwd = cwd;
+        for words in flattened(command, 0) {
+            let Some((name, args)) = program(&words) else {
+                continue;
+            };
+            if matches!(name, "cd" | "pushd") {
+                cwd = args.iter().find(|arg| !arg.starts_with('-')).map(|dir| self.resolve(dir, cwd.as_deref()));
+                continue;
+            }
+            for target in written_files(name, args) {
+                if let Some(refusal) = self.written_by_a_rule(&self.resolve(&target, cwd.as_deref())) {
+                    return Some(refusal);
+                }
+            }
+        }
+        None
+    }
+
+    /// What the session reads with the user's message `input`: the reminders of the rules that
+    /// fit it, and how to make a rule a hook when it may ask for one.
+    pub fn prompt_context(&self, input: &Value) -> Option<String> {
+        let message = input.get("prompt")?.as_str()?;
+        let mut notices: Vec<String> =
+            self.rules.iter().filter(|rule| rule.on == On::Prompt && rule.goes_off(message)).map(Rule::notice).collect();
+        if let Some(file) = self.rule_file.as_deref().filter(|_| rules::asks_for_a_rule(message)) {
+            notices.push(rules::rule_request_notice(file));
+        }
+        (!notices.is_empty()).then(|| notices.join("\n\n"))
     }
 
     fn command_refusal(&self, command: &str, cwd: Option<PathBuf>) -> Option<String> {
@@ -128,6 +185,10 @@ impl Guard {
     }
 }
 
+fn rule_refusal(rule: &Rule) -> String {
+    format!("Refused by kindric. {}", rule.notice())
+}
+
 fn decision_refusal(decision: &Path) -> String {
     format!(
         "Refused by kindric's guard: {} is a decision that exists, and a decision is never changed. \
@@ -137,7 +198,7 @@ fn decision_refusal(decision: &Path) -> String {
 }
 
 /// The simple commands of `command`, with what `sh -c` and `eval` run read again in their place.
-fn flattened(command: &str, depth: usize) -> Vec<Vec<String>> {
+pub(crate) fn flattened(command: &str, depth: usize) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     for words in simple_commands(command) {
         let inner = match program(&words) {
@@ -297,15 +358,17 @@ fn written_files(name: &str, args: &[String]) -> Vec<String> {
     found
 }
 
-/// What `kindric guard-hook` prints for `input`: a refusal in Claude Code's form, or nothing.
+/// What `kindric guard-hook` prints for `input`, in Claude Code's form: a refusal before a tool,
+/// what the session reads with a message of the user, or nothing.
 pub fn hook_answer(guard: &Guard, input: &str) -> Option<String> {
     let input: Value = serde_json::from_str(input).ok()?;
-    if input.get("hook_event_name").and_then(Value::as_str) != Some("PreToolUse") {
-        return None;
-    }
-    let reason = guard.refusal(&input)?;
-    let answer = serde_json::json!({ "hookSpecificOutput": {
-        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } });
+    let answer = match input.get("hook_event_name").and_then(Value::as_str)? {
+        "PreToolUse" => serde_json::json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": guard.refusal(&input)? } }),
+        "UserPromptSubmit" => serde_json::json!({ "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": guard.prompt_context(&input)? } }),
+        _ => return None,
+    };
     Some(answer.to_string())
 }
 
@@ -334,15 +397,20 @@ pub fn run_hook(node: bool) {
         return;
     }
     let paths = Paths::from_env().ok();
-    if !is_on(paths.as_ref(), node) {
+    let memory = paths.as_ref().and_then(|paths| Memory::default_root_for(paths).ok());
+    let home = paths.as_ref().and_then(|paths| paths.home().map(Path::to_path_buf));
+    let cwd = serde_json::from_str::<Value>(&input).ok().and_then(|input| input.get("cwd")?.as_str().map(PathBuf::from));
+    // A workflow's agent node has no user writing to it: it keeps to its own checks.
+    let files = match (&memory, &home, cwd) {
+        (Some(memory), Some(home), Some(cwd)) if !node => rules::files_for(memory, &cwd, home),
+        _ => Vec::new(),
+    };
+    let (found, _) = rules::load(&files);
+    let builtin = is_on(paths.as_ref(), node);
+    if !builtin && found.is_empty() && files.is_empty() {
         return;
     }
-    let guard = Guard {
-        memory: paths.as_ref().and_then(|paths| Memory::default_root_for(paths).ok()),
-        home: paths.as_ref().and_then(|paths| paths.home().map(Path::to_path_buf)),
-        away: is_away(&input),
-        node,
-    };
+    let guard = Guard { memory, home, away: is_away(&input), node, builtin, rules: found, rule_file: files.first().cloned() };
     if let Some(answer) = hook_answer(&guard, &input) {
         println!("{answer}");
     }
@@ -361,7 +429,7 @@ mod tests {
     }
 
     fn guard(away: bool) -> Guard {
-        Guard { memory: None, home: None, away, node: false }
+        Guard { memory: None, home: None, away, node: false, builtin: true, rules: Vec::new(), rule_file: None }
     }
 
     fn bash(command: &str) -> Value {
@@ -517,7 +585,7 @@ mod tests {
         fs::create_dir_all(memory.join("projets/app/knowledge")).unwrap();
         fs::write(memory.join("projets/app/decisions/2026-12-08-1.md"), "decided").unwrap();
         fs::write(memory.join("projets/app/knowledge/note.md"), "note").unwrap();
-        let guard = Guard { memory: Some(memory), home: Some(root.clone()), away: false, node: false };
+        let guard = Guard { memory: Some(memory), home: Some(root.clone()), ..guard(false) };
         (root, guard)
     }
 
@@ -588,5 +656,62 @@ mod tests {
         assert_eq!(hook_answer(&guard, "not json"), None);
         let other = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "git commit" } });
         assert_eq!(hook_answer(&guard, &other.to_string()), None, "only before a tool");
+    }
+
+    fn with_rules(text: &str) -> Guard {
+        let rules = rules::parse(text, Path::new("/m/regles-hooks.toml")).unwrap();
+        Guard { builtin: false, rules, rule_file: Some(PathBuf::from("/m/projets/app/regles-hooks.toml")), ..guard(false) }
+    }
+
+    const RULES: &str = r#"
+[[rule]]
+id = "no-push"
+on = "command"
+pattern = '^git push\b'
+message = "Give the user the command."
+
+[[rule]]
+id = "no-env"
+on = "write"
+pattern = '/\.env$'
+message = "Never write a .env."
+
+[[rule]]
+id = "short"
+on = "prompt"
+pattern = '\S'
+max_words = 4
+unless = '^(oui|go)\b'
+message = "Say in one line what you understood."
+"#;
+
+    #[test]
+    fn the_users_rules_refuse_their_commands_and_files_with_kindrics_own_checks_off() {
+        let guard = with_rules(RULES);
+        let refusal = guard.refusal(&bash("cd /p && git push origin main")).unwrap();
+        assert!(refusal.contains("no-push") && refusal.contains("Give the user the command"), "{refusal}");
+        assert!(refused(&guard, "echo x > /p/.env"), "a file the shell writes");
+        assert!(refused(&guard, "cd /p && cp a .env"), "past cd");
+        assert!(guard.refusal(&file_tool("Write", Path::new("/p/.env"))).is_some(), "a file a tool writes");
+        assert!(guard.refusal(&file_tool("Write", Path::new("/p/env.md"))).is_none());
+        assert!(!refused(&guard, "git commit -m x"), "kindric's own git check is off");
+        assert!(!refused(&guard, "sudo pacman -S x"), "and so is the environment's");
+    }
+
+    #[test]
+    fn the_users_message_gets_the_reminders_that_fit_it_and_how_to_make_a_rule() {
+        let guard = with_rules(RULES);
+        let prompt = |message: &str| json!({ "hook_event_name": "UserPromptSubmit", "prompt": message, "cwd": "/p" });
+        let short = guard.prompt_context(&prompt("ajoute coderabbit a kindric")).unwrap();
+        assert!(short.contains("`short`") && short.contains("one line"), "{short}");
+        assert_eq!(guard.prompt_context(&prompt("go")), None);
+        assert_eq!(guard.prompt_context(&prompt("un message bien plus long que quatre mots")), None);
+        let rule = guard.prompt_context(&prompt("nouvelle règle : jamais de push, tu donnes la commande")).unwrap();
+        assert!(rule.contains("/m/projets/app/regles-hooks.toml") && rule.contains("kindric rule check"), "{rule}");
+
+        let answer: Value = serde_json::from_str(&hook_answer(&guard, &prompt("note le projet").to_string()).unwrap()).unwrap();
+        assert_eq!(answer["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+        assert!(answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("`short`"));
+        assert_eq!(hook_answer(&guard, &prompt("oui").to_string()), None, "nothing to say");
     }
 }
