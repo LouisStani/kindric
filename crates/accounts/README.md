@@ -331,6 +331,7 @@ When `kindric` is installed, sessions can send each other messages through its M
 A message sent with `wake` asks the other session to act now. kindric-accounts adds a hook for it on Stop and on SessionStart, run in the background (`asyncRewake`, timeout 24 h): after each turn, and each time the session starts or starts again, `kindric wait-message` waits for such a message and exits with code 2, which wakes the session with the notice. A session that has not ended a turn yet waits too. Only the latest wait of a session stays; an older one ends without a word. A session at rest for more than a day wakes no more until its next turn.
 
 - It is added only when the `kindric` in `PATH` knows `wait-message`.
+- `claude -p` ends with its answer: no wait starts there, since Claude Code would not exit before it.
 - With it, `mcp__kindric__read_messages` is allowed in the same file, after your own rules: a session woken while you are not there can read the message. Sending one still asks.
 
 ## Away, in kindric
