@@ -2582,7 +2582,7 @@ fn wait_for_the_old_window() {
 /// WebView2 shows until the page is drawn.
 fn open_window(app: &tauri::App) -> tauri::Result<()> {
     for config in &app.config().app.windows {
-        let window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+        let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
         #[cfg(windows)]
         let window = window.enable_clipboard_access();
         window.build()?;

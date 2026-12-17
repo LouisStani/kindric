@@ -47,10 +47,14 @@ $graphics.Dispose()
 $bitmap.Dispose()
 if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
 
+Copy-Item $trace (Join-Path $Out 'trace.log') -ErrorAction SilentlyContinue
+
 if ($ready) {
     Write-Host 'the page is ready:'
     Select-String -Path $trace -Pattern 'page ready' | ForEach-Object { Write-Host $_.Line }
 } else {
     Get-Content (Join-Path $Out 'app.err') -ErrorAction SilentlyContinue | Write-Host
+    Write-Host 'trace.log:'
+    Get-Content $trace -TotalCount 60 -ErrorAction SilentlyContinue | Write-Host
     throw "no `"page ready`" in $trace after 60 s"
 }

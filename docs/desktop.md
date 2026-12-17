@@ -397,7 +397,7 @@ What `ui.json` cannot do goes in a `ui.js` next to it: a JavaScript module that 
 
 kindric never runs a `ui.js` you have not seen. When the file appears or changes, a window shows its text: **run it** runs this version, **not now** leaves it until the file changes again (Escape too). kindric keeps the version you approved in `ui-approved.js` and runs that one at each start, as long as `ui.js` is there. A module cannot be taken back once it ran: a version approved while another one runs starts at kindric's next start, and a `ui.js` removed runs nothing from the next start. Removing it also takes its approval away: written again, even the same, it is shown first.
 
-The file is served alone (it cannot import other files) and has no network. Set styles with `element.style`: the page's security policy blocks `<style>` tags and `style="…"` attributes. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
+The file is served alone (it cannot import other files) and has no network. Set styles with `element.style` or a `<style>` tag. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
 
 This guards against a change you did not expect, not against a program that means harm: anything that can write `ui.js` can also write `ui-approved.js`, and a `ui.js` that already runs can approve the next one itself, as it reaches all of kindric.
 
