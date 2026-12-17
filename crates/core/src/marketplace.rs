@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 pub use kindric_accounts::marketplace::{Contents, Installed};
 pub use kindric_accounts::scan::Finding as PatternFinding;
+use kindric_accounts::console::hide_console;
 use kindric_accounts::marketplace::{self, Inside, Marker, Plugin, Safety, Verdict};
 use kindric_accounts::{Paths, launch};
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,6 @@ use serde_json::Value;
 
 use crate::accounts::{claude_command, dir_of, is_implicit};
 use crate::away::now;
-use crate::git;
 
 /// The model that reads the plugins and the servers of the registry.
 pub(crate) const MODEL: &str = "sonnet";
@@ -92,7 +92,7 @@ fn listed(paths: &Paths, id: &str) -> io::Result<Plugin> {
 fn run_git(dir: &Path, args: &[&str], plugin: &Plugin) -> io::Result<()> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    git::hide_console(&mut command);
+    hide_console(&mut command);
     let output = command.output().map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => other("git not found: install git to add plugins"),
         _ => other(format!("git could not be run: {error}")),
@@ -185,7 +185,7 @@ pub(crate) fn claude_json(paths: &Paths, account: &str, instructions: &str, sche
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    git::hide_console(&mut command);
+    hide_console(&mut command);
     let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().ok_or_else(|| other("no input for claude"))?;
     let writer = thread::spawn(move || stdin.write_all(input.as_bytes()));

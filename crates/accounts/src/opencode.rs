@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 use serde_json::{Map, Value};
 
 use crate::agent::{self, Agent};
+use crate::console::hide_console;
 use crate::error::{Error, Result, fail};
 use crate::files;
 use crate::launch;
@@ -116,6 +117,7 @@ fn changed_variables() -> impl Iterator<Item = &'static str> {
 /// keys and session variables removed.
 fn command_from(opencode: &Path, dir: &Path, env: impl Iterator<Item = (OsString, OsString)>) -> Command {
     let env: Vec<(OsString, OsString)> = env.collect();
+    // Console: shown when the user runs OpenCode; hidden by the callers that work in the background.
     let mut command = Command::new(opencode);
     for (variable, folder) in mise_dirs(&env) {
         command.env(variable, folder);
@@ -424,12 +426,14 @@ pub fn free_port(paths: &Paths) -> Result<u16> {
 }
 
 fn quiet(mut command: Command) -> Command {
+    hide_console(&mut command);
     command.stdin(Stdio::null()).stderr(Stdio::null());
     command
 }
 
 /// Gives the service of the account in `dir` its port: OpenCode writes it in its own file.
 pub fn set_port(opencode: &Path, dir: &Path, port: u16) -> Result<()> {
+    // Console: hidden by `quiet`.
     let mut command = quiet(command(opencode, dir));
     let status = command
         .args(["service", "set", "port", &port.to_string()])
@@ -444,6 +448,7 @@ pub fn set_port(opencode: &Path, dir: &Path, port: u16) -> Result<()> {
 
 /// The standard output of `opencode <args>` for the account in `dir`, when it succeeds.
 fn output(opencode: &Path, dir: &Path, args: &[&str]) -> Option<String> {
+    // Console: hidden by `quiet`.
     let mut command = quiet(command(opencode, dir));
     let done = command.args(args).output().ok()?;
     done.status.success().then(|| String::from_utf8_lossy(&done.stdout).into_owned())

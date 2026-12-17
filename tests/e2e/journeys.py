@@ -596,7 +596,7 @@ class UiCodeRunOnceApproved(Journey):
 
     def test_shown_approved_run_changed_and_removed(self) -> None:
         driver = self.driver
-        # What the skill tells agents about styles: element.style works, a <style> tag does not.
+        # What the skill tells agents about styles: element.style and a <style> tag both work.
         self.write('document.body.dataset.uiCode = (document.body.dataset.uiCode ?? "") + "one;";\n'
                    'document.getElementById("brand").style.outlineColor = "rgb(1, 2, 3)";\n'
                    'document.head.append(Object.assign(document.createElement("style"), { textContent: "#brand { text-decoration-color: rgb(4, 5, 6) }" }));\n')
@@ -609,7 +609,7 @@ class UiCodeRunOnceApproved(Journey):
         wait_until("ui.js run", lambda: self.marks() == "one;")
         styles = driver.script("const brand = getComputedStyle(document.getElementById('brand')); return [brand.outlineColor, brand.textDecorationColor]")
         self.assertEqual(styles[0], "rgb(1, 2, 3)", "element.style applies")
-        self.assertNotEqual(styles[1], "rgb(4, 5, 6)", "a <style> tag is blocked")
+        self.assertEqual(styles[1], "rgb(4, 5, 6)", "a <style> tag applies")
 
         self.write('document.body.dataset.uiCode = (document.body.dataset.uiCode ?? "") + "two;";\n')
         wait_until("the change shown", lambda: dialog_open(driver, "ui-code"))

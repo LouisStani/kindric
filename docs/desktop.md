@@ -101,7 +101,7 @@ Clicking a chip opens the session in the active pane of its project's tab, movin
 - The head of a pane names its session and its account, then its progress line, the number of files it changed (a click opens [Changed files](#changed-files)) and, while you are [away](#away), until when.
 - When the last turn of a session cites image files (`.png`, `.jpg`, `.gif`, `.webp`), its pane shows them in a band, up to 6. kindric reads them in the session's transcript, a file Claude Code does not document: if its layout changes, the band stays empty.
 - When Claude Code finishes a turn in a session you are not looking at, its chip gets a ✓ and its pane a green border and a **done** mark, until you look at it.
-- `Ctrl+Shift+C` copies the selection, `Ctrl+Shift+V` pastes text. `Ctrl+C` and `Ctrl+V` still go to Claude Code, which interrupts with the first and pastes an image with the second.
+- `Ctrl+Shift+C` copies the selection, `Ctrl+Shift+V` pastes text. `Ctrl+C` and `Ctrl+V` still go to Claude Code, which interrupts with the first and pastes an image with the second. On Windows they work as in Windows Terminal: `Ctrl+C` copies when text is selected, else interrupts; `Ctrl+V` pastes text, else the image.
 - `Ctrl+Shift+M` shows the messages of the active pane's session. See [Messages](messages.md#in-the-desktop-app).
 
 ## Starting, naming and hiding sessions
@@ -282,6 +282,8 @@ A project's column also shows the agents put by hand or by a session in its fold
 | `Ctrl+H` / `Ctrl+L` | Previous / next pane |
 | `Ctrl+Shift+C` | Copy the selection |
 | `Ctrl+Shift+V` | Paste text |
+| `Ctrl+C` (Windows) | Copy the selection, else interrupt |
+| `Ctrl+V` (Windows) | Paste text, else the image |
 | **Tabs** | |
 | `Ctrl+Shift+T` | Add a project |
 | `Ctrl+Shift+X` | Remove this project (its sessions keep running) |
@@ -395,7 +397,7 @@ What `ui.json` cannot do goes in a `ui.js` next to it: a JavaScript module that 
 
 kindric never runs a `ui.js` you have not seen. When the file appears or changes, a window shows its text: **run it** runs this version, **not now** leaves it until the file changes again (Escape too). kindric keeps the version you approved in `ui-approved.js` and runs that one at each start, as long as `ui.js` is there. A module cannot be taken back once it ran: a version approved while another one runs starts at kindric's next start, and a `ui.js` removed runs nothing from the next start. Removing it also takes its approval away: written again, even the same, it is shown first.
 
-The file is served alone (it cannot import other files) and has no network. Set styles with `element.style`: the page's security policy blocks `<style>` tags and `style="…"` attributes. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
+The file is served alone (it cannot import other files) and has no network. Set styles with `element.style` or a `<style>` tag. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
 
 This guards against a change you did not expect, not against a program that means harm: anything that can write `ui.js` can also write `ui-approved.js`, and a `ui.js` that already runs can approve the next one itself, as it reaches all of kindric.
 

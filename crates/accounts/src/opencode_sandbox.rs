@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::codex_project::{common_git_dir, git_root};
+use crate::console::hide_console;
 use crate::error::{Error, Result, fail};
 use crate::files;
 use crate::opencode;
@@ -180,7 +181,7 @@ pub fn check(paths: &Paths, account: &str, directory: &Path) -> Result<()> {
     let deadline = Instant::now() + PLUGIN_WAIT;
     loop {
         let mut request = opencode::command(&opencode, &paths.account_dir(account));
-        let answer = request.args(["api", "get", &route]).stdin(Stdio::null()).output();
+        let answer = hide_console(&mut request).args(["api", "get", &route]).stdin(Stdio::null()).output();
         let answer = answer.map_err(|error| Error(format!("{}: {error}", opencode.display())))?;
         let state = plugin_state(&answer.stdout);
         if state.as_deref() == Some("active") {
@@ -259,6 +260,7 @@ pub fn asked(paths: &Paths, args: &[OsString]) -> Result<Asked> {
     let shell = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).map_or_else(|| "/bin/sh".into(), PathBuf::from);
     let Some(mut held) = held else {
         // Turned off since the plugin asked.
+        // Console: the one of the session that runs the command.
         let mut command = Command::new(shell);
         command.args(rest);
         return Ok(Asked::Run(command));
@@ -300,6 +302,7 @@ fn sandboxed(held: &Held, shell: &Path, args: &[OsString]) -> Result<Command> {
     let Some(bwrap) = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"].into_iter().find(|path| Path::new(path).is_file()) else {
         return fail("the sandbox of a project needs bubblewrap for OpenCode: install the bubblewrap package, or turn the sandbox off");
     };
+    // Console: Linux only.
     let mut command = Command::new(bwrap);
     command.args(["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"]);
     for folder in real(&held.writable) {
@@ -315,6 +318,7 @@ fn sandboxed(held: &Held, shell: &Path, args: &[OsString]) -> Result<Command> {
 /// Not tried on a Mac yet.
 #[cfg(target_os = "macos")]
 fn sandboxed(held: &Held, shell: &Path, args: &[OsString]) -> Result<Command> {
+    // Console: macOS only.
     let mut command = Command::new("/usr/bin/sandbox-exec");
     let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (subpath \"/dev\"))\n");
     for (verb, paths) in [("allow", &held.writable), ("deny", &held.kept)] {

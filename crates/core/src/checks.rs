@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
+use kindric_accounts::console::hide_console;
 use kindric_accounts::injection::SUBCOMMANDS;
 use kindric_accounts::{Paths, launch, registry};
 use serde::Serialize;
@@ -125,6 +126,7 @@ impl Side {
     /// Code writes its own file.
     pub fn command(&self) -> Command {
         let mut command = Command::new("claude");
+        hide_console(&mut command);
         for variable in accounts::default_removed_env() {
             command.env_remove(variable);
         }
@@ -160,7 +162,7 @@ fn check_claude() -> ClaudeCheck {
         Ok(claude) => claude,
         Err(error) => return failed(error.to_string()),
     };
-    match Command::new(claude).arg("--version").stdin(Stdio::null()).output() {
+    match hide_console(&mut Command::new(claude)).arg("--version").stdin(Stdio::null()).output() {
         Ok(output) if output.status.success() => claude_check(&String::from_utf8_lossy(&output.stdout)),
         Ok(output) => failed(format!("claude --version: {}", String::from_utf8_lossy(&output.stderr).trim())),
         Err(error) => failed(format!("claude --version: {error}")),
@@ -185,7 +187,7 @@ pub fn unknown_subcommands(help: &str) -> Vec<String> {
 
 fn check_subcommands() -> Result<Vec<String>, String> {
     let claude = launch::require_claude().map_err(|error| error.to_string())?;
-    match Command::new(claude).arg("--help").stdin(Stdio::null()).output() {
+    match hide_console(&mut Command::new(claude)).arg("--help").stdin(Stdio::null()).output() {
         Ok(output) if output.status.success() => Ok(unknown_subcommands(&String::from_utf8_lossy(&output.stdout))),
         Ok(output) => Err(format!("claude --help: {}", String::from_utf8_lossy(&output.stderr).trim())),
         Err(error) => Err(format!("claude --help: {error}")),

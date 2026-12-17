@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use kindric_accounts::Paths;
+use kindric_accounts::console::hide_console;
 use serde_json::Value;
 
 use crate::away::now;
@@ -91,7 +92,7 @@ fn run(program: &str, args: &[&str], dir: &Path, missing: &str) -> io::Result<Ou
 }
 
 fn run_with(program: &str, args: &[&str], envs: &[(&str, &Path)], dir: &Path, missing: &str) -> io::Result<Output> {
-    let output = Command::new(program).args(args).envs(envs.iter().copied()).current_dir(dir).output().map_err(|error| {
+    let output = hide_console(&mut Command::new(program)).args(args).envs(envs.iter().copied()).current_dir(dir).output().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound { other(format!("{program} is needed to add this package: {missing}")) } else { other(format!("{program} did not start: {error}")) }
     })?;
     if output.status.success() { Ok(output) } else { Err(other(failure(program, &String::from_utf8_lossy(&output.stderr)))) }

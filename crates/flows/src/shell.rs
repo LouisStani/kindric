@@ -119,6 +119,7 @@ pub fn sandboxed(writable: &Path, here: &Path, args: &[OsString]) -> Result<Comm
         .into_iter()
         .find(|path| Path::new(path).is_file())
         .ok_or("Commands of a workflow's agent run in bubblewrap, which is not installed: install the bubblewrap package.")?;
+    // Console: Linux only.
     let mut command = Command::new(bwrap);
     command
         .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
@@ -145,6 +146,7 @@ pub fn sandboxed(writable: &Path, here: &Path, args: &[OsString]) -> Result<Comm
   (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper")
   (regex #"^/dev/fd/"))"#;
     let writable = real(writable)?;
+    // Console: macOS only.
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command
         .arg("-D")

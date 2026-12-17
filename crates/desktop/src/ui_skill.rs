@@ -111,7 +111,7 @@ A file kindric cannot take changes nothing on the page. A notice under the bar t
 kindric does not run it on its own: each new or changed version is shown to the user in a window, and runs only once they choose "run it". A version approved while another one already runs starts at kindric's next start. Removing the file runs nothing from the next start, and takes its approval away.
 
 - One file only: it cannot import other files, and it has no network.
-- Styles: set them through `element.style` in the code. A `<style>` tag or a `style="…"` attribute is blocked by the page's security policy.
+- Styles: set them through `element.style` in the code, or a `<style>` tag for rules such as `:hover`.
 - It may run again at each start: do not add the same element twice.
 
 Steps:

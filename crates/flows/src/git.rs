@@ -112,6 +112,7 @@ fn open_pull_request(
     .filter(|output| output.status.success())
     .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
     .filter(|base| !base.is_empty() && base != place.branch);
+    // Console: hidden by `quiet`.
     let mut command = Command::new(gh);
     command.args([
         "pr",
@@ -176,6 +177,7 @@ fn run_git(dir: &Path, args: &[&str], stop: &Stop) -> Result<String, String> {
 /// `git args` in `dir`, that never asks for a password: no terminal, and no program that would
 /// ask for one in a window. Credential helpers that answer alone still answer.
 fn git_command(dir: &Path, args: &[&str]) -> Command {
+    // Console: hidden by `quiet`.
     let mut command = Command::new("git");
     command
         .arg("-C")

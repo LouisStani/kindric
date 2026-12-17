@@ -30,6 +30,8 @@ pub struct SessionRow {
     /// Hidden with Ctrl+Shift+K: out of the bar, last in Ctrl+P. Set by `assign`.
     pub hidden: bool,
     pub account: String,
+    /// What runs it, which names the key that pastes an image.
+    pub agent: Agent,
     pub directory: String,
     /// The full session id, which names its mailbox.
     pub session_id: String,
@@ -111,6 +113,7 @@ fn row(position: usize, session: &SessionInfo, unread: usize, finished: bool) ->
         given: None,
         hidden: false,
         account: session.account.clone(),
+        agent: session.agent,
         directory: session.cwd.clone(),
         session_id: session.session_id.clone(),
         progress: session.progress.clone(),

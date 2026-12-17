@@ -223,6 +223,7 @@ pub fn prepare(
     warnings.extend(memory.warnings);
     let (project_plugins, project_warnings) = conversation_dir.map(|directory| projects::plugin_args(paths, name, directory)).unwrap_or_default();
     warnings.extend(project_warnings);
+    // Console: the user types in it.
     let mut command = Command::new(claude);
     for variable in STRIPPED_ENV {
         command.env_remove(variable);
@@ -249,6 +250,7 @@ pub fn prepare_codex(paths: &Paths, name: &str, user_args: &[OsString]) -> Resul
     warnings.extend(codex_project_servers(paths, name, &codex, &dir, user_args));
     warnings.extend(project_skill_links(paths, user_args));
     warnings.extend(global_agent_links(paths, name, Agent::Codex, user_args));
+    // Console: the user types in it.
     let mut command = codex::command(&codex, &dir);
     command.args(codex_sandbox(paths, name, user_args)?).args(user_args);
     Ok(Launch { command, warnings })
@@ -267,6 +269,7 @@ pub fn prepare_opencode(paths: &Paths, name: &str, user_args: &[OsString]) -> Re
     warnings.extend(global_agent_links(paths, name, Agent::OpenCode, user_args));
     warnings.extend(opencode_project_servers(paths, user_args));
     opencode_sandbox_check(paths, name, user_args)?;
+    // Console: the user types in it.
     let mut command = opencode::command(&program, &dir);
     command.args(user_args);
     Ok(Launch { command, warnings })

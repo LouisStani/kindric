@@ -12,6 +12,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use kindric_accounts::console::hide_console;
+
 /// How long it waits before it starts a service that stopped on an error.
 const AGAIN: Duration = Duration::from_secs(10);
 
@@ -83,12 +85,7 @@ fn service_command(kindric: &Path, log: &File) -> Result<Command, String> {
     let copy = || log.try_clone().map_err(|error| format!("cannot write the log of the service: {error}"));
     let mut command = Command::new(kindric);
     command.arg("flow-service").stdin(Stdio::null()).stdout(copy()?).stderr(copy()?);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    hide_console(&mut command);
     Ok(command)
 }
 

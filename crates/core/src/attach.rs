@@ -6,6 +6,7 @@ use std::process::Command;
 
 pub use kindric_accounts::agent::Agent;
 use kindric_accounts::agent;
+use kindric_accounts::console::hide_console;
 use kindric_accounts::{Paths, codex};
 
 use crate::accounts::{self, LAUNCHER, default_removed_env};
@@ -111,6 +112,7 @@ pub fn session_attach_command(account: &str, short_id: &str, implicit_default: b
 /// it was at rest. Typing into its screen, as for Claude Code, is not needed.
 pub fn codex_message_command(account: &str, thread_id: &str, text: &str, dir: &Path) -> Command {
     let mut command = Command::new(LAUNCHER);
+    hide_console(&mut command);
     command.args(["run", account, "queue", "--thread", thread_id, "--message", text, "--resume"]);
     if cfg!(unix) {
         command.args(["--remote", &codex::remote_address(dir)]);
@@ -230,6 +232,7 @@ pub fn remove_command(account: &str, short_id: &str, implicit_default: bool) -> 
 fn session_command(account: &str, verb: &str, short_id: &str, implicit_default: bool) -> Command {
     if implicit_default {
         let mut command = Command::new("claude");
+        hide_console(&mut command);
         for variable in default_removed_env() {
             command.env_remove(variable);
         }
@@ -237,6 +240,7 @@ fn session_command(account: &str, verb: &str, short_id: &str, implicit_default: 
         return command;
     }
     let mut command = Command::new(LAUNCHER);
+    hide_console(&mut command);
     command.args(["run", account, verb, short_id]);
     command
 }

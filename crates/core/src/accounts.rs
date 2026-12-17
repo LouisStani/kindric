@@ -9,6 +9,7 @@ pub use kindric_accounts::agents::{AgentInput, AgentView, FoundAgent, Previous};
 pub use kindric_accounts::registry::DEFAULT_ACCOUNT;
 pub use kindric_accounts::status::AccountStatus;
 use kindric_accounts::agent::{self, Agent};
+use kindric_accounts::console::hide_console;
 use kindric_accounts::provider::{self, Kind, Provider};
 use kindric_accounts::{Paths, account, codex, launch, memory, registry, status, usage};
 use serde::{Deserialize, Serialize};
@@ -170,7 +171,7 @@ pub fn parse_version(output: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn launcher_output(args: &[&str]) -> io::Result<String> {
-    let output = Command::new(LAUNCHER).args(args).stdin(Stdio::null()).output()?;
+    let output = hide_console(&mut Command::new(LAUNCHER)).args(args).stdin(Stdio::null()).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(io::Error::other(format!("{LAUNCHER} {}: {}", args.join(" "), stderr.trim())));
@@ -358,9 +359,10 @@ pub fn dir_of(paths: &Paths, account: &str, implicit_default: bool) -> PathBuf {
     paths.account_dir(account)
 }
 
-/// `claude` with the billing variables removed, as `kindric-accounts run` does.
+/// `claude` with the billing variables removed, as `kindric-accounts run` does, in the background.
 pub(crate) fn claude_command(claude: PathBuf) -> Command {
     let mut command = Command::new(claude);
+    hide_console(&mut command);
     for variable in launch::STRIPPED_ENV {
         command.env_remove(variable);
     }

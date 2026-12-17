@@ -17,17 +17,21 @@ Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Sort-Object ProcessNa
 
 $env:KINDRIC_TRACE = '1'
 $env:PATH = "$Bin;$env:PATH"
-$app = Start-Process -FilePath (Join-Path $Bin 'kindric-desktop.exe') -PassThru `
-    -RedirectStandardOutput (Join-Path $Out 'app.out') -RedirectStandardError (Join-Path $Out 'app.err')
-$ready = $false
-for ($i = 0; $i -lt 120; $i++) {
-    if ((Test-Path $trace) -and (Select-String -Path $trace -Pattern 'page ready' -Quiet)) {
-        $ready = $true
-        break
+
+# Opens the app and waits for its page; `$name` names what it prints.
+function Open-App([string]$name) {
+    Remove-Item $trace -ErrorAction SilentlyContinue
+    $script:app = Start-Process -FilePath (Join-Path $Bin 'kindric-desktop.exe') -PassThru `
+        -RedirectStandardOutput (Join-Path $Out "$name.out") -RedirectStandardError (Join-Path $Out "$name.err")
+    for ($i = 0; $i -lt 120; $i++) {
+        if ((Test-Path $trace) -and (Select-String -Path $trace -Pattern 'page ready' -Quiet)) { return $true }
+        if ($script:app.HasExited) { return $false }
+        Start-Sleep -Milliseconds 500
     }
-    if ($app.HasExited) { break }
-    Start-Sleep -Milliseconds 500
+    return $false
 }
+
+$ready = Open-App 'app'
 # The page draws a moment after it says it is ready. Meanwhile, the processes with a window: a
 # program kindric starts must not open a console of its own.
 $windows = @{}
@@ -47,10 +51,21 @@ $graphics.Dispose()
 $bitmap.Dispose()
 if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
 
+Copy-Item $trace (Join-Path $Out 'trace.log') -ErrorAction SilentlyContinue
+
 if ($ready) {
     Write-Host 'the page is ready:'
-    Select-String -Path $trace -Pattern 'page ready' | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path $trace -Pattern 'launcher version|open window|page ready' | ForEach-Object { Write-Host $_.Line }
+    # A runner opens its first WebView2 slowly, up to a minute: the second opening is what a user waits for.
+    if (Open-App 'again') {
+        Write-Host 'opened again:'
+        Select-String -Path $trace -Pattern 'launcher version|open window|page ready' | ForEach-Object { Write-Host $_.Line }
+        Copy-Item $trace (Join-Path $Out 'again.log') -ErrorAction SilentlyContinue
+    }
+    if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
 } else {
     Get-Content (Join-Path $Out 'app.err') -ErrorAction SilentlyContinue | Write-Host
+    Write-Host 'trace.log:'
+    Get-Content $trace -TotalCount 60 -ErrorAction SilentlyContinue | Write-Host
     throw "no `"page ready`" in $trace after 60 s"
 }

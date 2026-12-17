@@ -51,6 +51,7 @@ fn system(title: &str, body: &str) -> Result<(), String> {
         "display notification (item 2 of argv) with title (item 1 of argv)",
         "end run",
     ];
+    // Console: macOS only.
     let mut command = Command::new("osascript");
     for line in script {
         command.args(["-e", line]);
@@ -72,6 +73,7 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show($toast)
 "#;
+    // Console: hidden by `run`.
     let mut command = Command::new("powershell");
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
