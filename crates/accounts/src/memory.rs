@@ -256,6 +256,11 @@ impl Memory {
         self.root.join(PROJECTS)
     }
 
+    /// The folder of the rules for every project.
+    pub fn global_dir(&self) -> PathBuf {
+        self.root.join(GLOBAL)
+    }
+
     /// The zones, in name order.
     pub(crate) fn zone_names(&self) -> io::Result<Vec<String>> {
         let entries = match fs::read_dir(self.root.join(PROJECTS)) {
