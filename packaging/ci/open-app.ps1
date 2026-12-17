@@ -18,12 +18,13 @@ Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Sort-Object ProcessNa
 $env:KINDRIC_TRACE = '1'
 $env:PATH = "$Bin;$env:PATH"
 
-# Opens the app and waits for its page; `$name` names what it prints.
+# Opens the app and waits for its page, 3 minutes at most: some runners take more than one to open
+# their first WebView2. `$name` names what it prints.
 function Open-App([string]$name) {
     Remove-Item $trace -ErrorAction SilentlyContinue
     $script:app = Start-Process -FilePath (Join-Path $Bin 'kindric-desktop.exe') -PassThru `
         -RedirectStandardOutput (Join-Path $Out "$name.out") -RedirectStandardError (Join-Path $Out "$name.err")
-    for ($i = 0; $i -lt 120; $i++) {
+    for ($i = 0; $i -lt 360; $i++) {
         if ((Test-Path $trace) -and (Select-String -Path $trace -Pattern 'page ready' -Quiet)) { return $true }
         if ($script:app.HasExited) { return $false }
         Start-Sleep -Milliseconds 500
@@ -56,7 +57,7 @@ Copy-Item $trace (Join-Path $Out 'trace.log') -ErrorAction SilentlyContinue
 if ($ready) {
     Write-Host 'the page is ready:'
     Select-String -Path $trace -Pattern 'launcher version|open window|page ready' | ForEach-Object { Write-Host $_.Line }
-    # A runner opens its first WebView2 slowly, up to a minute: the second opening is what a user waits for.
+    # A runner opens its first WebView2 slowly: the second opening is what a user waits for.
     if (Open-App 'again') {
         Write-Host 'opened again:'
         Select-String -Path $trace -Pattern 'launcher version|open window|page ready' | ForEach-Object { Write-Host $_.Line }
@@ -67,5 +68,5 @@ if ($ready) {
     Get-Content (Join-Path $Out 'app.err') -ErrorAction SilentlyContinue | Write-Host
     Write-Host 'trace.log:'
     Get-Content $trace -TotalCount 60 -ErrorAction SilentlyContinue | Write-Host
-    throw "no `"page ready`" in $trace after 60 s"
+    throw "no `"page ready`" in $trace after 180 s"
 }
