@@ -5,6 +5,8 @@
 //! `wait/<session id>` in kindric's data holds the token of the latest wait, and an older one ends
 //! without a word. It also wakes a session that the user is away from and that stopped to wait for
 //! work it started in the background, once that wait is long (`away::background_wake`).
+//! `claude -p` waits for its hooks before it answers and before it exits, the ones in the background
+//! too: a wait would hold it for a day, so none starts there.
 
 use std::fs;
 use std::io;
@@ -22,6 +24,10 @@ const POLL: Duration = Duration::from_secs(2);
 /// How often a wait touches its claim, so that a claim left by a wait that died is seen as old
 /// (`away` lets a session sleep on its background work only while a wait is alive to wake it).
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// The variable Claude Code gives its hooks with what started it: `cli` for a session on a screen,
+/// `sdk-cli` for `claude -p`, another `sdk-…` for a program that drives it.
+const ENTRYPOINT: &str = "CLAUDE_CODE_ENTRYPOINT";
 
 /// `wait` in the data directory.
 pub fn default_root() -> io::Result<PathBuf> {
@@ -70,8 +76,11 @@ pub fn wait(mailbox: &Mailbox, root: &Path, session: &str, token: &str, mut due:
 
 /// The session of `input`, the JSON Claude Code gives a hook, when a wait starts there: the end of
 /// a turn, or the start of the session (a new one, or one started again, whose wait ended with
-/// its former process).
-pub fn waiting_session(input: &str) -> Option<String> {
+/// its former process). None for a session that ends with its answer, by its `entrypoint`.
+pub fn waiting_session(input: &str, entrypoint: Option<&str>) -> Option<String> {
+    if entrypoint.is_some_and(|entrypoint| entrypoint.starts_with("sdk-")) {
+        return None;
+    }
     let input: serde_json::Value = serde_json::from_str(input).ok()?;
     if !matches!(input.get("hook_event_name")?.as_str()?, "Stop" | "SessionStart") {
         return None;
@@ -85,7 +94,7 @@ pub fn waiting_session(input: &str) -> Option<String> {
 pub fn run_wait_hook() -> Option<String> {
     let mut input = String::new();
     io::Read::read_to_string(&mut io::stdin(), &mut input).ok()?;
-    let session = waiting_session(&input)?;
+    let session = waiting_session(&input, std::env::var(ENTRYPOINT).ok().as_deref())?;
     let mailbox = Mailbox::new(mailbox::default_root().ok()?);
     let root = default_root().ok()?;
     let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos());
@@ -178,13 +187,23 @@ mod tests {
 
     #[test]
     fn the_end_of_a_turn_and_the_start_of_the_session_start_a_wait() {
-        assert_eq!(waiting_session(r#"{"session_id":"bbbb-2222","hook_event_name":"Stop"}"#).as_deref(), Some("bbbb-2222"));
+        assert_eq!(waiting_session(r#"{"session_id":"bbbb-2222","hook_event_name":"Stop"}"#, Some("cli")).as_deref(), Some("bbbb-2222"));
         let resumed = r#"{"session_id":"bbbb-2222","hook_event_name":"SessionStart","source":"resume"}"#;
-        assert_eq!(waiting_session(resumed).as_deref(), Some("bbbb-2222"), "a session started again waits at once");
-        assert_eq!(waiting_session(r#"{"session_id":"bbbb-2222","hook_event_name":"SubagentStop"}"#), None);
-        assert_eq!(waiting_session(r#"{"session_id":"bbbb-2222","hook_event_name":"UserPromptSubmit"}"#), None);
-        assert_eq!(waiting_session(""), None, "the probe of kindric-accounts gives no input");
-        assert_eq!(waiting_session("{broken"), None);
+        assert_eq!(waiting_session(resumed, None).as_deref(), Some("bbbb-2222"), "a session started again waits at once");
+        assert_eq!(waiting_session(r#"{"session_id":"bbbb-2222","hook_event_name":"SubagentStop"}"#, None), None);
+        assert_eq!(waiting_session(r#"{"session_id":"bbbb-2222","hook_event_name":"UserPromptSubmit"}"#, None), None);
+        assert_eq!(waiting_session("", None), None, "the probe of kindric-accounts gives no input");
+        assert_eq!(waiting_session("{broken", None), None);
+    }
+
+    #[test]
+    fn a_session_that_ends_with_its_answer_starts_no_wait() {
+        for event in ["SessionStart", "Stop"] {
+            let input = format!(r#"{{"session_id":"bbbb-2222","hook_event_name":"{event}"}}"#);
+            assert_eq!(waiting_session(&input, Some("sdk-cli")), None, "{event} of claude -p");
+            assert_eq!(waiting_session(&input, Some("sdk-py")), None, "{event} of a program");
+            assert!(waiting_session(&input, Some("cli")).is_some(), "{event} on a screen");
+        }
     }
 
     #[test]
