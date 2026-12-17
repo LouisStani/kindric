@@ -2600,7 +2600,9 @@ fn main() -> ExitCode {
     }
     let mut startup_errors = Vec::new();
     let timings = open_trace(&mut startup_errors);
+    let asked = timings.span("launcher version");
     startup_errors.extend(accounts::check_launcher_version().err().map(|error| error.to_string()));
+    drop(asked);
     let (projects, projects_file) = load_file::<Vec<Project>>("projects.json", &mut startup_errors);
     let (prefs, prefs_file) = load_file::<Prefs>("sessions.json", &mut startup_errors);
     let (saved, workspace_file) = load_file::<Saved>("workspace.json", &mut startup_errors);
@@ -2803,7 +2805,11 @@ fn main() -> ExitCode {
             update_restart
         ])
         .setup(|app| {
+            let shared = app.state::<Shared>();
+            shared.trace.record("starting the window", Duration::ZERO);
+            let opening = shared.trace.span("open window");
             open_window(app)?;
+            drop(opening);
             let handle = app.handle().clone();
             // Stopped sessions too: Ctrl+P finds them and opening one starts it again.
             refresher::spawn(true, move |update| publish(&handle, update));
