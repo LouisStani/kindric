@@ -75,7 +75,8 @@ export class WorkflowRun {
     this.selected = this.firstNode();
     this.drawPanel();
     this.readThread();
-    requestAnimationFrame(() => this.fit());
+    // At once, not at the next frame: the nodes would move under a click just made.
+    this.fit();
     this.backButton.focus();
     clearInterval(this.timer);
     this.timer = setInterval(() => this.refresh(), EVERY);

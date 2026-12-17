@@ -4320,7 +4320,22 @@ class WorkflowsPage(Journey):
 
         # The service starts it at its next pass (every 20 s), then the page shows it going.
         opener = wait_until("the run going", lambda: driver.find("#workflows .wf-running-box button.wf-open"), timeout=60)
+        # Where the first node is at each frame, from the one it appears in: it must not move by itself,
+        # a click made meanwhile would miss it.
+        driver.script(
+            """
+            const places = (window.nodePlaces = []);
+            const look = () => {
+                const node = document.querySelector("#workflows .wf-runview .wf-node");
+                if (node) places.push(`${Math.round(node.getBoundingClientRect().x)},${Math.round(node.getBoundingClientRect().y)}`);
+                if (places.length < 10) requestAnimationFrame(look);
+            };
+            requestAnimationFrame(look);
+            """
+        )
         driver.click(opener)
+        places = wait_until("ten frames of the run", lambda: driver.script("return window.nodePlaces.length >= 10 && window.nodePlaces"))
+        self.assertEqual(len(set(places)), 1, places)
         wait_until("the first command done", lambda: "is-done" in node_class(driver, ".wf-runview", "command"), timeout=60)
         wait_until("the second command running", lambda: "is-running" in node_class(driver, ".wf-runview", "command-2"), timeout=30)
         driver.click(driver.find('#workflows .wf-runview .wf-node[data-id="command"]'))

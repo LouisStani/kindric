@@ -163,7 +163,8 @@ export class WorkflowEditor {
     this.drawPalette();
     this.drawCanvas();
     this.drawPanel();
-    requestAnimationFrame(() => this.fit());
+    // At once, not at the next frame: the nodes would move under a click just made.
+    this.fit();
     if (!checked) await this.save();
     this.lock(false);
     await this.helper.open(this.blueprint.id ?? null);
