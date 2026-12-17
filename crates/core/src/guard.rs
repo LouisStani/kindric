@@ -6,7 +6,8 @@
 //! them on (see `is_on`). The rules the user asked for, in `regles-hooks.toml` (rules.rs), apply
 //! whenever their file is there: a command or a file they forbid is refused the same way, and
 //! before each message of the user the session reads the reminders that fit it, and how to make a
-//! rule a hook when the message asks for one. Isolated accounts do not get it.
+//! rule a hook when the message asks for one. They also send back once the reply that gives
+//! the user a command they forbid. Isolated accounts do not get it.
 
 use std::fs;
 use std::io;
@@ -18,6 +19,7 @@ use serde_json::Value;
 
 use crate::away::{self, SHELL_DEPTH, git_subcommand, program, shell_script, simple_commands};
 use crate::rules::{self, On, Rule};
+use crate::turn_question::code_blocks;
 
 /// The tools of Claude Code that write the file they name.
 const FILE_WRITERS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -57,6 +59,28 @@ impl Guard {
         let command = tool_input.get("command")?.as_str()?;
         let builtin = if self.builtin { self.command_refusal(command, cwd.clone()) } else { None };
         builtin.or_else(|| self.rules_refusal(command, cwd))
+    }
+
+    /// What sends back the reply that ends the turn of `input`, a Stop: the rules its code blocks
+    /// break, each once. Only at the first stop of a turn, so that the session can end it.
+    pub fn reply_refusal(&self, input: &Value) -> Option<String> {
+        if input.get("stop_hook_active").and_then(Value::as_bool) != Some(false) {
+            return None;
+        }
+        let blocks = code_blocks(input.get("last_assistant_message")?.as_str()?);
+        let broken: Vec<String> = self
+            .rules
+            .iter()
+            .filter(|rule| rule.on == On::Proposed && blocks.iter().any(|block| rule.goes_off(block)))
+            .map(Rule::notice)
+            .collect();
+        (!broken.is_empty()).then(|| {
+            format!(
+                "A code block of your reply breaks a rule of the user.\n\n{}\n\nGive the user the corrected block, in a short reply, then stop: \
+                 this is asked once per turn. If the rule does not fit here, say why in one line.",
+                broken.join("\n\n")
+            )
+        })
     }
 
     /// The refusal of the user's first rule that forbids writing `path`.
@@ -365,7 +389,7 @@ fn written_files(name: &str, args: &[String]) -> Vec<String> {
 }
 
 /// What `kindric guard-hook` prints for `input`, in Claude Code's form: a refusal before a tool,
-/// what the session reads with a message of the user, or nothing.
+/// what the session reads with a message of the user, what sends back a reply, or nothing.
 pub fn hook_answer(guard: &Guard, input: &str) -> Option<String> {
     let input: Value = serde_json::from_str(input).ok()?;
     let answer = match input.get("hook_event_name").and_then(Value::as_str)? {
@@ -373,6 +397,7 @@ pub fn hook_answer(guard: &Guard, input: &str) -> Option<String> {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": guard.refusal(&input)? } }),
         "UserPromptSubmit" => serde_json::json!({ "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit", "additionalContext": guard.prompt_context(&input)? } }),
+        "Stop" => serde_json::json!({ "decision": "block", "reason": guard.reply_refusal(&input)? }),
         _ => return None,
     };
     Some(answer.to_string())
@@ -444,6 +469,74 @@ mod tests {
 
     fn refused(guard: &Guard, command: &str) -> bool {
         guard.refusal(&bash(command)).is_some()
+    }
+
+    const PROPOSED_RULES: &str = r#"
+[[rule]]
+id = "back-to-main"
+on = "proposed"
+pattern = 'git switch -c'
+unless = 'git switch main'
+message = "End with git switch main."
+triggers = ["git switch -c x && git push"]
+ignores = ["git switch -c x && git push && git switch main"]
+"#;
+
+    fn proposed_guard() -> Guard {
+        let rules = rules::parse(PROPOSED_RULES, Path::new("/m/regles-hooks.toml")).unwrap();
+        assert!(rules.iter().all(|rule| rules::failures(rule).is_empty()));
+        Guard { builtin: false, rules, ..guard(false) }
+    }
+
+    #[test]
+    fn a_reply_that_gives_a_forbidden_command_is_sent_back_once() {
+        let guard = proposed_guard();
+        let answer = |reply: &str, again: bool| {
+            hook_answer(&guard, &json!({ "hook_event_name": "Stop", "stop_hook_active": again, "last_assistant_message": reply }).to_string())
+        };
+        let wrong = "Run:\n\n```sh\ngit switch -c x &&\n  git push\n```\n";
+        let sent_back: Value = serde_json::from_str(&answer(wrong, false).unwrap()).unwrap();
+        assert_eq!(sent_back["decision"], "block");
+        assert!(sent_back["reason"].as_str().unwrap().contains("End with git switch main."));
+        assert!(answer(wrong, true).is_none(), "once per turn");
+        assert!(answer("```sh\ngit switch -c x &&\n  git switch main\n```", false).is_none(), "the block is read whole");
+        assert!(answer("`git switch -c x` makes a branch.", false).is_none(), "text is not a command to run");
+        assert!(answer(&format!("```\ngit switch main\n```\n{wrong}"), false).is_some(), "each block on its own");
+        assert!(hook_answer(&guard, r#"{"hook_event_name":"Stop","stop_hook_active":false}"#).is_none(), "no reply given");
+        assert!(guard.refusal(&bash("git switch -c x")).is_none(), "what the session runs is for `command` rules");
+    }
+
+    #[test]
+    fn the_text_of_a_here_document_is_not_a_command_unless_a_shell_reads_it() {
+        let guard = guard(false);
+        for command in [
+            "cat > note.md <<'EOF'\ngit push\npip install x\nEOF",
+            "cat <<EOF > note.md\n- give the user:\ngit push\nEOF\nls",
+            "cat <<-\"END\" | tee a.md\n\tgit push\n\tEND\nls",
+            "cat <<A > a <<\\B\ngit push\nA\ngit push\nB\nls",
+            "python3 - <<'PY'\nx = \"\"\"\ngit push\n\"\"\"\nPY",
+        ] {
+            assert!(!refused(&guard, command), "{command}");
+        }
+        for command in [
+            "cat > note.md <<'EOF'\nx\nEOF\ngit push",
+            "cat > note.md <<'EOF'\ndon't\nEOF\ngit push",
+            "cat <<'EOF' > a && git push\nx\nEOF",
+            "bash <<'EOF'\ngit push\nEOF",
+            "sudo /bin/sh -s <<EOF\ngit push\nEOF",
+            "cat <<'EOF' | bash\ngit push\nEOF",
+            "cat <<'EOF' |\ngit push\nEOF\nbash",
+            "ssh host <<'EOF'\ngit push\nEOF",
+            "while read -r line; do eval \"$line\"; done <<'EOF'\ngit push\nEOF",
+            "cat <<EOF\n$(git push)\nEOF",
+            "cat <<EOF\n`git push`\nEOF",
+            "echo $((1 << 2))\ngit push",
+            "cat <<'EOF'\ngit push",
+            "cat <<< x\ngit push",
+            "bash -c \"cat <<'EOF'\nx\nEOF\ngit push\"",
+        ] {
+            assert!(refused(&guard, command), "{command}");
+        }
     }
 
     #[test]

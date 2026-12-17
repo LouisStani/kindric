@@ -555,8 +555,8 @@ pub struct KindricHooks {
     pub question: Option<String>,
     /// Refuses before it runs what a rule of the user forbids: changing the environment, writing
     /// over a decision, git that writes, a model server started by hand, what the rules the user
-    /// asked for forbid; and gives a session, with each message of the user, the reminders of
-    /// those rules that fit it.
+    /// asked for forbid; gives a session, with each message of the user, the
+    /// reminders of those rules that fit it; and sends back a reply that gives a forbidden command.
     pub guard: Option<String>,
     /// Tools of kindric's MCP server allowed without asking: those that find and add servers and
     /// plugins (decisions 723, 724) and those that read the workflows (812). Not a hook: given
@@ -657,10 +657,11 @@ const START_EVENTS: [(&str, Option<&str>); 1] = [("SessionStart", None)];
 
 /// The event of the task list: before each tool, whatever it is.
 const TASK_EVENTS: [(&str, Option<&str>); 1] = [("PreToolUse", None)];
-/// The events of the guard: before each shell command and each file a tool writes, and before
-/// each message of the user, for the reminders of the user's rules (decision 826).
-const GUARD_EVENTS: [(&str, Option<&str>); 2] =
-    [("PreToolUse", Some("Bash|Write|Edit|MultiEdit|NotebookEdit")), ("UserPromptSubmit", None)];
+/// The events of the guard: before each shell command and each file a tool writes; before
+/// each message of the user, for the reminders of the user's rules (decision 826); when a turn
+/// ends, for the commands its reply gives the user.
+const GUARD_EVENTS: [(&str, Option<&str>); 3] =
+    [("PreToolUse", Some("Bash|Write|Edit|MultiEdit|NotebookEdit")), ("UserPromptSubmit", None), ("Stop", None)];
 
 /// The event of the question a reply asks: when the turn ends.
 const QUESTION_EVENTS: [(&str, Option<&str>); 1] = [("Stop", None)];
@@ -1005,6 +1006,9 @@ mod tests {
         assert_eq!(pre[1]["hooks"][0]["command"], "k away-hook");
         assert_eq!(pre[2]["hooks"][0], serde_json::json!({ "type": "command", "command": "k guard-hook" }));
         assert_eq!(pre[2]["matcher"], "Bash|Write|Edit|MultiEdit|NotebookEdit");
+        let stop = &serde_json::from_str::<Value>(&text).unwrap()["hooks"]["Stop"];
+        assert_eq!(stop[0]["hooks"][0]["command"], "k away-hook");
+        assert_eq!(stop[1]["hooks"][0]["command"], "k guard-hook", "the commands a reply gives the user");
         let prompt = &serde_json::from_str::<Value>(&text).unwrap()["hooks"]["UserPromptSubmit"];
         assert_eq!(prompt[0]["hooks"][0]["command"], "k guard-hook", "the reminders of the user's rules");
         assert!(prompt[0].get("matcher").is_none(), "every message");

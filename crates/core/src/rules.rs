@@ -1,9 +1,9 @@
 //! The rules the user asked for, kept as hooks rather than as lines of text (decision 826): the
 //! file `regles-hooks.toml` of the memory's `global/` folder and of each zone that holds the
-//! session's folder. A rule says what it watches (a shell command, a file written, the user's
-//! message), a pattern, the message the session gets, and examples that must and must not set it
-//! off. `kindric guard-hook` applies the rules; `kindric rule check` runs their examples through
-//! the same code, so that a rule written is a rule that works.
+//! session's folder. A rule says what it watches (a shell command, a file written, a command given
+//! to the user, the user's message), a pattern, the message the session gets, and examples that
+//! must and must not set it off. `kindric guard-hook` applies the rules; `kindric rule check` runs
+//! their examples through the same code, so that a rule written is a rule that works.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -32,6 +32,9 @@ pub enum On {
     Write,
     /// The user's message: the rule's message is added to what the session reads with it.
     Prompt,
+    /// Each code block of the reply that ends a turn, whole: the session is told once to correct
+    /// what it gives the user to run.
+    Proposed,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +77,8 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// Whether one text the rule watches sets it off: a simple command, a path or a message.
+    /// Whether one text the rule watches sets it off: a simple command, a path, a message or
+    /// a code block.
     fn matches(&self, text: &str) -> bool {
         let text = text.trim();
         if self.max_words.is_some_and(|max| text.split_whitespace().count() > max) {
@@ -96,7 +100,7 @@ impl Rule {
     pub fn goes_off(&self, example: &str) -> bool {
         match self.on {
             On::Command => self.matches_command(example),
-            On::Write | On::Prompt => self.matches(example),
+            On::Write | On::Prompt | On::Proposed => self.matches(example),
         }
     }
 
@@ -211,6 +215,7 @@ pub fn rule_request_notice(file: &Path) -> String {
     format!(
         "The user's message may ask for a new rule. If it does, make it a hook that works, not only a line of text: \
          add a [[rule]] to {} with `id`, `on` (\"command\" refuses a shell command, \"write\" refuses a file written, \
+         \"proposed\" sends back a reply whose code block gives the user a wrong command, \
          \"prompt\" reminds the session when the user's message fits), `pattern` (a regular expression, case ignored; \
          `unless` and `max_words` narrow it), `message` (what the session reads), and examples: `triggers` that must set \
          it off, `ignores` that must not. Then run `kindric rule check` and fix the rule until it passes. A rule that a \

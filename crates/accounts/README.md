@@ -367,14 +367,14 @@ kindric shows what your sessions are doing on one page, where you answer their q
 
 The guard keeps git, packages and tools in your hands: the session gives you the command instead of running it. It is off until you make an empty file `guard` in kindric-accounts' configuration folder (`touch ~/.config/kindric-accounts/guard`); remove the file to turn it off. Both apply at once, to the sessions already running too.
 
-kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, and on UserPromptSubmit for [your own rules](#your-rules-as-hooks). Once on, it refuses before it runs, and tells the session why and what to do instead:
+kindric-accounts adds `kindric guard-hook` to the sessions it starts, on PreToolUse for `Bash`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, and for [your own rules](#your-rules-as-hooks) also on UserPromptSubmit and on Stop. Once on, it refuses before it runs, and tells the session why and what to do instead:
 
 - a command that changes the environment: pacman, yay or paru installing or removing, pip install, `python -m venv`, uv sync, venv or add, a global npm or yarn package, mise use or install, cargo install, rustup install or add, omarchy pkg add. Their reads pass (`pacman -Q`, `pip list`, `npm install` in a project, `cargo add`).
 - writing over a decision that exists, `projets/<zone>/decisions/<file>` in the memory: with a tool, or with `>`, `tee`, `sed -i`, `mv` or `cp`. A new decision passes, and so does `>>`.
 - git that writes. What reads passes: status, log, diff, show, fetch, `branch` and `tag` that list, `stash list`, `worktree list`, `remote -v`, `config --get`, and a few more. While you are away from a session, git is left to the hook of absence.
 - `ollama serve`, `llama-server` and `qwen4-server` started by hand: they start through their systemd unit.
 
-- It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen.
+- It reads commands through `sudo`, `env`, `timeout`, `sh -c` and `eval`, as the hook of absence does. It is not a shell: a command built at run time is not seen. The text of a here-document is data, not commands, unless its line names a shell (`bash <<EOF`) or the shell expands a `$(…)` in it.
 - An isolated account does not get it: the rules are yours, not those of a closed group.
 - It is added only when the `kindric` in `PATH` knows `guard-hook`.
 - The agents of a [workflow](../../docs/workflows.md) never write with git, whether the guard is on or not: a node of the workflow does.
@@ -387,7 +387,7 @@ A rule you ask a session for is kept as a hook, not as a line of text it may for
 ```toml
 [[rule]]
 id = "no-push"
-on = "command"                 # "command", "write" or "prompt"
+on = "command"                 # "command", "write", "proposed" or "prompt"
 pattern = '^git push\b'        # a regular expression, case ignored
 message = "Do not push: give the user the command."
 triggers = ["git push origin main", "cd app && git push"]
@@ -402,9 +402,20 @@ unless = '^(yes|go|ok)\b'      # and not these
 message = "If a word can mean two things, say in one line what you understood before acting."
 triggers = ["add coderabbit to kindric"]
 ignores = ["go"]
+
+[[rule]]
+id = "back-to-main"
+on = "proposed"
+pattern = '\bgit switch -c\b'
+unless = '\bgit switch main\b'
+message = "A command that makes a branch ends with `git switch main`."
+triggers = ["git switch -c fix && git commit -am Fix"]
+ignores = ["git switch -c fix && git commit -am Fix && git switch main"]
 ```
 
 - `command` refuses a shell command when one of its simple commands matches, read as its words through `sudo`, `env`, `sh -c` and `eval`. `write` refuses a file written, by its full path with `/` between folders on every system, with a tool or with `>`, `tee`, `sed -i`, `mv` or `cp`. `prompt` adds the message to what the session reads with your message.
+- `proposed` reads each code block of the reply that ends a turn, whole. When one matches, the session is told to correct it, once per turn: you see a second, short reply. Text outside code blocks is not read.
+- `proposed` needs a session started after kindric is updated: Claude Code reads its hooks when a session starts.
 - `triggers` must set the rule off and `ignores` must not. `kindric rule check [<folder>]` runs every example of the rules a session in that folder gets (the current folder by default) and exits 1 when one fails or a file cannot be read. A rule with no example in `triggers` fails.
 - When your message may ask for a new rule (« nouvelle règle », « retiens », « désormais », "new rule", "from now on"…), the session is told to write it in the file of the deepest zone that holds its folder (or `global/`'s), with its examples, and to run `kindric rule check` until it passes. What a program cannot check, such as how to answer, can only be a `prompt` reminder: the session tells you so.
 - A file that cannot be read holds no rule for the hook; `kindric rule check` says why.
