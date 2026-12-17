@@ -61,7 +61,7 @@ impl Guard {
 
     /// The refusal of the user's first rule that forbids writing `path`.
     fn written_by_a_rule(&self, path: &Path) -> Option<String> {
-        let text = path.to_string_lossy();
+        let text = slashed(path);
         self.rules.iter().find(|rule| rule.on == On::Write && rule.goes_off(&text)).map(rule_refusal)
     }
 
@@ -183,6 +183,12 @@ impl Guard {
         );
         is_decision.then_some(real)
     }
+}
+
+/// `path` as a `write` rule reads it: with `/` between folders on every system, so one rule fits Windows too.
+fn slashed(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
 }
 
 fn rule_refusal(rule: &Rule) -> String {

@@ -401,7 +401,7 @@ triggers = ["add coderabbit to kindric"]
 ignores = ["go"]
 ```
 
-- `command` refuses a shell command when one of its simple commands matches, read as its words through `sudo`, `env`, `sh -c` and `eval`. `write` refuses a file written, by its full path, with a tool or with `>`, `tee`, `sed -i`, `mv` or `cp`. `prompt` adds the message to what the session reads with your message.
+- `command` refuses a shell command when one of its simple commands matches, read as its words through `sudo`, `env`, `sh -c` and `eval`. `write` refuses a file written, by its full path with `/` between folders on every system, with a tool or with `>`, `tee`, `sed -i`, `mv` or `cp`. `prompt` adds the message to what the session reads with your message.
 - `triggers` must set the rule off and `ignores` must not. `kindric rule check [<folder>]` runs every example of the rules a session in that folder gets (the current folder by default) and exits 1 when one fails or a file cannot be read. A rule with no example in `triggers` fails.
 - When your message may ask for a new rule (« nouvelle règle », « retiens », « désormais », "new rule", "from now on"…), the session is told to write it in the file of the deepest zone that holds its folder (or `global/`'s), with its examples, and to run `kindric rule check` until it passes. What a program cannot check, such as how to answer, can only be a `prompt` reminder: the session tells you so.
 - A file that cannot be read holds no rule for the hook; `kindric rule check` says why.
