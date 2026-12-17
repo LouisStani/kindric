@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf, is_separator};
 use std::process::{Command, Stdio};
 
 use kindric_accounts::agent::Agent;
+use kindric_accounts::console::hide_console;
 use kindric_accounts::injection;
 use kindric_accounts::memory::Memory;
 use kindric_accounts::paths::expand_home;
@@ -96,6 +97,7 @@ fn background_args(name: &str) -> Vec<OsString> {
 
 /// Runs `claude --bg …` in `directory` and reads the short id it prints.
 fn run_backgrounded(mut command: Command, directory: &Path) -> Result<String, String> {
+    hide_console(&mut command);
     let output =
         command.current_dir(directory).stdin(Stdio::null()).output().map_err(|error| format!("claude: {error}"))?;
     let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
@@ -230,6 +232,7 @@ fn default_settings(paths: &Paths, theme: Option<&str>, directory: &Path) -> Res
 fn launch_default(paths: &Paths, request: &Request, theme: Option<&str>) -> Result<Launched, String> {
     let claude = launch::require_claude().map_err(library_error)?;
     let (settings, settings_warnings) = default_settings(paths, theme, &request.directory)?;
+    // Console: hidden by `run_backgrounded`.
     let mut command = Command::new(claude);
     for variable in accounts::default_removed_env() {
         command.env_remove(variable);

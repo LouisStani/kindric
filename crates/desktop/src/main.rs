@@ -213,6 +213,7 @@ fn update_restart(app: AppHandle, shared: State<'_, Shared>) -> Result<(), Strin
     let lock = self_install::hold_restart(&restart_lock()?)?;
     // By its name, not current_exe(): on Linux that one ends in " (deleted)" once replaced.
     let program = programs_folder()?.join(format!("kindric-desktop{}", std::env::consts::EXE_SUFFIX));
+    // Console: none, a windowed program.
     let mut command = std::process::Command::new(&program);
     command.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
     command.spawn().map_err(|error| format!("cannot start {}: {error}", program.display()))?;
@@ -893,18 +894,21 @@ fn open_link(url: &str) -> std::io::Result<()> {
 fn link_opener(url: &str) -> std::process::Command {
     #[cfg(windows)]
     {
+        // Console: none, a windowed program.
         let mut command = std::process::Command::new("rundll32.exe");
         command.args(["url.dll,FileProtocolHandler", url]);
         command
     }
     #[cfg(target_os = "macos")]
     {
+        // Console: not Windows.
         let mut command = std::process::Command::new("open");
         command.arg(url);
         command
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        // Console: not Windows.
         let mut command = std::process::Command::new("xdg-open");
         command.arg(url);
         command
@@ -1953,17 +1957,19 @@ fn system_opener(path: &Path) -> std::process::Command {
     #[cfg(windows)]
     {
         let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", ""]).arg(path);
+        kindric_core::console::hide_console(&mut command).args(["/C", "start", ""]).arg(path);
         command
     }
     #[cfg(target_os = "macos")]
     {
+        // Console: not Windows.
         let mut command = std::process::Command::new("open");
         command.arg(path);
         command
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        // Console: not Windows.
         let mut command = std::process::Command::new("xdg-open");
         command.arg(path);
         command
@@ -2570,6 +2576,20 @@ fn wait_for_the_old_window() {
     }
 }
 
+/// Opens the window of `tauri.conf.json`, whose `create` is false: the access to the clipboard is
+/// only asked from code. Without it, WebView2 refuses the page the text to paste. Windows only:
+/// Linux and macOS paste already. Its background is the one of the default theme, not the white
+/// WebView2 shows until the page is drawn.
+fn open_window(app: &tauri::App) -> tauri::Result<()> {
+    for config in &app.config().app.windows {
+        let window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+        #[cfg(windows)]
+        let window = window.enable_clipboard_access();
+        window.build()?;
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(action) = signal::parse(&args) {
@@ -2783,6 +2803,7 @@ fn main() -> ExitCode {
             update_restart
         ])
         .setup(|app| {
+            open_window(app)?;
             let handle = app.handle().clone();
             // Stopped sessions too: Ctrl+P finds them and opening one starts it again.
             refresher::spawn(true, move |update| publish(&handle, update));

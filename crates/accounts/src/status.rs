@@ -11,6 +11,7 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use crate::agent::{self, Agent};
 use crate::codex;
+use crate::console::hide_console;
 use crate::error::Result;
 use crate::launch;
 use crate::opencode;
@@ -125,6 +126,7 @@ fn account_login(claude: &Path, dir: &Path) -> Login {
 /// `claude auth status --json` for the account in `dir`.
 fn auth_status(claude: &Path, dir: &Path) -> io::Result<Output> {
     let mut command = Command::new(claude);
+    hide_console(&mut command);
     for variable in launch::STRIPPED_ENV {
         command.env_remove(variable);
     }

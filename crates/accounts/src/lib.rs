@@ -13,6 +13,7 @@ pub mod agent;
 pub mod agents;
 pub mod codex;
 pub mod codex_project;
+pub mod console;
 pub mod effective;
 pub mod error;
 pub mod files;

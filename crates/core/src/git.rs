@@ -5,6 +5,8 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use kindric_accounts::console::hide_console;
+
 pub(crate) enum GitError {
     /// Git cannot be run: nothing can be shown for any copy.
     Missing(String),
@@ -48,18 +50,6 @@ pub(crate) fn failure(dir: &Path, args: &[&str], output: &Output) -> GitError {
 pub(crate) fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(bytes)
 }
-
-/// A program started by a windowed application opens a console window of its own on Windows
-/// unless told not to; git runs at each change of state of a session.
-#[cfg(windows)]
-pub(crate) fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-pub(crate) fn hide_console(_command: &mut Command) {}
 
 /// Git run for setting up a test repository, away from the user's configuration.
 #[cfg(test)]

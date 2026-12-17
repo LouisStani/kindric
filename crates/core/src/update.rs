@@ -5,9 +5,10 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use kindric_accounts::console::hide_console;
 use serde::Serialize;
 
-use crate::git::{failure, git, hide_console, run, text};
+use crate::git::{failure, git, run, text};
 
 /// One change of `main` since the build: a pull request merged, or a commit pushed directly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

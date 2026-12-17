@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::added_servers;
 use crate::codex_project::quoted;
+use crate::console::hide_console;
 use crate::error::{Error, Result, fail};
 use crate::files;
 use crate::memory::{Memory, Reader};
@@ -329,6 +330,7 @@ pub(crate) fn hook_program(zone: &str) -> Result<PathBuf> {
 /// Whether `program` knows the hook: an older one shows its usage and exits with another code.
 fn answers(program: &Path) -> bool {
     let mut probe = Command::new(program);
+    hide_console(&mut probe);
     probe.arg(SUBCOMMAND).env_remove(FILE_VARIABLE).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     probe.status().is_ok_and(|status| status.success())
 }

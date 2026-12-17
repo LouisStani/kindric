@@ -28,6 +28,7 @@ import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
 import { statusOf } from "./status.js";
+import { copies, copy, imageKey, paste } from "./clipboard.js";
 import { AdditionWindow } from "./addition-window.js";
 import { PageEditWindow } from "./page-edit-window.js";
 
@@ -1167,46 +1168,44 @@ function onPickerKey(event) {
 }
 
 // Ctrl+Shift+C: the selection of the active pane, to the clipboard. Ctrl+C stays with
-// Claude Code, which interrupts with it.
-async function copySelection() {
-  const text = panes.active().terminal.getSelection();
-  if (!text) {
-    setStatus("nothing selected in this pane");
-    return;
-  }
+// Claude Code, which interrupts with it; on Windows it copies a selection first (`copies`).
+async function copySelection(options) {
   try {
-    await navigator.clipboard.writeText(text);
+    const copied = await copy(panes.active().terminal, navigator.clipboard, options);
+    if (!copied && !options?.clear) setStatus("nothing selected in this pane");
   } catch (error) {
     setStatus(`cannot copy: ${error}`);
   }
 }
 
 // Ctrl+Shift+V: text from the clipboard, as a paste into the session of the active pane.
-// Ctrl+V stays with Claude Code, which reads images from the clipboard itself.
-async function pasteText() {
+// Ctrl+V stays with Claude Code, which reads images from the clipboard itself; on Windows it
+// pastes the text, and without text asks the agent for the image.
+async function pasteText({ orImage = false } = {}) {
   const view = panes.active();
   if (!view.current || view.current.ended) {
     setStatus("no session in this pane to paste into");
     return;
   }
-  let text;
+  const key = panes.activeSession();
+  const agent = (key && rowOf(key)?.agent) ?? "claude-code";
   try {
-    text = await navigator.clipboard.readText();
+    await paste(view.terminal, navigator.clipboard, { image: orImage ? imageKey(agent) : null });
   } catch (error) {
     setStatus(`cannot paste: ${error}`);
-    return;
   }
-  if (text) view.terminal.paste(text);
 }
 
 // A Mac takes Cmd for the app and leaves Ctrl to the terminal.
 const MAC =/Mac/.test(navigator.platform || navigator.userAgent);
+const WINDOWS = /Win/.test(navigator.platform || navigator.userAgent);
 
 // Keys the app keeps for itself, like `command_for` in the terminal interface; F1 lists
 // them from here, so the help cannot drift. "ctrl" is Cmd on a Mac, "#" a digit from 1 to 9,
 // which `run` gets; `mac` replaces keys a Mac keeps for itself (Cmd+H hides the app).
 // `pane` keys act only from a pane: elsewhere, in a form, the field gets them. `id` names a
-// shortcut in `settings.json`, where the keys changed in the settings are kept.
+// shortcut in `settings.json`, where the keys changed in the settings are kept. With `when`, the
+// terminal gets the key unless it says yes.
 const SHORTCUTS = [
   { group: "sessions", id: "new-session", keys: "ctrl+n", help: "start a new session", run: openNewSession },
   { group: "sessions", id: "find-session", keys: "ctrl+p", help: "find a session of this tab", run: openPicker },
@@ -1223,8 +1222,15 @@ const SHORTCUTS = [
   { group: "panes", id: "close-pane", keys: "ctrl+shift+w", help: "close the pane (the session keeps running)", run: () => panes.close() },
   { group: "panes", id: "previous-pane", keys: "ctrl+h", mac: "ctrl+bracketleft", help: "previous pane", run: () => panes.step(-1) },
   { group: "panes", id: "next-pane", keys: "ctrl+l", mac: "ctrl+bracketright", help: "next pane", run: () => panes.step(1) },
-  { group: "panes", id: "copy", keys: "ctrl+shift+c", mac: "ctrl+c", pane: true, help: "copy the selection", run: copySelection },
-  { group: "panes", id: "paste", keys: "ctrl+shift+v", mac: "ctrl+v", pane: true, help: "paste text (ctrl+v: an image, for Claude Code)", run: pasteText },
+  { group: "panes", id: "copy", keys: "ctrl+shift+c", mac: "ctrl+c", pane: true, help: "copy the selection", run: () => copySelection() },
+  { group: "panes", id: "paste", keys: "ctrl+shift+v", mac: "ctrl+v", pane: true, help: WINDOWS ? "paste text" : "paste text (ctrl+v: an image, for Claude Code)", run: () => pasteText() },
+  // As in Windows Terminal. Elsewhere both keys stay with the terminal.
+  ...(WINDOWS
+    ? [
+        { group: "panes", id: "copy-or-interrupt", keys: "ctrl+c", pane: true, when: (event) => copies(panes.active().terminal, event), help: "copy the selection, else interrupt", run: () => copySelection({ clear: true }) },
+        { group: "panes", id: "paste-any", keys: "ctrl+v", pane: true, help: "paste text, else the image", run: () => pasteText({ orImage: true }) },
+      ]
+    : []),
   { group: "tabs", id: "add-project", keys: "ctrl+shift+t", help: "add a project", run: openProjectForm },
   { group: "tabs", id: "remove-project", keys: "ctrl+shift+x", help: "remove this project (its sessions keep running)", run: closeTab },
   { group: "tabs", id: "previous-tab", keys: "ctrl+shift+h", help: "previous tab", run: () => panes.tabStep(-1) },
@@ -1318,7 +1324,7 @@ export function shortcutFor(event) {
   if (name === null) return null;
   const digit = /\+([1-9])$/.exec(name);
   const shortcut = SHORTCUT_KEYS.get(digit ? name.replace(/[1-9]$/, "#") : name);
-  if (!shortcut) return null;
+  if (!shortcut || (shortcut.when && !shortcut.when(event))) return null;
   return { ...shortcut, run: () => shortcut.run(digit ? Number(digit[1]) : undefined) };
 }
 

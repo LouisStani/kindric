@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use kindric_accounts::console::hide_console;
 use kindric_accounts::opencode as account;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -466,7 +467,7 @@ pub fn ensure_service(dir: &Path) -> io::Result<Service> {
         return Ok(service);
     }
     let opencode = account::require_opencode().map_err(|error| io::Error::new(io::ErrorKind::NotFound, error.0))?;
-    let output = account::command(&opencode, dir).args(["service", "start"]).stdin(Stdio::null()).output()?;
+    let output = hide_console(&mut account::command(&opencode, dir)).args(["service", "start"]).stdin(Stdio::null()).output()?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         let last = said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no message");

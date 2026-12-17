@@ -79,6 +79,10 @@ fn every_terminal_counts_emojis_as_claude_code_does() {
 fn the_page_may_fetch_tauris_commands() {
     let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     let csp = config["app"]["security"]["csp"].as_str().unwrap();
+    assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "xterm.js writes its colors in style elements: {csp}");
+    for window in config["app"]["windows"].as_array().unwrap() {
+        assert_eq!(window["create"], false, "`open_window` opens it, with the clipboard on Windows: {window}");
+    }
     let connect = csp.split(';').map(str::trim).find(|directive| directive.starts_with("connect-src")).unwrap();
     for source in ["ipc:", "http://ipc.localhost"] {
         assert!(connect.split_whitespace().any(|allowed| allowed == source), "{connect}");

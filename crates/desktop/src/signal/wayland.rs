@@ -134,7 +134,8 @@ fn system_font() -> Result<Font, String> {
     let path = ["JetBrains Mono:style=Bold", "monospace:style=Bold"]
         .into_iter()
         .filter_map(|pattern| {
-            let output = Command::new("fc-match").args(["--format=%{file}", pattern]).output().ok()?;
+            // Console: Linux only.
+    let output = Command::new("fc-match").args(["--format=%{file}", pattern]).output().ok()?;
             let path = String::from_utf8(output.stdout).ok()?;
             (output.status.success() && !path.is_empty()).then_some(path)
         })

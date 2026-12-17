@@ -1,3 +1,5 @@
+pub use kindric_accounts::console;
+
 pub mod account_limits;
 pub mod accounts;
 pub mod activity;

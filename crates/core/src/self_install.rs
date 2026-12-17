@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::git::hide_console;
+use kindric_accounts::console::hide_console;
 
 /// The crate folder and the program of each, in the order they are built: kindric-desktop refuses
 /// a kindric-accounts older than it needs, so that one comes first.

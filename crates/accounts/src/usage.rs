@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::console::hide_console;
 use crate::files;
 use crate::launch;
 use crate::paths::Paths;
@@ -439,12 +440,14 @@ fn user_statusline(paths: &Paths) -> Option<String> {
 
 #[cfg(not(windows))]
 fn shell(command: &str) -> Command {
+    // Console: none, not Windows.
     let mut shell = Command::new("sh");
     shell.arg("-c").arg(command);
     shell
 }
 
 /// Claude Code on Windows runs hooks through Git Bash when it is there; not tried.
+/// Console: the one of the session, whose status line this is.
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -510,6 +513,7 @@ const STATUSLINE_SINCE: (u32, u32, u32) = (2, 1, 0);
 /// Whether `program --version` says `kindric-accounts X.Y.Z` with a version that has `statusline`.
 fn knows_statusline(program: &Path) -> bool {
     let mut command = Command::new(program);
+    hide_console(&mut command);
     command.arg("--version").stdin(Stdio::null()).stderr(Stdio::null());
     let Ok(output) = command.output() else {
         return false;
@@ -739,6 +743,7 @@ pub fn kindric_program() -> Option<PathBuf> {
 /// With no input, a recent one stops at once and exits 0.
 pub fn runs_mcp_for(kindric: &Path, account: &str) -> bool {
     let mut probe = Command::new(kindric);
+    hide_console(&mut probe);
     probe.args(["mcp", "--account", account]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     probe.status().is_ok_and(|status| status.success())
 }
@@ -753,6 +758,7 @@ pub fn kindric_hooks() -> KindricHooks {
     };
     let answering = |subcommand: &str| {
         let mut probe = Command::new(&kindric);
+        hide_console(&mut probe);
         probe.arg(subcommand).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let answers = probe.status().is_ok_and(|status| status.success());
         answers.then(|| format!("\"{}\" {subcommand}", kindric.display()))

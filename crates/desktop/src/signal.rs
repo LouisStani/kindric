@@ -188,6 +188,7 @@ fn on(message: Option<String>) -> Result<(), String> {
         return std::fs::write(&file, format!("{pid}\n")).map_err(|error| format!("cannot write {}: {error}", file.display()));
     }
     let program = std::env::current_exe().map_err(|error| format!("cannot find this program: {error}"))?;
+    // Console: not Windows.
     let mut command = Command::new(program);
     command.args(["signal", SERVE]);
     if let Some(message) = &message {

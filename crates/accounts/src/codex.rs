@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::console::hide_console;
 use crate::error::{Result, fail};
 use crate::files;
 use crate::paths::Paths;
@@ -63,6 +64,7 @@ pub fn command(codex: &Path, dir: &Path) -> Command {
 
 /// `codex` for the account in `dir`, given the names of the variables of the environment.
 fn command_from(codex: &Path, dir: &Path, names: impl Iterator<Item = OsString>) -> Command {
+    // Console: shown when the user runs Codex; hidden by the callers that work in the background.
     let mut command = Command::new(codex);
     for variable in STRIPPED_ENV {
         command.env_remove(variable);
@@ -97,7 +99,7 @@ pub fn check_socket_path(dir: &Path) -> Result<()> {
 /// Whether the account is signed in: `codex login status` exits with 0 when it is, 1 when it is
 /// not. Codex reads its own credentials; only the exit code is used. `None`: Codex did not say.
 pub fn logged_in(codex: &Path, dir: &Path) -> Option<bool> {
-    let status = command(codex, dir)
+    let status = hide_console(&mut command(codex, dir))
         .args(["login", "status"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -380,7 +382,7 @@ impl AppServer {
     /// A Codex app server of its own, `codex app-server` on standard input and output, for the
     /// account in `dir`: it reads the sessions on disk, and ends when this value is dropped.
     pub fn start(codex: &Path, dir: &Path) -> io::Result<Self> {
-        let mut child = command(codex, dir)
+        let mut child = hide_console(&mut command(codex, dir))
             .args(["app-server", "--listen", "stdio://"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -678,7 +680,7 @@ pub fn ensure_daemon(codex: &Path, dir: &Path) -> io::Result<()> {
     if AppServer::connect_daemon(dir)?.is_some() {
         return Ok(());
     }
-    let output = command(codex, dir).args(["app-server", "daemon", "start"]).stdin(Stdio::null()).output()?;
+    let output = hide_console(&mut command(codex, dir)).args(["app-server", "daemon", "start"]).stdin(Stdio::null()).output()?;
     if output.status.success() {
         return Ok(());
     }
