@@ -2,7 +2,7 @@
 // follows a drag. Where it stands is computed by artifact-zoom.js.
 
 import { button, element, unread } from "./artifact-dom.js";
-import { fitView, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
+import { fitView, matched, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
 
 export const STEP = 1.25;
 
@@ -16,6 +16,8 @@ export class ImageView {
     this.size = { width: 0, height: 0 };
     this.request = 0;
     this.zooms = true;
+    // Called once the person moved or zoomed the image.
+    this.moved = () => {};
     this.controls = [
       button("viewer-button", "fit", "the whole image (0)", () => this.whole()),
       button("viewer-button", "1:1", "its real size (1)", () => this.realSize()),
@@ -91,6 +93,14 @@ export class ImageView {
   change(next) {
     if (!this.view) return;
     this.view = next(this.view, this.imageSize(), this.size);
+    this.place();
+    this.moved();
+  }
+
+  // Stands as `other`, an ImageView shown beside this one.
+  follow(other) {
+    if (!this.view || !other.view) return;
+    this.view = matched(other.view, other.imageSize(), other.size, this.imageSize(), this.size);
     this.place();
   }
 

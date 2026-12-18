@@ -1,19 +1,24 @@
 // A file of the artifacts window over the whole window of kindric (decision 837), between a bar (its
 // name, its zoom, what to do with it) and a strip of the other files. What is in the middle depends
 // on the file: an image (artifact-image.js), a page or a PDF (artifact-page.js), a text
-// (artifact-text.js). The artifacts window (artifacts.js) owns the files, the keys and the steps
+// (artifact-text.js), or two images side by side (artifact-compare.js). The artifacts window (artifacts.js) owns the files, the keys and the steps
 // asked over the file.
 //
 // A view has `root`, `controls` (its buttons of the bar), show(file) and clear(); with `zooms`,
 // zoomIn(), zoomOut(), whole() and realSize(); and, when it can, copy() and scroll(key).
 
 import { button, element } from "./artifact-dom.js";
+import { CompareView } from "./artifact-compare.js";
 import { ImageView } from "./artifact-image.js";
 import { PageView, PdfView } from "./artifact-page.js";
 import { TextView } from "./artifact-text.js";
 
 // How long the copy button says what it did.
 const SAID_MS = 1500;
+
+function sameFile(one, other) {
+  return one !== null && other !== null && one.group === other.group && one.name === other.name;
+}
 
 export class ArtifactViewer {
   // `load` gives the address of an image or null, `address` where a page or a PDF is served, `read`
@@ -25,10 +30,13 @@ export class ArtifactViewer {
     this.files = [];
     this.file = null;
     this.view = null;
+    // The image kept on the left while two are compared; the file shown is then the right one.
+    this.kept = null;
     this.percent = element("span", "viewer-percent");
     const say = (text) => (this.percent.textContent = text);
     this.views = {
       image: new ImageView({ load, say }),
+      compare: new CompareView({ load, say }),
       page: new PageView({ address, say, on: { back: () => on.back(), step: (by) => this.step(by) } }),
       pdf: new PdfView({ address, say }),
       text: new TextView({ read, say }),
@@ -39,6 +47,7 @@ export class ArtifactViewer {
     this.zoomers = element("span", "viewer-controls");
     this.zoomers.append(button("viewer-button", "−", "zoom out (-)", () => this.view.zoomOut()), this.percent, button("viewer-button", "+", "zoom in (+)", () => this.view.zoomIn()));
     this.controls = element("span", "viewer-controls");
+    this.compareButton = button("viewer-button viewer-compare-button", "compare", "two images side by side (c)", () => this.compare());
     this.copyButton = button("viewer-button viewer-copy", "copy", "copy it (ctrl+c)", () => this.copy());
     const bar = element("div", "viewer-bar");
     bar.append(
@@ -46,6 +55,7 @@ export class ArtifactViewer {
       this.position,
       this.zoomers,
       this.controls,
+      this.compareButton,
       element("span", "viewer-gap"),
       this.copyButton,
       button("viewer-button", "open", "open with the system's app (o)", () => on.open()),
@@ -73,23 +83,65 @@ export class ArtifactViewer {
 
   // Shows `file`, one of `files`, those the strip lists.
   show(files, file) {
-    const changed = files.length !== this.files.length || files.some((one, index) => one.group !== this.files[index].group || one.name !== this.files[index].name);
+    const changed = files.length !== this.files.length || files.some((one, index) => !sameFile(one, this.files[index]));
     this.files = files;
     if (changed) this.drawStrip();
     const at = files.indexOf(file);
+    const before = this.file;
+    this.file = file;
+    this.kept = files.find((one) => sameFile(one, this.kept)) ?? null;
+    if (file.shown !== "image" || sameFile(file, this.kept)) this.kept = null;
     this.name.textContent = file.group ? `${file.group}/${file.name}` : file.name;
     this.name.title = this.name.textContent;
     this.position.textContent = `${at + 1} / ${files.length}`;
-    this.previous.disabled = at <= 0;
-    this.next.disabled = at >= files.length - 1;
-    [...this.strip.children].forEach((thumb, index) => thumb.classList.toggle("selected", index === at));
+    this.previous.disabled = !this.beside(-1);
+    this.next.disabled = !this.beside(1);
+    this.compareButton.hidden = file.shown !== "image";
+    this.compareButton.disabled = !this.comparing && !this.pair();
+    this.compareButton.classList.toggle("selected", this.comparing);
+    [...this.strip.children].forEach((thumb, index) => {
+      thumb.classList.toggle("selected", index === at);
+      thumb.classList.toggle("kept", files[index] === this.kept);
+    });
     this.strip.children[at]?.scrollIntoView({ block: "nearest", inline: "center" });
-    const same = this.file !== null && this.file.group === file.group && this.file.name === file.name;
-    this.file = file;
-    if (same) return;
+    const view = this.views[this.comparing ? "compare" : file.shown];
+    if (sameFile(file, before) && view === this.view) return;
     this.copyButton.textContent = "copy";
-    this.use(this.views[file.shown]);
-    this.view.show(file);
+    this.use(view);
+    view.show(file, this.kept);
+  }
+
+  get comparing() {
+    return this.kept !== null;
+  }
+
+  // The image shown stays on the left and another comes beside it, which the steps then change;
+  // once more, the image that stayed is alone again.
+  compare() {
+    const { kept, file } = this;
+    if (kept !== null) {
+      this.kept = null;
+      this.on.show(kept);
+      return;
+    }
+    const other = file?.shown === "image" ? this.pair() : undefined;
+    if (!other) return;
+    this.kept = file;
+    this.on.show(other);
+  }
+
+  // The image to compare the one shown with: the next one, else the one before.
+  pair() {
+    const other = (file) => file.shown === "image" && file !== this.file;
+    const at = this.files.indexOf(this.file);
+    return this.files.slice(at).find(other) ?? this.files.slice(0, at).findLast(other);
+  }
+
+  // The file a step goes to, if any: while two images are compared, only another image.
+  beside(by) {
+    const at = this.files.indexOf(this.file);
+    const others = by < 0 ? this.files.slice(0, Math.max(at, 0)).reverse() : this.files.slice(at + 1);
+    return others.find((file) => !this.comparing || (file.shown === "image" && file !== this.kept));
   }
 
   // Puts `view` in the middle, with its buttons in the bar; the one before lets go of its file.
@@ -108,6 +160,7 @@ export class ArtifactViewer {
   clear() {
     this.files = [];
     this.file = null;
+    this.kept = null;
     this.view?.clear();
     this.thumbs.disconnect();
     this.strip.replaceChildren();
@@ -131,7 +184,7 @@ export class ArtifactViewer {
   }
 
   step(by) {
-    const next = this.files[this.files.indexOf(this.file) + by];
+    const next = this.beside(by);
     if (next) this.on.show(next);
   }
 

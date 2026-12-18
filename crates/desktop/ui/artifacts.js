@@ -17,7 +17,8 @@ const PREVIEW_SANDBOX = "";
 const HINT = "a add · enter open · ← → group · m move · n new group · r rename · del delete · shift+del delete the group · esc close";
 // The keys of the viewer, by what it shows.
 const VIEW_HINTS = {
-  image: "← → file · wheel + - zoom · 0 fit · 1 real size · double click both · ctrl+c copy · o open · m move · del delete · esc list",
+  image: "← → file · wheel + - zoom · 0 fit · 1 real size · double click both · c compare · ctrl+c copy · o open · m move · del delete · esc list",
+  compare: "← → the image on the right · wheel + - zoom both · 0 fit · 1 real size · ctrl+c copy, o open, del delete the right one · c esc one image",
   page: "the keys go to the page · alt+← → file · ctrl+wheel, ctrl + - 0 zoom · esc list",
   pdf: "← → file · o open · m move · del delete · esc list · a click in the PDF gives it the keys, its links open only outside kindric",
   text: "← → file · ↑ ↓ scroll · + - 0 size · ctrl+c copy · o open · m move · del delete · esc list",
@@ -190,7 +191,7 @@ export class ArtifactsWindow {
   }
 
   render() {
-    this.hint.textContent = this.mode === "list" ? HINT : this.mode === "view" ? VIEW_HINTS[this.currentFile()?.shown] : "esc back";
+    this.hint.textContent = this.mode === "list" ? HINT : "esc back";
     // The keys reach the window only while it has the focus (a form takes it to type a name).
     if (this.mode !== "name") this.dialog.focus({ preventScroll: true });
     if (this.mode === "view") return this.renderView();
@@ -335,6 +336,7 @@ export class ArtifactsWindow {
       this.rows.filter((row) => row.shown !== "other"),
       file,
     );
+    this.hint.textContent = VIEW_HINTS[this.viewer.comparing ? "compare" : file.shown];
   }
 
   // A file over the whole window; the list comes back with it selected.
@@ -398,8 +400,10 @@ export class ArtifactsWindow {
     this.place(element("p", "artifact-confirm", text));
   }
 
-  // From a step over a file, back to the file; from anything else, back to the list.
+  // From a step over a file, back to the file; from two images, to one; from anything else, back to
+  // the list.
   back() {
+    if (this.mode === "view" && this.viewer.comparing) return this.viewer.compare();
     if (this.viewing && this.mode !== "view") this.mode = "view";
     else {
       this.leaveViewer();
@@ -618,6 +622,7 @@ export class ArtifactsWindow {
     else if (key === "ArrowLeft") this.viewer.step(-1);
     else if (key === "ArrowRight") this.viewer.step(1);
     else if (this.viewer.scroll(key)) return true;
+    else if (key === "c") this.viewer.compare();
     else if (key === "o") this.openOutside(this.currentFile());
     else if (key === "m") this.startMove();
     else if (key === "Delete" || key === "Backspace") this.startDelete(false);

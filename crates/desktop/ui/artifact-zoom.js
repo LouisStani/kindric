@@ -51,6 +51,17 @@ export function toggled(view, at, image, stage) {
   return zoomTo(view, fitScale(image, stage) < 1 ? 1 : 2, at, image, stage);
 }
 
+// The view of `other`, shown beside an image that stands at `view`: as much larger than its whole as
+// that image, with the same part of it in the middle.
+export function matched(view, image, stage, other, otherStage) {
+  const whole = fitScale(other, otherStage);
+  const scale = clamp((view.scale / fitScale(image, stage)) * whole, whole, LARGEST_SCALE);
+  const along = (start, size, room) => (room / 2 - start) / (size * view.scale);
+  const x = otherStage.width / 2 - along(view.x, image.width, stage.width) * other.width * scale;
+  const y = otherStage.height / 2 - along(view.y, image.height, stage.height) * other.height * scale;
+  return placed(scale, x, y, other, otherStage);
+}
+
 // The stage changed size: an image shown whole stays whole, another keeps its scale and the point
 // in the middle.
 export function resized(view, image, before, stage) {

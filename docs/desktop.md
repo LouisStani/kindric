@@ -178,6 +178,7 @@ A file opens over the whole window, above a strip of the other files kindric sho
 | `←` `→`, `Alt+←` `Alt+→`, a click in the strip | The previous or next file |
 | `+` `-` | Zoom, or the size of a text |
 | `0` | The whole image, or the usual size |
+| `c` | Compare the image with another one, side by side (below) |
 | `Ctrl+C` | Copy the image, or the text (the selection if there is one) |
 | `o` | Open it with the system's app |
 | `m` | Move it to a group, or to a new one |
@@ -185,6 +186,7 @@ A file opens over the whole window, above a strip of the other files kindric sho
 | `Esc`, `Enter` | Back to the list, the file last shown selected |
 
 - **An image** also zooms to the pointer with the wheel or a pinch, up to 1600%. A double click goes from the whole image to its real size (`1`) and back; a drag moves a zoomed image.
+- **Two images** stand side by side with `c`: the one shown stays on the left, the next one comes on the right, and `←` `→` or the strip change the right one. A zoom or a drag in one moves the other to the same part. Copy, open, move and delete are for the right one. `c` or `Esc` goes back to the left one alone.
 - **An HTML page** shows as wide as the window, or at the width of a desktop (1440 pixels), a tablet (820) or a phone (390), chosen in the bar. It takes the keys: from inside it, `Esc` goes back to the list, `Alt+←` `Alt+→` change file, and `Ctrl` with the wheel, `+`, `-` or `0` zooms, unless the page uses that key itself. The page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed.
 - **A PDF** shows in the reader of the system's web engine, with its own zoom and search. Once clicked, it takes the keys: use the buttons of the bar. Its links do nothing there: open it with the system's app (`o`) to follow them.
 - **A text** (notes, code, a patch) is read as it is written, up to 1 MB: a patch with the colors of its changes, Markdown with its titles and code marked. `↑` `↓` `PageUp` `PageDown` `Space` `Home` `End` scroll.
