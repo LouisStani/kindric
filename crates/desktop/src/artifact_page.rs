@@ -1,5 +1,5 @@
-//! HTML pages shown inside kindric: the artifacts, opened or as a preview in the list, and the page
-//! a session shows with `edit_page`. Each page runs in a sandboxed frame and is served by the `kdpage` protocol at
+//! HTML pages and PDFs shown inside kindric: the artifacts, opened or as a preview in the list, and
+//! the page a session shows with `edit_page`. Each page runs in a sandboxed frame and is served by the `kdpage` protocol at
 //! `/<folder number>/<path>`: a page reads only its own folder, and never the network. Tauri gives
 //! its commands to the main frame only, so a page reaches none of kindric's.
 
@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use kindric_core::page_edit::is_page_name;
+use kindric_core::artifacts::{Shown, shown_as};
+use tauri::Url;
 use tauri::http::{Response, StatusCode, header};
 
 /// The protocol the frame loads its page from.
@@ -25,16 +26,19 @@ const POLICY: &str = "default-src kdpage: http://kdpage.localhost; \
     script-src kdpage: http://kdpage.localhost 'unsafe-inline'; \
     connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'";
 
-/// Served at this path of every folder in place of any file: tells kindric that Escape was pressed
-/// in the page.
-const ESCAPE_PATH: &str = ".kindric/escape.js";
-const ESCAPE_SCRIPT: &str = r#"addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !event.defaultPrevented) parent.postMessage("kindric:back", "*");
-});
-"#;
+/// Every answer but a PDF runs without an origin, whatever frame loads it. A PDF is shown by the
+/// reader of the web engine, which needs a frame that is not sandboxed: a link in it to a page of
+/// the folder must not run that page with more than it has.
+const SANDBOX: &str = "; sandbox allow-scripts allow-forms";
+const PDF: &str = "application/pdf";
+
+/// Served at this path of every folder in place of any file: the page's frame keeps the keys, and
+/// this tells kindric those that are for it, unless the page uses them itself.
+const KEYS_PATH: &str = ".kindric/keys.js";
+const KEYS_SCRIPT: &str = include_str!("../ui/artifact-page-keys.js");
 /// Added after the end of every HTML file served: after `</html>`, the page stays in its mode.
 /// Relative: a page is at the top of its folder's address.
-const ESCAPE_TAG: &[u8] = b"\n<script src=\".kindric/escape.js\"></script>\n";
+const KEYS_TAG: &[u8] = b"\n<script src=\".kindric/keys.js\"></script>\n";
 
 /// What an address asks for with `?edit`: a page the user changes by hand gets this script too,
 /// which selects and changes its elements for kindric's window (`ui/page-edit-window.js`).
@@ -51,11 +55,11 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// The number of the folder of the page at `path`, to load it by from now on.
+    /// The number of the folder of the page or PDF at `path`, to load it by from now on.
     pub fn folder_of(&self, path: &Path) -> Result<usize, String> {
         let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("{}: not a file name", path.display()))?;
-        if !is_page_name(name) {
-            return Err(format!("{name}: kindric shows only .html files"));
+        if !matches!(shown_as(name), Shown::Page | Shown::Pdf) {
+            return Err(format!("{name}: kindric shows only .html and .pdf files this way"));
         }
         let folder = path.parent().ok_or_else(|| format!("{name}: no folder"))?;
         let folder = fs::canonicalize(folder).map_err(|error| format!("cannot read the folder of {name}: {error}"))?;
@@ -78,8 +82,8 @@ impl Opened {
         let Some(folder) = folder else {
             return refusal(StatusCode::NOT_FOUND, &format!("{uri_path}: no page of kindric has this folder"));
         };
-        if inside == ESCAPE_PATH {
-            return answer(StatusCode::OK, "text/javascript; charset=utf-8", ESCAPE_SCRIPT.as_bytes().to_vec());
+        if inside == KEYS_PATH {
+            return answer(StatusCode::OK, "text/javascript; charset=utf-8", KEYS_SCRIPT.as_bytes().to_vec());
         }
         if inside == EDIT_PATH {
             return answer(StatusCode::OK, "text/javascript; charset=utf-8", EDIT_SCRIPT.as_bytes().to_vec());
@@ -88,7 +92,7 @@ impl Opened {
             Ok((path, mut bytes)) => {
                 let kind = content_type(&path);
                 if kind.starts_with("text/html") {
-                    bytes.extend_from_slice(ESCAPE_TAG);
+                    bytes.extend_from_slice(KEYS_TAG);
                     if query == EDIT_QUERY {
                         bytes.extend_from_slice(EDIT_TAG);
                     }
@@ -134,6 +138,20 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
+/// Whether the window may go to `url`. A link in a PDF asks for the whole window: the web page would
+/// take the place of kindric. WebView2 asks for the window only, the others for every frame too, so
+/// only there a page in a frame is told from one in the window.
+pub fn stays_in_kindric(url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => {
+            let host = url.host_str().unwrap_or_default();
+            host == "tauri.localhost" || (!cfg!(windows) && host == "kdpage.localhost")
+        }
+        "file" | "ftp" | "mailto" | "tel" => false,
+        _ => true,
+    }
+}
+
 fn content_type(path: &Path) -> &'static str {
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_lowercase();
     match extension.as_str() {
@@ -142,6 +160,7 @@ fn content_type(path: &Path) -> &'static str {
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" => "application/json",
         "txt" | "md" => "text/plain; charset=utf-8",
+        "pdf" => PDF,
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -167,10 +186,11 @@ fn refusal(status: StatusCode, message: &str) -> Response<Vec<u8>> {
 }
 
 fn answer(status: StatusCode, kind: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    let policy = if kind == PDF { POLICY.to_string() } else { format!("{POLICY}{SANDBOX}") };
     let built = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, kind)
-        .header(header::CONTENT_SECURITY_POLICY, POLICY)
+        .header(header::CONTENT_SECURITY_POLICY, policy)
         .header(header::CACHE_CONTROL, "no-store")
         // A module script or a font is fetched with CORS, and the sandboxed page's origin is null.
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -201,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_served_with_the_escape_script_and_no_network() {
+    fn a_page_is_served_with_the_keys_script_and_no_network() {
         let temporary = folder_with("page", &[("page.html", "<!DOCTYPE html><p>hello</p>")]);
         let opened = Opened::default();
         assert_eq!(opened.folder_of(&temporary.join("page.html")).unwrap(), 0);
@@ -211,9 +231,36 @@ mod tests {
         assert!(header_of(&response, header::CONTENT_SECURITY_POLICY).contains("connect-src 'none'"));
         let body = String::from_utf8(response.body().clone()).unwrap();
         assert!(body.starts_with("<!DOCTYPE html><p>hello</p>"), "{body}");
-        assert!(body.ends_with("<script src=\".kindric/escape.js\"></script>\n"), "{body}");
-        let script = opened.respond("/0/.kindric/escape.js");
+        assert!(body.ends_with("<script src=\".kindric/keys.js\"></script>\n"), "{body}");
+        let script = opened.respond("/0/.kindric/keys.js");
         assert!(String::from_utf8(script.body().clone()).unwrap().contains("kindric:back"));
+    }
+
+    #[test]
+    fn a_pdf_is_served_as_it_is_and_everything_else_is_sandboxed() {
+        let temporary = folder_with("pdf", &[("cv.pdf", "%PDF-1.4"), ("page.html", ""), ("logo.svg", "<svg/>")]);
+        let opened = Opened::default();
+        assert_eq!(opened.folder_of(&temporary.join("cv.pdf")).unwrap(), 0);
+        let pdf = opened.respond("/0/cv.pdf");
+        assert_eq!(header_of(&pdf, header::CONTENT_TYPE), "application/pdf");
+        assert_eq!(pdf.body(), b"%PDF-1.4");
+        assert_eq!(header_of(&pdf, header::CONTENT_SECURITY_POLICY), POLICY);
+        for address in ["/0/page.html", "/0/logo.svg", "/0/missing"] {
+            let policy = opened.respond(address);
+            assert!(header_of(&policy, header::CONTENT_SECURITY_POLICY).ends_with("; sandbox allow-scripts allow-forms"), "{address}");
+        }
+    }
+
+    #[test]
+    fn the_window_never_leaves_kindric() {
+        let stays = |url: &str| stays_in_kindric(&Url::parse(url).unwrap());
+        for url in ["tauri://localhost", "http://tauri.localhost/", "kdpage://localhost/0/cv.pdf", "about:blank"] {
+            assert!(stays(url), "{url}");
+        }
+        for url in ["https://example.com/", "http://127.0.0.1:4444/status", "https://tauri.localhost.example.com/", "file:///etc/passwd", "mailto:a@example.com"] {
+            assert!(!stays(url), "{url}");
+        }
+        assert_eq!(stays("http://kdpage.localhost/0/page.html"), !cfg!(windows));
     }
 
     #[test]
@@ -261,14 +308,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_served_before_a_page_is_shown_and_only_pages_are_shown() {
+    fn nothing_is_served_before_a_page_is_shown_and_no_other_file_opens_a_folder() {
         let temporary = folder_with("notes", &[("notes.txt", "")]);
         let opened = Opened::default();
         assert_eq!(opened.respond("/0/notes.txt").status(), StatusCode::NOT_FOUND);
         assert_eq!(opened.respond("/notes.txt").status(), StatusCode::NOT_FOUND);
-        assert!(opened.folder_of(&temporary.join("notes.txt")).unwrap_err().contains("only .html"));
-        assert!(is_page_name("Report.HTM"));
-        assert!(!is_page_name("page.html.txt"));
+        assert!(opened.folder_of(&temporary.join("notes.txt")).unwrap_err().contains("only .html and .pdf"));
     }
 
     #[test]

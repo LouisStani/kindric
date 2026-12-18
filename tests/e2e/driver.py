@@ -29,6 +29,7 @@ F5 = "\ue035"
 F6 = "\ue036"
 F7 = "\ue037"
 ARROW_DOWN = "\ue015"
+END = "\ue010"
 ARROW_LEFT = "\ue012"
 ARROW_RIGHT = "\ue014"
 ARROW_UP = "\ue013"
@@ -120,6 +121,12 @@ class Driver:
         moves += [{"type": "pointerUp", "button": 0}]
         action = {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}
         self._command("POST", "/actions", {"actions": [action]})
+        self._command("DELETE", "/actions")
+
+    def click_at(self, element: str, x: int, y: int) -> None:
+        """Clicks at (x, y) pixels from the middle of `element`, whatever is there."""
+        moves = [{"type": "pointerMove", "origin": {ELEMENT_KEY: element}, "x": x, "y": y}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]
+        self._command("POST", "/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
         self._command("DELETE", "/actions")
 
     def script(self, body: str, *args: Any) -> Any:

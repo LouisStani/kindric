@@ -1,4 +1,5 @@
-// Where an image stands in the viewer of the artifacts window (decision 837), without the page.
+// Where an image or a page stands in the viewer of the artifacts window (decision 837), without the
+// DOM.
 // A view is { scale, x, y }: the image drawn at `scale`, its top left corner at (x, y) of the
 // stage. `image` and `stage` are { width, height } in CSS pixels, `at` a point of the stage.
 
@@ -64,9 +65,19 @@ export function wheelFactor({ deltaY, deltaMode, ctrlKey }) {
   return Math.exp(-deltaY * lines * (ctrlKey ? 0.012 : 0.0016));
 }
 
-// The row to show once the one at `index` may have left the list: the image there, else the next
-// one, else the one before; -1 when the rows have no image.
-export function nearestImage(rows, index) {
-  const after = rows.findIndex((row, at) => at >= index && row.image);
-  return after >= 0 ? after : rows.slice(0, index).findLastIndex((row) => row.image);
+// How a page is drawn in the stage: the frame's own size in CSS pixels, then its scale and its left
+// edge. `width` is the width the page believes it has, null for the window's: a zoom then leaves it
+// less room, as in a browser. A page wider than the stage is drawn smaller, to be seen whole.
+export function pageBox(stage, width, zoom) {
+  const scale = width === null ? zoom : Math.min(1, stage.width / width) * zoom;
+  const own = width ?? stage.width / scale;
+  return { width: own, height: stage.height / scale, scale, x: Math.max((stage.width - own * scale) / 2, 0) };
+}
+
+// The row to show once the one at `index` may have left the list: the file there, else the next one
+// the viewer shows, else the one before; -1 when it shows none of the rows.
+export function nearestShown(rows, index) {
+  const shows = (row) => row.shown !== "other";
+  const after = rows.findIndex((row, at) => at >= index && shows(row));
+  return after >= 0 ? after : rows.slice(0, index).findLastIndex(shows);
 }

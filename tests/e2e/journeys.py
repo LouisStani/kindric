@@ -17,7 +17,7 @@ import unittest
 import zlib
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, F6, F7, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, END, ENTER, ESCAPE, F2, F3, F4, F5, F6, F7, SHIFT, TAB, Driver, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -1466,8 +1466,13 @@ class ArtifactsWindow(Journey):
         # The list shows the files of the chip chosen alone.
         driver.click(artifact_head(driver, ""))
         driver.click(artifact_row(driver, "plan.md"))
+        wait_until("plan.md read in kindric", lambda: driver.find_all("#artifacts.viewing .viewer-text") or None)
+        self.assertEqual(opened(), [], "a text is not handed to the system's app")
+        driver.press("o")
         found = wait_until("plan.md handed to the system's app", lambda: [line for line in opened() if line.endswith("/plan.md")] or None)
         self.assertTrue(os.path.isfile(found[0]), found)
+        driver.press(ESCAPE)
+        wait_until("back to the list", lambda: not driver.find_all("#artifacts.viewing"))
 
         driver.click(artifact_head(driver, "final"))
         driver.press(SHIFT, DELETE)
@@ -1534,36 +1539,38 @@ class ArtifactImageViewer(Journey):
         wait_until("the four files", lambda: artifact_heads(driver) == ["unsorted · 4"])
         driver.press(ENTER)
 
-        # A small image at its real size, in the middle; the file that is no image is not counted.
-        small = self.shown("small.png", "1 / 3")
+        # A small image at its real size, in the middle.
+        small = self.shown("small.png", "1 / 4")
         self.assertEqual((small["percent"], small["image"]["width"]), ("100%", 120))
         self.assertAlmostEqual(small["image"]["left"] + 60, small["stage"]["left"] + small["stage"]["width"] / 2, delta=1)
         window = driver.script("return [innerWidth, innerHeight, document.getElementById('artifacts').offsetWidth, document.getElementById('artifacts').offsetHeight];")
         self.assertEqual(window[:2], window[2:], "the viewer takes the whole window")
 
-        # A large one whole, then at its real size, then dragged.
+        # A large one, after the text between the two, whole, then at its real size, then dragged.
         driver.press(ARROW_RIGHT)
-        large = self.shown("large.png", "2 / 3")
+        wait_until("the text after it", lambda: driver.script("return document.querySelector('#artifacts .viewer-text') && document.querySelector('#artifacts .viewer-position').textContent;") == "2 / 4")
+        driver.press(ARROW_RIGHT)
+        large = self.shown("large.png", "3 / 4")
         self.assertLessEqual(large["image"]["width"], large["stage"]["width"] + 1)
         self.assertLessEqual(large["image"]["height"], large["stage"]["height"] + 1)
         time.sleep(0.5)  # the screen follows the page by a frame or two
         driver.screenshot(os.path.join(OUT, "ArtifactImageViewer-whole.png"))
         driver.press("1")
-        real = self.shown("large.png", "2 / 3")
+        real = self.shown("large.png", "3 / 4")
         self.assertEqual((real["percent"], round(real["image"]["width"])), ("100%", 2400))
         driver.drag_by(driver.find("#artifacts .viewer-stage"), 80, 50)
-        moved = self.shown("large.png", "2 / 3")
+        moved = self.shown("large.png", "3 / 4")
         self.assertAlmostEqual(moved["image"]["left"] - real["image"]["left"], 80, delta=2)
         self.assertAlmostEqual(moved["image"]["top"] - real["image"]["top"], 50, delta=2)
 
         # The wheel keeps the point under the pointer.
         driver.press("0")
-        before = self.shown("large.png", "2 / 3")
+        before = self.shown("large.png", "3 / 4")
         self.assertEqual(before["percent"], large["percent"])
         x, y = before["image"]["left"] + before["image"]["width"] / 4, before["image"]["top"] + before["image"]["height"] / 4
         driver.script("""document.querySelector('#artifacts .viewer-stage').dispatchEvent(
           new WheelEvent('wheel', { deltaY: -900, clientX: arguments[0], clientY: arguments[1], bubbles: true, cancelable: true }));""", x, y)
-        zoomed = self.shown("large.png", "2 / 3")
+        zoomed = self.shown("large.png", "3 / 4")
         self.assertGreater(zoomed["image"]["width"], before["image"]["width"] * 2)
         self.assertAlmostEqual((x - zoomed["image"]["left"]) / zoomed["image"]["width"], 0.25, delta=0.01)
         self.assertAlmostEqual((y - zoomed["image"]["top"]) / zoomed["image"]["height"], 0.25, delta=0.01)
@@ -1594,23 +1601,23 @@ class ArtifactImageViewer(Journey):
         driver.screenshot(os.path.join(OUT, "ArtifactImageViewer-move.png"))
         driver.press(ESCAPE)
         wait_until("the question taken away", lambda: driver.script("return document.querySelector('#artifacts .viewer-panel').hidden;"))
-        self.shown("large.png", "2 / 3")
+        self.shown("large.png", "3 / 4")
         driver.press("m")
         driver.press(ARROW_UP)
         driver.press(ENTER)
         field = wait_until("the name of the new group", lambda: driver.find("#artifacts .viewer-panel form.artifact-naming input"))
         driver.type_into(field, "drafts" + ENTER)
         wait_until("the image in its group", lambda: (driver.script(VIEWER) or {}).get("name") == "drafts/large.png")
-        self.shown("large.png", "2 / 3")
+        self.shown("large.png", "3 / 4")
 
         # A click in the strip, then the image deleted: its neighbour shows.
-        driver.click(driver.find_all("#artifacts .viewer-thumb")[2])
-        tall = self.shown("tall.png", "3 / 3")
+        driver.click(driver.find_all("#artifacts .viewer-thumb")[3])
+        tall = self.shown("tall.png", "4 / 4")
         self.assertLessEqual(tall["image"]["height"], tall["stage"]["height"] + 1)
         driver.press(DELETE)
         wait_until("the question before deleting", lambda: "tall.png" in driver.text(driver.find("#artifacts .viewer-panel .artifact-confirm")))
         driver.press(ENTER)
-        self.shown("large.png", "2 / 2")
+        self.shown("large.png", "3 / 3")
 
         driver.press(ESCAPE)
         wait_until("back to the list, on the image last seen", lambda: driver.script(
@@ -1623,7 +1630,7 @@ class ArtifactImageViewer(Journey):
 # A kept page, its style and its script: the script writes what the page could reach.
 PAGE_FILES = {
     "page.html": """<!DOCTYPE html>
-<html><head><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script></head>
+<html><head><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script><script>const tell = "a name of the page";</script></head>
 <body><p id="hello">hello from the page</p><p id="reach"></p></body></html>
 """,
     "style.css": "#hello { color: rgb(1, 2, 3); }\n",
@@ -1659,7 +1666,10 @@ class ArtifactPageInKindric(Journey):
         for name, text in PAGE_FILES.items():
             with open(os.path.join(PROJECT, name), "w") as out:
                 out.write(text)
+        # The newest first: the page has the two others after it.
+        for name in reversed(PAGE_FILES):
             mcp_call(session_id_of("pager"), "keep_artifact", {"path": name, "for": "user"})
+            time.sleep(1.1)
 
         driver.press(CONTROL, SHIFT, "a")
         wait_until("the artifacts window", lambda: dialog_open(driver, "artifacts"))
@@ -1689,11 +1699,151 @@ class ArtifactPageInKindric(Journey):
         reach = wait_until("the page's script", lambda: driver.text(driver.find("#reach")) or None)
         self.assertEqual(json.loads(reach), {"parent": "refused", "own": "undefined", "storage": "refused", "network": "refused", "ipc": "refused"})
         self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
+
+        # The zoom and the width: the page is told another width, as in a browser.
+        def width(of_page: bool = True) -> int:
+            driver.parent_frame()
+            page = driver.find("#artifacts iframe.artifact-page")
+            stage = driver.script("return document.querySelector('#artifacts .viewer-frame').clientWidth;")
+            driver.frame(page)
+            return driver.script("return innerWidth;") if of_page else stage
+
+        stage = width(of_page=False)
+        self.assertEqual(width(), stage, "the page is as wide as the window")
+        driver.press(CONTROL, "+")
+        wait_until("the page zoomed", lambda: abs(width() - stage / 1.25) <= 1)
+        driver.press(CONTROL, "0")
+        wait_until("the page at its size", lambda: width() == stage)
+        for label, expected in (("phone", 390), ("desktop", 1440)):
+            driver.parent_frame()
+            driver.click(next(button for button in driver.find_all("#artifacts .viewer-width") if driver.text(button) == label))
+            wait_until(f"the page as wide as a {label}", lambda expected=expected: width() == expected)
+            driver.parent_frame()
+            self.assertEqual(driver.script("const { scrollWidth, clientWidth } = document.querySelector('#artifacts .viewer-frame'); return scrollWidth - clientWidth;"), 0, "nothing to scroll beside a page that fits")
+            driver.frame(driver.find("#artifacts iframe.artifact-page"))
+            time.sleep(0.5)
+            driver.screenshot(os.path.join(OUT, f"ArtifactPageInKindric-{label}.png"))
+
+        # From inside the page to the next file, and back with the keys of the window.
+        driver.click(driver.find("#hello"))
+        driver.press(ALT, ARROW_RIGHT)
+        driver.parent_frame()
+        wait_until("the file after the page", lambda: not driver.find_all("#artifacts iframe.artifact-page") and driver.find_all("#artifacts .viewer-text"))
+        driver.press(ALT, ARROW_LEFT)
+        frame = wait_until("the page again", lambda: driver.find_all("#artifacts iframe.artifact-page") or None)[0]
+        driver.frame(frame)
+        driver.click(wait_until("its text", lambda: driver.find_all("#hello") or None)[0])
         driver.press(ESCAPE)
         driver.parent_frame()
         # The list has an iframe of its own, the preview of the page.
         wait_until("back to the list", lambda: not driver.find_all("#artifacts iframe.artifact-page") and artifact_heads(driver) == ["unsorted · 3"])
         self.assertTrue(dialog_open(driver, "artifacts"), "Escape in the page goes back to the list, not out of the window")
+
+
+KEPT_PATCH = """diff --git a/run.sh b/run.sh
+--- a/run.sh
++++ b/run.sh
+@@ -1,2 +1,2 @@
+ echo one
+-echo two
++echo three
+"""
+KEPT_NOTES = "# The plan\n\nFirst do **this**.\n\n```sh\nmake\n```\n\n> said once\n\n" + "\n\n".join(f"Line {number} of the plan." for number in range(120)) + "\n"
+
+
+def pdf() -> bytes:
+    """A PDF of one page, with a text and a link."""
+    content = b"BT /F1 24 Tf 72 700 Td (hello from the pdf) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [72 690 300 730] /Border [0 0 1] /A << /S /URI /URI (http://127.0.0.1:4444/status) >> >>",
+    ]
+    out, places = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        places.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + b"".join(b"%010d 00000 n \n" % place for place in places)
+    return out + b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, table)
+
+
+class ArtifactTextAndPdf(Journey):
+    """A patch, notes and a PDF read in kindric (decision 837): the colors of the changed lines, the
+    keys that scroll and change the size, the text copied, and the arrows from one file to the next."""
+
+    started = [("writer", "make touch:fix.patch touch:notes.md touch:report.pdf work:0")]
+
+    @classmethod
+    def prepare(cls) -> None:
+        if os.path.exists(OPENED):
+            os.remove(OPENED)
+
+    def test_read_in_kindric(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        files = {"report.pdf": pdf(), "notes.md": KEPT_NOTES.encode(), "fix.patch": KEPT_PATCH.encode()}
+        wait_until("the files of the session", lambda: all(os.path.exists(os.path.join(PROJECT, name)) for name in files))
+        for name, data in files.items():
+            with open(os.path.join(PROJECT, name), "wb") as out:
+                out.write(data)
+            mcp_call(session_id_of("writer"), "keep_artifact", {"path": name, "for": "user"})
+            time.sleep(1.1)
+
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("the three files", lambda: artifact_heads(driver) == ["unsorted · 3"])
+        driver.press(ENTER)
+        lines = "return [...document.querySelectorAll('#artifacts .viewer-lines > *')].map((line) => [line.className, line.textContent]);"
+        patch = wait_until("the patch", lambda: driver.script(lines) or None)
+        self.assertEqual([line[0] for line in patch], ["diff-meta", "diff-meta", "diff-meta", "diff-hunk", "", "diff-del", "diff-add"])
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactTextAndPdf-patch.png"))
+        driver.press(CONTROL, "c")
+        wait_until("the patch copied", lambda: "copied" in [driver.text(button) for button in driver.find_all("#artifacts .viewer-copy")])
+        driver.script("""window.copied = null; document.addEventListener('paste', async () => {
+          try { window.copied = await navigator.clipboard.readText(); } catch (error) { window.copied = String(error); }
+        }, { once: true, capture: true });""")
+        driver.press(CONTROL, "v")
+        self.assertEqual(wait_until("the clipboard read", lambda: driver.script("return window.copied;")), KEPT_PATCH)
+
+        driver.press(ARROW_RIGHT)
+        notes = wait_until("the notes", lambda: (lambda all: all if all and all[0][1] == "# The plan" else None)(driver.script(lines)))
+        self.assertEqual([line[0] for line in notes[:9]], ["note-title", "", "", "", "note-code", "note-code", "note-code", "", "note-quote"])
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactTextAndPdf-notes.png"))
+        place = "const text = document.querySelector('#artifacts .viewer-text'); return [text.scrollTop, text.scrollHeight - text.clientHeight, parseFloat(getComputedStyle(text).fontSize)];"
+        driver.press(END)
+        top, most, size = driver.script(place)
+        self.assertTrue(most > 0 and abs(top - most) <= 1, (top, most))
+        driver.press("+")
+        self.assertAlmostEqual(driver.script(place)[2], size * 1.25, delta=0.1)
+        driver.press("0")
+        self.assertAlmostEqual(driver.script(place)[2], size, delta=0.1)
+
+        driver.press(ARROW_RIGHT)
+        frame = wait_until("the PDF", lambda: driver.find_all("#artifacts iframe.artifact-page.pdf") or None)[0]
+        self.assertIsNone(driver.attribute(frame, "sandbox"))
+        time.sleep(3)
+        driver.screenshot(os.path.join(OUT, "ArtifactTextAndPdf-pdf.png"))
+        # The keys are still the window's: the file before, and the PDF again.
+        driver.press(ARROW_LEFT)
+        wait_until("the notes again", lambda: not driver.find_all("#artifacts iframe.pdf") and driver.script(lines))
+        driver.press(ARROW_RIGHT)
+        wait_until("the PDF again", lambda: driver.find_all("#artifacts iframe.pdf"))
+        time.sleep(3)
+        # Its link, over the text of the page, asks for the whole window: kindric stays.
+        driver.click_at(driver.find("#artifacts .viewer-frame"), -264, -147)
+        time.sleep(2)
+        self.assertEqual(driver.script("return location.protocol;"), "tauri:", "a link in a PDF does not take the window")
+        self.assertEqual(driver.script("return document.activeElement.className;"), "artifact-page pdf", "the click went to the PDF")
+        driver.click(driver.find("#artifacts .viewer-previous"))
+        wait_until("the notes again", lambda: not driver.find_all("#artifacts iframe.pdf") and driver.script(lines))
+        driver.press(ESCAPE)
+        wait_until("back to the list", lambda: not driver.find_all("#artifacts.viewing"))
+        self.assertEqual(opened(), [], "nothing was handed to the system's app")
 
 
 # A settings screen as a session would draw it: a menu a script opens, a modal dialog, a shared color.

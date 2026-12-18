@@ -2,6 +2,8 @@
 // session of the active pane changed, one block per working copy, in the order the session went
 // into them, then the diff of the file chosen. Rust computes both with git (changes.rs).
 
+import { diffClasses } from "./text-lines.js";
+
 const { invoke } = window.__TAURI__.core;
 
 const LIST_HINT = "↑↓ move · enter diff · esc close";
@@ -36,23 +38,6 @@ function counts(file) {
 
 function shownPath(file) {
   return file.kind.type === "renamed" ? `${file.kind.from} → ${file.path}` : file.path;
-}
-
-// The class of each line of a diff, from how it starts. Before the first `@@`, the lines are the
-// header (`--- a/…`, `+++ b/…`); after it, a line starting with `-` is removed whatever follows.
-function diffClasses(lines) {
-  let inHunk = false;
-  return lines.map((line) => {
-    if (line.startsWith("@@")) {
-      inHunk = true;
-      return "diff-hunk";
-    }
-    if (line.startsWith("diff --git")) inHunk = false;
-    if (!inHunk) return line.startsWith("+") && !line.startsWith("+++") ? "diff-add" : "diff-meta";
-    if (line.startsWith("+")) return "diff-add";
-    if (line.startsWith("-")) return "diff-del";
-    return line.startsWith(" ") ? "" : "diff-meta";
-  });
 }
 
 export class ChangesWindow {

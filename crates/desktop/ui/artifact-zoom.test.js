@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LARGEST_SCALE, fitView, isFitted, nearestImage, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
+import { LARGEST_SCALE, fitView, isFitted, nearestShown, pageBox, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
 
 const stage = { width: 1000, height: 500 };
 const wide = { width: 2000, height: 500 };
@@ -68,11 +68,23 @@ test("the wheel zooms in upwards and out downwards, by the same amount", () => {
   assert.ok(wheelFactor({ deltaY: -10, deltaMode: 0, ctrlKey: true }) > wheelFactor({ deltaY: -10, deltaMode: 0, ctrlKey: false }));
 });
 
-test("once an image left the list, the next one shows, else the one before, else none", () => {
-  const rows = [{ image: true }, { image: false }, { image: true }, { image: false }];
-  assert.equal(nearestImage(rows, 0), 0);
-  assert.equal(nearestImage(rows, 1), 2);
-  assert.equal(nearestImage(rows, 3), 2);
-  assert.equal(nearestImage([{ image: false }], 0), -1);
-  assert.equal(nearestImage([], 0), -1);
+test("a page fills the window, and a zoom leaves it less room", () => {
+  assert.deepEqual(pageBox({ width: 1200, height: 800 }, null, 1), { width: 1200, height: 800, scale: 1, x: 0 });
+  assert.deepEqual(pageBox({ width: 1200, height: 800 }, null, 2), { width: 600, height: 400, scale: 2, x: 0 });
+});
+
+test("a page as wide as a phone stands in the middle, one wider than the window is drawn smaller", () => {
+  assert.deepEqual(pageBox({ width: 1200, height: 800 }, 390, 1), { width: 390, height: 800, scale: 1, x: 405 });
+  assert.deepEqual(pageBox({ width: 720, height: 800 }, 1440, 1), { width: 1440, height: 1600, scale: 0.5, x: 0 });
+  // Zoomed past the window, it starts at its left edge and the stage scrolls.
+  assert.deepEqual(pageBox({ width: 600, height: 800 }, 400, 2), { width: 400, height: 400, scale: 2, x: 0 });
+});
+
+test("once a file left the list, the next one shown comes, else the one before, else none", () => {
+  const rows = [{ shown: "image" }, { shown: "other" }, { shown: "text" }, { shown: "other" }];
+  assert.equal(nearestShown(rows, 0), 0);
+  assert.equal(nearestShown(rows, 1), 2);
+  assert.equal(nearestShown(rows, 3), 2);
+  assert.equal(nearestShown([{ shown: "other" }], 0), -1);
+  assert.equal(nearestShown([], 0), -1);
 });
