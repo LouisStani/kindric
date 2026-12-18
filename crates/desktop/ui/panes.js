@@ -4,6 +4,7 @@
 import { mark, note, traced } from "./trace.js";
 import { ScreenPhotos, fits } from "./photos.js";
 import { dotSign } from "./chips.js";
+import { needText } from "./sidebar.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -12,6 +13,24 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+// A drawing of index.html, by its name.
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+// A dot and how many sessions are in that state, at the right of a project.
+function tabFigure(className, state, sign, count) {
+  const figure = element("span", className);
+  figure.classList.add(state);
+  figure.append(element("span", "dot", sign), `${count}`);
+  return figure;
 }
 
 // Sets a text only when it changes: a write, even of the same text, makes the page lay out again.
@@ -112,7 +131,8 @@ class PaneView {
     this.changed = element("span", "head-changed");
     this.away = element("span", "head-away");
     const head = element("div", "pane-head");
-    head.append(element("span", "prompt", "~ $"), this.title, this.account, this.progress, this.changed, this.away, this.done);
+    this.project = element("span", "prompt");
+    head.append(this.project, this.title, this.account, this.progress, this.changed, this.away, this.done);
     this.screen = element("div", "screen");
     // Over the top of the terminal, which keeps its size: Claude Code does not draw again.
     this.gallery = element("div", "pane-images");
@@ -162,10 +182,11 @@ class PaneView {
     note(`pane ${this.id} measures ${measured}`);
   }
 
-  // The head names the session shown, says how many files it changed in its repositories, until
+  // The head names the session shown and its project, says how many files it changed in its repositories, until
   // when the user is away from it, and when it finished a turn not looked at yet.
-  label(key, title, finished, progress, changed, away) {
+  label(key, project, title, finished, progress, changed, away) {
     this.shown = key;
+    setText(this.project, key === null ? "" : `${project} /`);
     setText(this.title, key === null ? "empty" : title);
     setText(this.account, key === null ? "" : `· ${key.account}`);
     setText(this.progress, key === null || !progress ? "" : `· ${progress}`);
@@ -297,13 +318,15 @@ function leaves(node, found = []) {
 export class Panes {
   // `overview` is the page shown instead of the tabs at number 0, opened by the button drawn in
   // `overviewTab`; `needsOf()` how many sessions need the user there.
-  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf }) {
+  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf }) {
     this.outbox = outbox;
     this.container = container;
     this.bar = bar;
     this.overview = overview;
     this.overviewTab = overviewTab;
     this.needsOf = needsOf;
+    this.countsOf = countsOf;
+    this.onTabChosen = onTabChosen;
     this.keyFilter = keyFilter;
     this.onChange = onChange;
     this.onError = onError;
@@ -367,6 +390,12 @@ export class Panes {
   // No pane of `tab` shows a session.
   tabEmpty(tab) {
     return leaves(tab.layout.root).every((leaf) => leaf.session === null);
+  }
+
+  // The name of the project whose tab holds the pane `id`.
+  projectOfPane(id) {
+    const tab = this.state.tabs.find((tab) => leaves(tab.layout.root).some((leaf) => leaf.id === id));
+    return tab.project ? tab.project.name : "other";
   }
 
   allLeaves() {
@@ -498,35 +527,40 @@ export class Panes {
   // Names the session of every pane, and marks those that finished a turn not looked at.
   decorate() {
     if (this.state === null) return;
+    const corner = leaves(this.layout().root)[0].id;
     for (const leaf of this.allLeaves()) {
       const key = leaf.session;
       const title = key === null ? "" : this.titleOf(key);
       const view = this.view(leaf.id);
       const known = key !== null;
-      view.label(key, title, known && this.isFinished(key), known ? this.progressOf(key) : null, known ? this.changedOf(key) : null, known ? this.awayOf(key) : null);
+      view.label(key, this.projectOfPane(leaf.id), title, known && this.isFinished(key), known ? this.progressOf(key) : null, known ? this.changedOf(key) : null, known ? this.awayOf(key) : null);
+      // Its head leaves room for the button that shows the sessions again.
+      view.element.classList.toggle("corner", leaf.id === corner);
       view.paint(known ? this.colorsOf(key) : null);
       view.showImages(key === null ? [] : this.imagesOf(key));
     }
   }
 
-  // "0 overview" with how many sessions need the user.
+  // "overview" with how many sessions need the user.
   overviewButton() {
-    const button = element("button", "tab overview-tab");
-    button.append(element("span", "pos", "0"), element("span", "tab-name", "overview"));
+    const button = element("button", "overview-tab");
+    button.append(icon("overview"), element("span", "tab-name", "overview"));
     button.title = "every session: what needs you, what works";
     const needs = this.needsOf();
-    if (needs > 0) button.append(element("span", "tab-count", `${needs}`));
+    if (needs > 0) button.append(element("span", "tab-count", needText(needs)));
     button.classList.toggle("active", this.state.overview);
     button.onclick = () => this.goTab(0);
     return button;
   }
 
-  // "0 overview" in its own piece of the bar (ui.json may hide or move it), then "n name" per
-  // tab, which carries the dot of its most urgent session.
+  // "overview" in its own piece of the bar (ui.json may hide or move it), then, in the menu of the
+  // projects, "n name" per tab: how many of its sessions need the user, with the dot of the most
+  // urgent, and how many work.
   renderBar() {
     // A tab being dragged keeps the bar as it is until it is dropped.
     if (this.state === null || this.tabDrag) return;
     this.overviewTab.replaceChildren(this.overviewButton());
+    const held = [...this.bar.children].indexOf(document.activeElement);
     this.bar.replaceChildren(
       ...this.state.tabs.map((tab, index) => {
         const button = element("button", "tab");
@@ -540,17 +574,22 @@ export class Panes {
           };
         }
         const mark = this.markOf(tab.id);
-        if (mark) {
-          button.classList.add(mark);
-          button.append(element("span", "dot", dotSign(mark)));
-        }
+        const { need, working } = this.countsOf(tab.id);
+        if (mark) button.append(tabFigure("tab-mark", mark, dotSign(mark), need));
+        if (working > 0) button.append(tabFigure("tab-going", "working", "", working));
         button.classList.toggle("active", !this.state.overview && tab.id === this.state.active);
         // The click that ends a drag is not a click on the tab.
-        button.onclick = () => performance.now() - this.tabDropped > 300 && this.goTab(index + 1);
+        button.onclick = () => {
+          if (performance.now() - this.tabDropped <= 300) return;
+          this.onTabChosen();
+          this.goTab(index + 1);
+        };
         if (tab.project) button.onmousedown = (event) => this.dragTab(event, button, index);
         return button;
       }),
     );
+    // Drawn again at each change of a session: the keyboard stays on its project.
+    if (held !== -1) this.bar.children[held]?.focus();
   }
 
   focus() {
@@ -576,20 +615,20 @@ export class Panes {
     view.terminal.focus();
   }
 
-  // A project tab follows the mouse along the bar, among the other project tabs: "other" stays
+  // A project follows the mouse along the menu, among the other project tabs: "other" stays
   // first. A press that does not move is a click. Rust gets the new place on release.
   dragTab(event, button, from) {
     if (event.button !== 0) return;
-    const startX = event.clientX;
+    const startY = event.clientY;
     let to = from;
     const move = (moved) => {
-      if (!this.tabDrag && Math.abs(moved.clientX - startX) < 5) return;
+      if (!this.tabDrag && Math.abs(moved.clientY - startY) < 5) return;
       this.tabDrag = true;
       button.classList.add("dragging");
       const others = [...this.bar.children].slice(1).filter((other) => other !== button);
       const before = others.find((other) => {
         const box = other.getBoundingClientRect();
-        return moved.clientX < box.left + box.width / 2;
+        return moved.clientY < box.top + box.height / 2;
       });
       this.bar.insertBefore(button, before ?? null);
       to = [...this.bar.children].indexOf(button);

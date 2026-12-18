@@ -33,7 +33,7 @@ CLAUDE_THEME = os.path.join(HOME, ".claude/themes/kindric.json")
 STATE = [".claude", ".agents", ".config/kindric-accounts", ".local/share/kindric", ".local/share/kindric-accounts",
          ".local/share/io.github.louisstani.kindric"]
 # The chips of the bar, as the page draws them: [state, title, open in a pane] for each.
-CHIPS = """return [...document.querySelectorAll('#chips li.chip:not(.more)')].map(
+CHIPS = """return [...document.querySelectorAll('#chips li.chip')].map(
   (chip) => [[...chip.classList].filter((name) => name !== 'chip' && name !== 'open').join(' '),
              chip.querySelector('.chip-title').textContent,
              chip.classList.contains('open')]);"""
@@ -128,7 +128,7 @@ def picker_rows(driver: Driver) -> list[tuple[str, str]]:
 
 def open_from_bar(driver: Driver, title: str) -> None:
     """Clicks the session's chip, then waits for its pane."""
-    found = driver.script("""return [...document.querySelectorAll('#chips li.chip:not(.more)')].find(
+    found = driver.script("""return [...document.querySelectorAll('#chips li.chip')].find(
       (chip) => chip.querySelector('.chip-title').textContent === arguments[0]);""", title)
     if not isinstance(found, dict) or ELEMENT_KEY not in found:
         raise AssertionError(f"no chip titled {title} in the bar")
@@ -279,7 +279,8 @@ class RenamedWithF2(Journey):
 
 
 class NoticeUnderTheBar(Journey):
-    """A notice shows under the bar, at its right, without taking room from the sessions, then goes."""
+    """A notice shows at the top right, under the pane's head, without taking room from the sessions,
+    then goes."""
 
     started = [("in-the-bar", "first task work:0")]
 
@@ -294,13 +295,90 @@ class NoticeUnderTheBar(Journey):
         driver.press(CONTROL, SHIFT, "e")
         wait_until("the notice", lambda: "theme:" in driver.text(driver.find("#status")) or None)
         left, top, width, right = self.box("#status")
-        self.assertGreaterEqual(top, 50, "under the bar")
+        self.assertGreaterEqual(top, 50, "under the pane's head")
+        self.assertGreater(left, self.box("#chips")[3], "outside the column")
         self.assertGreater(width, 40)
         self.assertLessEqual(right, driver.script("return window.innerWidth"))
         self.assertEqual(self.box("#chips"), before, "the sessions keep their room")
         self.assertEqual(driver.text(driver.find("#brand")), "kindric")
         driver.screenshot(os.path.join(OUT, "NoticeUnderTheBar-shown.png"))
         wait_until("the notice gone", lambda: driver.script("return document.getElementById('status').hidden"))
+
+
+class ColumnOfSessions(Journey):
+    """The column on the left: what a chip says, the menu that chooses the project with the mouse
+    and with the keyboard, and the column hidden, by the key or by a narrow window, which still
+    says that a session waits for the user. What was chosen is kept by the next start."""
+
+    started = [("working-one", "a task that works for a long time work:300"), ("asks-one", "a task that needs a permission work:6 ask:permission_prompt")]
+
+    def chip_text(self, title: str, css: str) -> str:
+        return str(self.driver.script("""const chip = [...document.querySelectorAll('#chips li.chip')].find(
+          (chip) => chip.querySelector('.chip-title').textContent === arguments[0]);
+          return chip?.querySelector(arguments[1]).textContent ?? '';""", title, css))
+
+    def project(self) -> str:
+        return str(self.driver.script("return document.getElementById('project-name').textContent"))
+
+    def menu_open(self) -> bool:
+        return not self.driver.script("return document.getElementById('project-menu').hidden")
+
+    def folded(self) -> bool:
+        return bool(self.driver.script("return getComputedStyle(document.getElementById('bar')).visibility === 'hidden'"))
+
+    def waits(self) -> str:
+        return str(self.driver.script("const button = document.getElementById('bar-show'); return button.classList.contains('waits') ? button.title : ''"))
+
+    def panes_width(self) -> float:
+        return float(self.driver.script("return document.getElementById('panes').getBoundingClientRect().width"))
+
+    def test_chips_menu_and_hidden_column(self) -> None:
+        driver = self.driver
+        wait_until("the question in the bar", lambda: chip_state(driver, "asks-one") == "asking", timeout=30)
+        self.assertTrue(self.chip_text("asks-one", ".chip-about").startswith("asks"))
+        self.assertTrue(self.chip_text("working-one", ".chip-about").startswith(f"{ACCOUNT} · "))
+        self.assertRegex(self.chip_text("working-one", ".chip-age"), r"^(now|\d+m)$")
+        self.assertEqual(driver.script("return document.querySelector('#overview-tab .tab-count').textContent"), "1 needs you")
+
+        add_project_at(driver, PROJECT)
+        wait_until("its name over the sessions", lambda: self.project() == "project")
+        self.assertEqual(chip_titles(driver), ["asks-one", "working-one"])
+        driver.click(driver.find("#project-select"))
+        wait_until("the menu", self.menu_open)
+        time.sleep(0.5)  # painted: the picture is of the last frame
+        driver.screenshot(os.path.join(OUT, "ColumnOfSessions-menu.png"))
+        driver.click(tab_button(driver, "other"))
+        wait_until("the menu closed by the choice", lambda: not self.menu_open())
+        wait_until("the project chosen", lambda: self.project() == "other")
+        wait_until("no session there", lambda: chip_titles(driver) == [])
+        driver.click(driver.find("#project-select"))
+        wait_until("the menu again", self.menu_open)
+        driver.press(ESCAPE)
+        wait_until("the menu closed by Escape", lambda: not self.menu_open())
+        driver.press(CONTROL, SHIFT, "2")
+        wait_until("the project back", lambda: len(chip_titles(driver)) == 2)
+
+        open_from_bar(driver, "working-one")
+        driver.screenshot(os.path.join(OUT, "ColumnOfSessions-open.png"))
+        wide = self.panes_width()
+        self.assertEqual(self.waits(), "show the sessions: 1 needs you")
+        driver.press(CONTROL, SHIFT, "s")
+        wait_until("the column hidden", self.folded)
+        self.assertGreater(self.panes_width(), wide + 250, "the session takes its room")
+        self.assertTrue(driver.script("return document.getElementById('tip').hidden"), "the tip goes with its chip")
+        driver.screenshot(os.path.join(OUT, "ColumnOfSessions-hidden.png"))
+        type(self).restart()
+        driver = self.driver
+        wait_until("hidden from the start", self.folded)
+        driver.click(driver.find("#bar-show"))
+        wait_until("the column back", lambda: not self.folded())
+
+        driver.resize(880, 800)
+        wait_until("hidden in a narrow window", self.folded)
+        driver.click(driver.find("#bar-show"))
+        wait_until("shown there all the same", lambda: not self.folded())
+        driver.resize(1400, 860)
+        wait_until("shown in a wide one", lambda: not self.folded())
 
 
 class ThemeWithCtrlShiftE(Journey):
@@ -334,16 +412,16 @@ UI_FILE = os.path.join(HOME, ".local/share/kindric/ui.json")
 
 
 class BarArrangedByUiFile(Journey):
-    """ui.json, written while the app runs, takes the overview's button out of the bar and moves
-    the app's name first; Ctrl+Shift+0 still shows the overview. A wrong name is refused and said,
+    """ui.json, written while the app runs, takes the overview's line out of the bar and moves
+    its foot first; Ctrl+Shift+0 still shows the overview. A wrong name is refused and said,
     a file removed gives the bar back, and a file there at start applies at once."""
 
     def overview_button_shown(self) -> bool:
         return bool(self.driver.script("const tab = document.querySelector('#overview-tab button.overview-tab'); return Boolean(tab) && tab.getClientRects().length > 0"))
 
-    def brand_first(self) -> bool:
-        return bool(self.driver.script("""const left = (css) => document.querySelector(css).getBoundingClientRect().left;
-          return left('#brand') < left('#tabs')"""))
+    def foot_first(self) -> bool:
+        return bool(self.driver.script("""const top = (css) => document.querySelector(css).getBoundingClientRect().top;
+          return top('#bar-foot') < top('#brand')"""))
 
     def test_skill_for_agents_written(self) -> None:
         """Claude Code finds it in ~/.claude/skills, Codex and OpenCode in ~/.agents/skills."""
@@ -361,10 +439,10 @@ class BarArrangedByUiFile(Journey):
     def test_hidden_moved_refused_and_back(self) -> None:
         driver = self.driver
         self.assertTrue(self.overview_button_shown())
-        self.assertFalse(self.brand_first())
-        self.write({"bar": {"overview": {"shown": False}, "brand": {"order": 0}}})
+        self.assertFalse(self.foot_first())
+        self.write({"bar": {"overview": {"shown": False}, "foot": {"order": 0}}})
         wait_until("the overview's button gone", lambda: not self.overview_button_shown())
-        self.assertTrue(self.brand_first())
+        self.assertTrue(self.foot_first())
         driver.press(CONTROL, SHIFT, "0")
         wait_until("the overview by its key", lambda: not overview_hidden(driver))
         driver.screenshot(os.path.join(OUT, "BarArrangedByUiFile-hidden.png"))
@@ -380,7 +458,7 @@ class BarArrangedByUiFile(Journey):
 
         os.remove(UI_FILE)
         wait_until("the overview's button back", self.overview_button_shown)
-        self.assertFalse(self.brand_first())
+        self.assertFalse(self.foot_first())
 
         self.write({"bar": {"overview": {"shown": False}}})
         type(self).restart()
@@ -494,7 +572,7 @@ class InsideTheBarArrangedByUiFile(Journey):
             file.write(json.dumps(settings))
 
     def shape(self) -> dict[str, Any]:
-        return dict(self.driver.script("""const chip = document.querySelector('#chips li.chip:not(.more)');
+        return dict(self.driver.script("""const chip = document.querySelector('#chips li.chip');
           const tab = document.querySelector('#tabs .tab');
           const shown = (element) => getComputedStyle(element).display !== 'none';
           const tip = document.getElementById('tip');
@@ -717,7 +795,7 @@ def session_id_of(name: str) -> str:
 
 def chip_badge(driver: Driver, title: str) -> str | None:
     """The unread count the session's chip shows, None without one."""
-    found = driver.script("""const chip = [...document.querySelectorAll('#chips li.chip:not(.more)')].find(
+    found = driver.script("""const chip = [...document.querySelectorAll('#chips li.chip')].find(
       (chip) => chip.querySelector('.chip-title').textContent === arguments[0]);
       const badge = chip && chip.querySelector('.badge');
       return badge ? badge.textContent : null;""", title)
@@ -893,6 +971,7 @@ class NarrowControlCenter(Journey):
       const doing = row.querySelector('.row-doing').getBoundingClientRect();
       return {
         doing: doing.width,
+        cut: [...row.querySelectorAll('.row-doing-text')].some((node) => node.scrollWidth > node.clientWidth),
         under: doing.top >= row.querySelector('.row-name').getBoundingClientRect().bottom,
         out: [...row.querySelectorAll('*')].filter((node) => node.getBoundingClientRect().right > right + 1).map((node) => node.className || node.tagName),
       };
@@ -916,6 +995,12 @@ class NarrowControlCenter(Journey):
             self.assertTrue(row["under"], "what it does goes under the name")
             self.assertGreaterEqual(row["doing"], 150, "what it does stays readable")
         driver.screenshot(os.path.join(OUT, f"{type(self).__name__}-900.png"))
+
+        # The window as it opens, with the column of sessions beside the rows.
+        for row in self.rows_at(1280):
+            self.assertEqual(row["out"], [], "nothing comes out of the card")
+            self.assertFalse(row["cut"], "what it does is not cut")
+        driver.screenshot(os.path.join(OUT, f"{type(self).__name__}-1280.png"))
 
         for row in self.rows_at(1400):
             self.assertEqual(row["out"], [], "nothing comes out of the card")
@@ -1117,11 +1202,11 @@ class SetupLeftWithSessions(Journey):
         click_text(driver, "#help-checks button", "add")
         wait_until("the line gone once added", lambda: texts(driver, ".control-setup") == [] or None)
 
-# The mark of each tab of the bar, as the page draws it: [name, state class, sign in its dot].
+# The mark of each project of the menu, as the page draws it: [name, state class, sign in its dot].
 TAB_MARKS = """return [...document.querySelectorAll('#tabs button.tab')].map((tab) => {
-  const dot = tab.querySelector('.dot');
-  const state = ['asking', 'finished', 'waiting'].find((name) => tab.classList.contains(name)) ?? '';
-  return [tab.querySelector('.tab-name').textContent, state, dot ? dot.textContent : ''];
+  const mark = tab.querySelector('.tab-mark');
+  const state = ['asking', 'finished', 'waiting'].find((name) => mark?.classList.contains(name)) ?? '';
+  return [tab.querySelector('.tab-name').textContent, state, mark ? mark.querySelector('.dot').textContent : ''];
 });"""
 
 
@@ -1133,7 +1218,7 @@ def tab_mark(driver: Driver, name: str) -> tuple[str, str] | None:
 
 def dot_sign(driver: Driver, title: str) -> str | None:
     """The sign in the dot of the session's chip: "?", "✓" or ""; None while it is not in the bar."""
-    found = driver.script("""const chip = [...document.querySelectorAll('#chips li.chip:not(.more)')].find(
+    found = driver.script("""const chip = [...document.querySelectorAll('#chips li.chip')].find(
       (chip) => chip.querySelector('.chip-title').textContent === arguments[0]);
     return chip ? chip.querySelector('.dot').textContent : null;""", title)
     return None if found is None else str(found)
@@ -2633,7 +2718,7 @@ class ProgressLine(Journey):
     STEP = "step 1 of: a long task work:25"
 
     def tip(self) -> str:
-        return str(self.driver.script("""const chip = [...document.querySelectorAll('#chips li.chip:not(.more)')].find(
+        return str(self.driver.script("""const chip = [...document.querySelectorAll('#chips li.chip')].find(
           (chip) => chip.querySelector('.chip-title').textContent === arguments[0]);
           chip.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
           const progress = document.querySelector('#tip .progress');
@@ -3728,7 +3813,7 @@ def tab_button(driver: Driver, name: str) -> str:
 
 
 class TabMovedByMouse(Journey):
-    """A project tab dragged along the bar takes its new place, which "other" never leaves, and
+    """A project dragged along the menu takes its new place, which "other" never leaves, and
     keeps it after a restart."""
 
     SECOND = os.path.join(HOME, "second")
@@ -3744,6 +3829,7 @@ class TabMovedByMouse(Journey):
         start = self.names()
         self.assertEqual(start[-3:], ["other", "project", "second"])
 
+        driver.click(driver.find("#project-select"))
         driver.drag(tab_button(driver, "second"), tab_button(driver, "other"))
         wait_until("second before project", lambda: self.names()[-3:] == ["other", "second", "project"] or None)
         type(self).restart()
@@ -3957,7 +4043,7 @@ class MessagesFromTheChipBadge(Journey):
         wait_until("both sessions in the bar", lambda: chip_state(driver, "writer") and chip_state(driver, "reader"))
         mcp_call(session_id_of("writer"), "send_message", {"to": "reader", "text": "tests are green"})
         wait_until("the unread count on reader", lambda: chip_badge(driver, "reader") == "1" or None)
-        badge = driver.script("""return [...document.querySelectorAll('#chips li.chip:not(.more)')].find(
+        badge = driver.script("""return [...document.querySelectorAll('#chips li.chip')].find(
           (chip) => chip.querySelector('.chip-title').textContent === 'reader').querySelector('.badge');""")
         driver.click(str(badge[ELEMENT_KEY]))
         wait_until("the messages window", lambda: dialog_open(driver, "messages"))

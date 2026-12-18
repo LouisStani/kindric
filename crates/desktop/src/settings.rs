@@ -41,6 +41,9 @@ pub struct Settings {
     /// Sorted, without duplicates.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stats_isolated: Vec<String>,
+    /// The column of sessions is hidden. Written only when it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bar_folded: bool,
 }
 
 impl Settings {
@@ -145,6 +148,15 @@ mod tests {
         assert_eq!(serde_json::to_string(&Settings::default()).unwrap(), "{}");
         let chosen = Settings { theme: Some("paper".into()), ..Settings::default() };
         assert_eq!(serde_json::to_string(&chosen).unwrap(), r#"{"theme":"paper"}"#);
+    }
+
+    #[test]
+    fn only_a_hidden_column_is_written() {
+        assert!(!serde_json::from_str::<Settings>("{}").unwrap().bar_folded);
+        let folded = Settings { bar_folded: true, ..Settings::default() };
+        let json = serde_json::to_string(&folded).unwrap();
+        assert_eq!(json, r#"{"bar_folded":true}"#);
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), folded);
     }
 
     #[test]

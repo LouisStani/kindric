@@ -1,4 +1,4 @@
-// The update badge (decisions 691, 721): "↑ N" beside the app's name when main has changes this
+// The update badge (decisions 691, 721): "↑ N" in the column of sessions when main has changes this
 // build lacks, and the list of them on a click, with "update". Rust fetches the copy kindric was
 // built from and compares (`update_changes`), then brings main forward and installs the three
 // programs again (`update_install`, its steps told by `update-progress`); update-board.js says

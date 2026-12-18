@@ -13,14 +13,49 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <svg id="icons">
+    <symbol id="i-sidebar" viewBox="0 0 16 16"><path d="M1.5 2.5h13v11h-13zM6 2.5v11"/></symbol>
+    <symbol id="i-overview" viewBox="0 0 16 16"><path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9zM10.5 10.5l3.5 3.5"/></symbol>
+    <symbol id="i-new" viewBox="0 0 16 16"><path d="M8 2.5H2.5v11h11V8M6 10l.5-2.5L12.5 1.5l2 2L8.5 9.5z"/></symbol>
+    <symbol id="i-usage" viewBox="0 0 16 16"><path d="M1.5 13a6.5 6.5 0 1 1 13 0M8 13l3-4.5"/></symbol>
+    <symbol id="i-stats" viewBox="0 0 16 16"><path d="M3 14V9M8 14V2.5M13 14V6"/></symbol>
+    <symbol id="i-agents" viewBox="0 0 16 16"><path d="M3 5h10v8H3zM8 5V2M6 8v2M10 8v2"/></symbol>
+    <symbol id="i-workflows" viewBox="0 0 16 16"><path d="M1.5 2h5v4h-5zM9.5 10h5v4h-5zM4 6v6h5.5"/></symbol>
+    <symbol id="i-atlas" viewBox="0 0 16 16"><path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5zM1.5 10.5c2 2 13-3 13-5.5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 16 16"><path d="M1.5 4.5h7M12 4.5h2.5M1.5 11.5H4M7.5 11.5h7M8.5 2.5h3.5v4H8.5zM4 9.5h3.5v4H4z"/></symbol>
+  </svg>
   <header id="bar">
+    <div id="bar-head">
+      <p id="brand">kindric<span class="cursor"></span></p>
+      <button id="bar-hide" type="button" class="bar-button" data-run="fold-bar" aria-label="hide the sessions"><svg class="icon"><use href="#i-sidebar"/></svg></button>
+    </div>
     <div id="overview-tab"></div>
-    <nav id="tabs"></nav>
+    <div id="project-place">
+      <button id="project-select" type="button" aria-haspopup="true" aria-expanded="false" title="choose the project"><span id="project-name"></span><svg class="icon"><use href="#i-chevron"/></svg></button>
+      <div id="project-menu" hidden>
+        <nav id="tabs"></nav>
+        <button id="add-project" type="button" data-run="add-project"><svg class="icon"><use href="#i-plus"/></svg>add a project</button>
+      </div>
+    </div>
+    <div id="bar-actions">
+      <button id="find-button" type="button" data-run="find-session"><svg class="icon"><use href="#i-search"/></svg>find a session</button>
+      <button type="button" class="bar-button" data-run="new-session" aria-label="start a new session"><svg class="icon"><use href="#i-new"/></svg></button>
+    </div>
     <ol id="chips"></ol>
     <button id="workflows-going" type="button" hidden></button>
-    <p id="brand">kindric<span class="cursor"></span></p>
     <button id="update" type="button" hidden></button>
     <p id="status" role="status" hidden></p>
+    <nav id="bar-foot">
+      <button type="button" class="bar-button" data-run="usage" aria-label="usage"><svg class="icon"><use href="#i-usage"/></svg></button>
+      <button type="button" class="bar-button" data-run="stats" aria-label="stats"><svg class="icon"><use href="#i-stats"/></svg></button>
+      <button type="button" class="bar-button" data-run="agents" aria-label="agents"><svg class="icon"><use href="#i-agents"/></svg></button>
+      <button type="button" class="bar-button" data-run="workflows" aria-label="workflows"><svg class="icon"><use href="#i-workflows"/></svg></button>
+      <button type="button" class="bar-button" data-run="atlas" aria-label="atlas"><svg class="icon"><use href="#i-atlas"/></svg></button>
+      <button type="button" class="bar-button" data-run="settings" aria-label="settings"><svg class="icon"><use href="#i-settings"/></svg></button>
+    </nav>
   </header>
   <div id="work">
     <main id="panes"></main>
@@ -36,6 +71,7 @@
       <p class="launch-message"></p>
       <p class="muted">↑ ↓ choose · enter start</p>
     </section>
+    <button id="bar-show" type="button" class="bar-button" aria-label="show the sessions" hidden><svg class="icon"><use href="#i-sidebar"/></svg></button>
   </div>
   <div id="tip" hidden></div>
   <dialog id="quick-launch" tabindex="-1">

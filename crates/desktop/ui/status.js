@@ -1,4 +1,4 @@
-// What the status place at the right end of the bar shows. A notice answers what was just done
+// What the status place at the bottom of the sessions' column shows. A notice answers what was just done
 // (ui.json applied or refused, a theme, a mistake typed), so it goes first for its few seconds,
 // even over an error that lasts: otherwise whoever wrote ui.json would never see why it was
 // refused. The errors come back when it goes, then what lasts without being an error.

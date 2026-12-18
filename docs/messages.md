@@ -66,7 +66,7 @@ Putting `default` in a closed group does the same for plain `~/.claude`.
 
 This view only reads: nothing is marked read, so the session still gets its messages from `read_messages`.
 
-A paused session counts on its chip, in `Ctrl+P` and on its tab only the messages it received in the last day. Older ones, which it would never read, no longer bring it to the top. They are not removed: `Ctrl+Shift+M` shows them, and the session reads them once it starts again. A session that works or waits for you counts every message.
+A paused session counts on its chip, in `Ctrl+P` and on its project only the messages it received in the last day. Older ones, which it would never read, no longer bring it to the top. They are not removed: `Ctrl+Shift+M` shows them, and the session reads them once it starts again. A session that works or waits for you counts every message.
 
 ## Storage
 

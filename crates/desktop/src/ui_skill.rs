@@ -61,7 +61,7 @@ pub fn text(ui_file: &Path) -> Result<String, String> {
     Ok(format!(
         r#"---
 name: {NAME}
-description: Change kindric's desktop app, by writing its {file} (hide, show, move the pieces of the page) or its {code} (add or change what the window shows or does). Use when the user asks to change something in the kindric window (for example the overview button, the tabs, the sessions bar, the app name, a new button or behavior).
+description: Change kindric's desktop app, by writing its {file} (hide, show, move the pieces of the page) or its {code} (add or change what the window shows or does). Use when the user asks to change something in the kindric window (for example the overview button, the projects, the sessions bar, the app name, a new button or behavior).
 ---
 
 # Changing kindric's page
@@ -76,12 +76,12 @@ kindric reads `{path}` at start and again each time the file is saved, replaced 
 {{
   "bar": {{
     "overview": {{"shown": false}},
-    "brand": {{"order": 0}}
+    "foot": {{"order": 0}}
   }}
 }}
 ```
 
-This takes the overview's button out of the bar and puts the app's name first. The overview itself stays: Ctrl+Shift+0 shows it.
+The bar is the column of sessions, on the left. This takes the overview's line out of it and puts the buttons of its foot at the top. The overview itself stays: Ctrl+Shift+0 shows it.
 
 Each piece takes:
 
@@ -102,7 +102,7 @@ A piece not named keeps its default. Removing a line, or the whole file, gives t
 2. Write the whole file as valid JSON, with only the names above.
 3. Tell the user what changed. You cannot see the window: ask them to look at it.
 
-A file kindric cannot take changes nothing on the page. A notice under the bar then says what is wrong and lists the names kindric knows; when the file is taken, it says "{file} applied". If the user reports such a notice, fix the file from it.
+A file kindric cannot take changes nothing on the page. A notice at the top right of the window then says what is wrong and lists the names kindric knows; when the file is taken, it says "{file} applied". If the user reports such a notice, fix the file from it.
 
 ## Adding to the page
 
@@ -118,7 +118,7 @@ Steps:
 
 1. Read `{code_path}` first if it exists, and keep what the user already has.
 2. Write the whole file.
-3. Tell the user what it does, and that kindric shows it in a window "{code}" before it runs: they choose "run it" there. You cannot see the window: ask them to look at it. An error when it loads shows under the bar.
+3. Tell the user what it does, and that kindric shows it in a window "{code}" before it runs: they choose "run it" there. You cannot see the window: ask them to look at it. An error when it loads shows at the top right of the window.
 "#
     ))
 }
@@ -225,7 +225,7 @@ mod tests {
         let json = &text[text.find("```json\n").unwrap() + 8..];
         let ui = ui_file::parse(&json[..json.find("```").unwrap()]).unwrap();
         assert!(!ui.piece("bar", "overview").unwrap().shown);
-        assert_eq!(ui.piece("bar", "brand").unwrap().order, Some(0));
+        assert_eq!(ui.piece("bar", "foot").unwrap().order, Some(0));
     }
 
     #[test]

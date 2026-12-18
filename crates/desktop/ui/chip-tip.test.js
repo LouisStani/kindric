@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 let listeners = {};
 let under = null;
-globalThis.window = { innerWidth: 800 };
+globalThis.window = { innerWidth: 800, innerHeight: 600 };
 globalThis.document = {
   addEventListener: (kind, heard) => (listeners[kind] = heard),
   documentElement: { addEventListener: (kind, heard) => (listeners[kind] = heard) },
@@ -14,8 +14,8 @@ globalThis.document = {
 const { ChipTip } = await import("./chip-tip.js");
 
 // An element of the page; a chip holds itself, as `closest` says.
-function chip(left = 100) {
-  const node = { getBoundingClientRect: () => ({ left, bottom: 40 }) };
+function chip({ right = 300, top = 100 } = {}) {
+  const node = { getBoundingClientRect: () => ({ right, top }) };
   node.closest = () => node;
   return node;
 }
@@ -25,7 +25,7 @@ const elsewhere = { closest: () => null };
 function bench() {
   listeners = {};
   const changes = [];
-  const tip = { style: {}, offsetWidth: 300, text: "", set hidden(value) { changes.push(value); } };
+  const tip = { style: {}, offsetWidth: 300, offsetHeight: 80, text: "", set hidden(value) { changes.push(value); } };
   const chipTip = new ChipTip(tip, (session, node) => (node.text = session));
   const move = (target) => listeners.mousemove({ target, clientX: 110, clientY: 20 });
   return { tip, chipTip, changes, move };
@@ -62,16 +62,20 @@ test("the tip goes when the pointer leaves, or when no chip is left under it", (
   assert.equal(changes.at(-1), true, "the pointer is out of the window");
 });
 
-test("a chip without a session, the one that counts the others, has no tip", () => {
+test("a chip without a session has no tip", () => {
   const { changes, move } = bench();
   move(chip());
   assert.ok(!changes.includes(false));
 });
 
-test("the tip stays inside the window", () => {
+test("the tip shows at the right of its chip, inside the window", () => {
   const { tip, chipTip, move } = bench();
-  const last = chip(700);
+  const first = chip();
+  chipTip.add(first, "first");
+  move(first);
+  assert.deepEqual(tip.style, { left: "306px", top: "100px" });
+  const last = chip({ right: 700, top: 590 });
   chipTip.add(last, "last");
   move(last);
-  assert.deepEqual(tip.style, { left: "492px", top: "46px" });
+  assert.deepEqual(tip.style, { left: "492px", top: "512px" });
 });

@@ -27,6 +27,7 @@ import { WorkflowsPage } from "./workflows-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
+import { Sidebar, aboutOf, ageOf, countsOf, needText } from "./sidebar.js";
 import { statusOf } from "./status.js";
 import { copies, copy, imageKey, paste } from "./clipboard.js";
 import { AdditionWindow } from "./addition-window.js";
@@ -70,8 +71,8 @@ function setStatus(text) {
   renderStatus();
 }
 
-// What lasts (an error, a login to renew) takes the place of the app's name, at the right end of the
-// bar; a notice shows under the bar, so that the sessions keep their room (status.js).
+// What lasts (an error, a login to renew) shows at the bottom of the column, above its buttons; a
+// notice shows over the session, so that the column keeps its room (status.js).
 function renderStatus() {
   const node = document.getElementById("status");
   const { text, kind } = statusOf(lastView.errors, status.notice, status.lasting);
@@ -79,7 +80,7 @@ function renderStatus() {
   node.hidden = !text;
   node.title = text;
   node.replaceChildren(element("span", "status-text", text));
-  document.getElementById("brand").hidden = Boolean(text) && node.className !== "notice";
+  renderSidebar();
 }
 
 function directoryField(formId) {
@@ -88,9 +89,9 @@ function directoryField(formId) {
 }
 
 // The sessions of the bar: those of the visible tab, its project's or, in "other", those of
-// no project. Rust sorts them, most urgent first.
+// no project; on the overview, those of the tab left. Rust sorts them, most urgent first.
 function barSessions() {
-  if (panes.state === null || panes.state.overview) return [];
+  if (panes.state === null) return [];
   const tab = panes.activeTab();
   return lastView.sessions.filter((session) => inBar(session) && session.tab === tab.id);
 }
@@ -127,7 +128,6 @@ function sessionItem(session, when) {
 function chip(session, index) {
   const state = chipState(session);
   const item = element("li", `chip ${state}`);
-  item.append(element("span", "pos", index < 9 ? `${index + 1}` : ""));
   item.append(element("span", "dot", dotSign(state)));
   item.append(element("span", "chip-title", session.label));
   if (session.unread > 0) {
@@ -149,7 +149,10 @@ function chip(session, index) {
     });
     item.append(badge);
   }
-  if (panes.shows(session)) item.classList.add("open");
+  item.append(element("span", "chip-age", ageOf(session.last_active, Date.now())));
+  item.append(element("span", "chip-about", aboutOf(session)));
+  item.append(element("span", "pos", index < 9 ? `${index + 1}` : ""));
+  if (!panes.state.overview && panes.shows(session)) item.classList.add("open");
   item.addEventListener("click", () => traced("chip click", () => openSession(session)));
   chipTip.add(item, session);
   return item;
@@ -170,49 +173,47 @@ function fillTip(session, tip) {
   if (session.progress) tip.append(element("div", "progress", session.progress));
 }
 
-// Chips that do not fit are hidden from the end, where the sessions that need you least
-// are; "+N" opens Ctrl+P, which has them all. Chips never shrink, and hiding the last ones
-// does not move the first: two measures are enough.
-function fitChips() {
-  const chips = document.getElementById("chips");
-  const more = chips.querySelector(".more");
-  if (!more) return;
-  const items = [...chips.children].filter((item) => item !== more);
-  for (const item of items) item.hidden = false;
-  more.hidden = true;
-  // Not laid out yet: nothing to measure, every chip stays.
-  if (chips.clientWidth === 0) return;
-  // Right edges rather than scrollWidth, which engines round differently.
-  const edge = chips.getBoundingClientRect().right + 0.5;
-  const rights = items.map((item) => item.getBoundingClientRect().right);
-  if (rights.length === 0 || rights[rights.length - 1] <= edge) return;
-  // "+N" as wide as it can get, after the gap between chips.
-  more.textContent = `+${items.length}`;
-  more.hidden = false;
-  const room = edge - more.getBoundingClientRect().width - parseFloat(getComputedStyle(chips).columnGap || "0");
-  const kept = rights.filter((right) => right <= room).length;
-  for (const item of items.slice(kept)) item.hidden = true;
-  more.textContent = `+${items.length - kept}`;
+function renderChips(view) {
+  const sessions = barSessions();
+  const lines = sessions.map(chip);
+  if (!view.loaded) lines.push(element("li", "chip-note", "loading…"));
+  else if (sessions.length === 0) lines.push(element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
+  const paused = pausedHere();
+  if (paused > 0) lines.push(pausedLine(paused));
+  document.getElementById("chips").replaceChildren(...lines);
+  chipTip.redraw();
 }
 
-function renderChips(view) {
-  const chips = document.getElementById("chips");
-  const sessions = barSessions();
-  const overview = Boolean(panes.state?.overview);
-  if (overview) {
-    // The overview shows every session itself.
-    chips.replaceChildren();
-  } else if (!view.loaded) {
-    chips.replaceChildren(element("li", "chip-note", "loading…"));
-  } else if (sessions.length === 0) {
-    chips.replaceChildren(element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
-  } else {
-    const more = element("li", "chip more");
-    more.addEventListener("click", openPicker);
-    chips.replaceChildren(...sessions.map(chip), more);
-  }
-  fitChips();
-  chipTip.redraw();
+// A paused session leaves the column (it comes back once opened): how many there are, and the way
+// to them.
+function pausedHere() {
+  if (panes.state === null) return 0;
+  const tab = panes.activeTab();
+  return lastView.sessions.filter((session) => session.tab === tab.id && !session.hidden && session.state === "paused").length;
+}
+
+function pausedLine(count) {
+  const line = element("li", "chip-note");
+  const button = element("button", "paused-line", `paused · ${count}`);
+  button.type = "button";
+  button.title = `find them (${keyText("find-session")})`;
+  button.addEventListener("click", openPicker);
+  line.append(button);
+  return line;
+}
+
+// The name of the project shown, and what waits for the user while the column is folded.
+function renderSidebar() {
+  if (panes.state === null) return;
+  const project = panes.activeTab().project;
+  const { text, kind } = statusOf(lastView.errors, status.notice, status.lasting);
+  const need = needsCount();
+  const waits = [need > 0 ? needText(need) : "", kind === "notice" ? "" : text].filter(Boolean).join(" · ");
+  sidebar.render(project ? project.name : "other", waits);
+}
+
+function needsCount() {
+  return summaryOf(lastView.sessions.filter(inBar), overview.requests).need;
 }
 
 function render(view) {
@@ -221,6 +222,7 @@ function render(view) {
   renderChips(view);
   renderStatus();
   panes.renderBar();
+  renderSidebar();
   panes.decorate();
   renderOverview();
   mark("render sessions", start);
@@ -1248,6 +1250,7 @@ const SHORTCUTS = [
   { group: "app", id: "workflows", keys: "f7", help: "workflows: blueprints, runs going, the last 30 days", run: () => workflowsPage.open() },
   { group: "app", id: "next-theme", keys: "ctrl+shift+e", help: "next theme", run: cycleTheme },
   { group: "app", id: "project-theme", keys: "ctrl+alt+e", help: "theme of this project: the next, then kindric's", run: cycleProjectTheme },
+  { group: "app", id: "fold-bar", keys: "ctrl+shift+s", help: "hide the column of sessions, or show it", run: () => sidebar.toggle() },
   { group: "app", id: "help", keys: "f1", help: "what is left to set up, and these shortcuts", run: openHelp },
 ];
 // Shortcut id → keys, for those changed in the settings.
@@ -1433,7 +1436,9 @@ const panes = new Panes(document.getElementById("panes"), document.getElementByI
   titleOf,
   isFinished,
   markOf,
-  needsOf: () => summaryOf(lastView.sessions.filter(inBar), overview.requests).need,
+  needsOf: needsCount,
+  countsOf: (tabId) => countsOf(lastView.sessions.filter((row) => row.tab === tabId && inBar(row))),
+  onTabChosen: () => sidebar.closeMenu(),
   progressOf: (key) => rowOf(key)?.progress ?? null,
   changedOf: (key) => rowOf(key)?.changed ?? null,
   awayOf: (key) => {
@@ -1443,6 +1448,12 @@ const panes = new Panes(document.getElementById("panes"), document.getElementByI
   onChangedClick: openChanges,
   imagesOf: (key) => rowOf(key)?.images ?? [],
   colorsOf: projectColorsOf,
+});
+
+const sidebar = new Sidebar({
+  onChosen: (folded) => invoke("set_bar_folded", { folded }).catch((error) => setStatus(`${error}`)),
+  onFolded: () => chipTip.redraw(),
+  onLeave: () => panes.state !== null && panes.focus(),
 });
 
 const artifactsWindow = new ArtifactsWindow(document.getElementById("artifacts"), { onError: setStatus });
@@ -1494,7 +1505,14 @@ const projectDirectory = directoryField("project-form");
 
 document.addEventListener("keydown", onKey);
 window.addEventListener("focus", checkOnReturn);
-new ResizeObserver(fitChips).observe(document.getElementById("chips"));
+// Each button of the column runs a shortcut, and names its keys: read at each hover, as they can
+// change in the settings.
+for (const button of document.querySelectorAll("#bar [data-run]")) {
+  const shortcut = shortcutById(button.dataset.run);
+  button.addEventListener("click", () => shortcut.run());
+  button.addEventListener("mouseenter", () => (button.title = `${button.getAttribute("aria-label") ?? button.textContent} (${keyText(shortcut.id)})`));
+}
+document.getElementById("add-project").addEventListener("click", () => sidebar.closeMenu());
 document.getElementById("new-form").addEventListener("submit", startNewSession);
 document.getElementById("project-form").addEventListener("submit", addProject);
 document.getElementById("rename-form").addEventListener("submit", renameSession);
@@ -1514,17 +1532,17 @@ for (const dialog of document.querySelectorAll("dialog")) {
 // A key pressed in a dialog that closes it (Escape, Enter in its form) gives the keyboard back to
 // the pane at once, and WebKitGTK then sends the key's keypress there: xterm would pass it on to
 // Claude Code, and an Escape stops its turn. That keypress stays out of the terminal. Seen in the
-// trace: keydown in the dialog, keypress on the pane's textarea.
+// trace: keydown in the dialog, keypress on the pane's textarea. The menu of the projects closes
+// the same way.
 let pressedIn = null;
-document.addEventListener("keydown", (event) => (pressedIn = event.target), true);
+document.addEventListener("keydown", (event) => (pressedIn = event.target instanceof Element ? event.target.closest("dialog, #project-place") : null), true);
 document.addEventListener(
   "keypress",
   (event) => {
-    const dialog = pressedIn instanceof Element ? pressedIn.closest("dialog") : null;
-    if (dialog && !dialog.contains(event.target)) {
+    if (pressedIn && !pressedIn.contains(event.target)) {
       event.preventDefault();
       event.stopPropagation();
-      note(`keypress ${event.key} from dialog ${dialog.id} kept out of ${event.target.closest?.(".pane") ? "a pane" : "the page"}`);
+      note(`keypress ${event.key} from ${pressedIn.id} kept out of ${event.target.closest?.(".pane") ? "a pane" : "the page"}`);
     }
   },
   true,
@@ -1538,6 +1556,7 @@ const savedSettings = await invoke("settings");
 currentTheme = themeNamed(savedSettings.theme) ?? "ink";
 changedKeys = savedSettings.keys ?? {};
 indexShortcuts();
+sidebar.restore(savedSettings.bar_folded ?? false);
 // A project may show in the custom theme even when the window does not.
 customColors = await invoke("custom_theme").catch(() => null);
 try {
@@ -1561,6 +1580,8 @@ await listen("tauri://drag-drop", ({ payload }) => {
 await panes.load();
 new UpdateBadge(document.getElementById("update"), document.getElementById("brand"), document.getElementById("update-list")).start();
 render(await invoke("current_list"));
+// The ages of the sessions.
+setInterval(() => renderChips(lastView), 60000);
 setInterval(readRequests, 1000);
 setInterval(readAdditions, 1000);
 setInterval(readPageEdits, 1000);
