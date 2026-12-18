@@ -1159,6 +1159,221 @@ input:focus, select:focus {
   width: min(760px, 90vw);
 }
 
+/* An image covers the whole window (artifact-viewer.js): its bar, the image, the strip of the others. */
+#artifacts.viewing {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: var(--background);
+}
+
+#artifacts.viewing[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#artifacts.viewing .artifacts-head {
+  display: none;
+}
+
+#artifacts.viewing .artifacts-body {
+  flex: 1;
+  min-height: 0;
+}
+
+#artifacts.viewing .artifacts-hint {
+  margin: 0;
+  padding: 4px 12px 8px;
+}
+
+.artifact-viewer {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.viewer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.viewer-position {
+  flex: 1 0 auto;
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--faint-text);
+}
+
+.viewer-percent {
+  flex: none;
+  width: 5ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.viewer-gap {
+  flex: none;
+  width: 10px;
+}
+
+.viewer-button {
+  flex: none;
+  padding: 2px 10px;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Wide enough for "copied": the bar does not move. */
+.viewer-copy {
+  min-width: calc(6ch + 22px);
+}
+
+.viewer-button:hover, .viewer-step:hover {
+  border-color: var(--active);
+  color: var(--text-strong);
+}
+
+.viewer-middle {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.viewer-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.viewer-stage.movable {
+  cursor: grab;
+}
+
+.viewer-stage.moving {
+  cursor: grabbing;
+}
+
+.viewer-stage img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+}
+
+.viewer-unread {
+  text-align: center;
+  margin-top: 20vh;
+}
+
+.viewer-step {
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
+  width: 36px;
+  height: 56px;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.viewer-step[hidden] {
+  display: none;
+}
+
+.viewer-previous {
+  left: 12px;
+}
+
+.viewer-next {
+  right: 12px;
+}
+
+/* Where to move the image, or whether to delete it: asked over the image, which stays in view. */
+.viewer-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  translate: -50% 0;
+  width: min(460px, 90vw);
+  padding: 12px 16px;
+  border: var(--stroke) solid var(--line-strong);
+  border-radius: var(--radius-pane);
+  background: var(--raised);
+}
+
+.viewer-panel[hidden] {
+  display: none;
+}
+
+.viewer-panel .artifact-confirm {
+  margin: 0;
+}
+
+.viewer-strip {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  border-top: var(--stroke) solid var(--line);
+}
+
+.viewer-thumb {
+  flex: 0 0 72px;
+  height: 48px;
+  padding: 0;
+  overflow: hidden;
+  border: var(--stroke) solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.viewer-thumb:hover {
+  opacity: 1;
+}
+
+.viewer-thumb.selected {
+  border-color: var(--active);
+  opacity: 1;
+}
+
+.viewer-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 /* A kept HTML file takes nearly the whole window. */
 #artifacts.showing-page {
   width: 94vw;
@@ -1334,14 +1549,6 @@ input:focus, select:focus {
   font-weight: 700;
   color: var(--on-active);
   background: var(--active);
-}
-
-.artifact-view img {
-  display: block;
-  max-width: 100%;
-  max-height: 60vh;
-  margin: 0 auto;
-  object-fit: contain;
 }
 
 /* White below a page that sets no background, as in a browser. */

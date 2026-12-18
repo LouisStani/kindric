@@ -1,0 +1,72 @@
+// Where an image stands in the viewer of the artifacts window (decision 837), without the page.
+// A view is { scale, x, y }: the image drawn at `scale`, its top left corner at (x, y) of the
+// stage. `image` and `stage` are { width, height } in CSS pixels, `at` a point of the stage.
+
+export const LARGEST_SCALE = 16;
+
+function clamp(value, least, most) {
+  return Math.min(Math.max(value, least), most);
+}
+
+// One axis of the corner: centred while the image is smaller than the stage, else never leaving
+// an empty edge.
+function corner(wanted, drawn, room) {
+  return drawn <= room ? (room - drawn) / 2 : clamp(wanted, room - drawn, 0);
+}
+
+function placed(scale, x, y, image, stage) {
+  return { scale, x: corner(x, image.width * scale, stage.width), y: corner(y, image.height * scale, stage.height) };
+}
+
+// The whole image in the stage, never drawn larger than it is.
+export function fitScale(image, stage) {
+  const scale = Math.min(1, stage.width / image.width, stage.height / image.height);
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+export function fitView(image, stage) {
+  return placed(fitScale(image, stage), 0, 0, image, stage);
+}
+
+export function isFitted(view, image, stage) {
+  return Math.abs(view.scale / fitScale(image, stage) - 1) < 0.001;
+}
+
+// Zooms to `scale`, the point of the image under `at` staying there. Never below the whole image.
+export function zoomTo(view, scale, at, image, stage) {
+  const next = clamp(scale, fitScale(image, stage), LARGEST_SCALE);
+  const ratio = next / view.scale;
+  return placed(next, at.x - (at.x - view.x) * ratio, at.y - (at.y - view.y) * ratio, image, stage);
+}
+
+export function panned(view, dx, dy, image, stage) {
+  return placed(view.scale, view.x + dx, view.y + dy, image, stage);
+}
+
+// A double click: from the whole image to its real size, and back. An image already whole at its
+// real size goes to twice that.
+export function toggled(view, at, image, stage) {
+  if (!isFitted(view, image, stage)) return fitView(image, stage);
+  return zoomTo(view, fitScale(image, stage) < 1 ? 1 : 2, at, image, stage);
+}
+
+// The stage changed size: an image shown whole stays whole, another keeps its scale and the point
+// in the middle.
+export function resized(view, image, before, stage) {
+  if (isFitted(view, image, before)) return fitView(image, stage);
+  const moved = { ...view, x: view.x + (stage.width - before.width) / 2, y: view.y + (stage.height - before.height) / 2 };
+  return zoomTo(moved, view.scale, { x: stage.width / 2, y: stage.height / 2 }, image, stage);
+}
+
+// How much a turn of the wheel, or a pinch (which comes as a wheel with ctrl), zooms.
+export function wheelFactor({ deltaY, deltaMode, ctrlKey }) {
+  const lines = deltaMode === 1 ? 16 : 1;
+  return Math.exp(-deltaY * lines * (ctrlKey ? 0.012 : 0.0016));
+}
+
+// The row to show once the one at `index` may have left the list: the image there, else the next
+// one, else the one before; -1 when the rows have no image.
+export function nearestImage(rows, index) {
+  const after = rows.findIndex((row, at) => at >= index && row.image);
+  return after >= 0 ? after : rows.slice(0, index).findLastIndex((row) => row.image);
+}

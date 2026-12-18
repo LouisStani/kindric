@@ -4,6 +4,8 @@
 // command, and this module draws what it reads back.
 
 import { imageType } from "./panes.js";
+import { ArtifactViewer } from "./artifact-viewer.js";
+import { nearestImage } from "./artifact-zoom.js";
 import { addTarget, chipIndex, groupChips, groupInPlay, groupLabel, keptBy, newestFirst } from "./artifacts-board.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
@@ -15,6 +17,7 @@ const PAGE_SANDBOX = "allow-scripts allow-forms";
 const PREVIEW_SANDBOX = "";
 
 const HINT = "a add · enter open · ← → group · m move · n new group · r rename · del delete · shift+del delete the group · esc close";
+const VIEW_HINT = "← → image · wheel + - zoom · 0 fit · 1 real size · double click both · ctrl+c copy · o open · m move · del delete · esc list";
 // A press that moves less than this is a click, not a drag.
 const DRAG_PIXELS = 5;
 
@@ -56,6 +59,19 @@ export class ArtifactsWindow {
     this.selected = 0;
     // "list", or a step over it: "view", "move", "name", "confirm".
     this.mode = "list";
+    // True while an image is shown over the whole window, the steps asked over it included.
+    this.viewing = false;
+    this.viewer = new ArtifactViewer({
+      load: (file) => this.thumbnail(file),
+      on: {
+        show: (file) => this.showImage(file),
+        back: () => this.back(),
+        open: () => this.openOutside(this.currentFile()),
+        move: () => this.startMove(),
+        remove: () => this.startDelete(false),
+        error: onError,
+      },
+    });
     // The frame of the HTML file shown, while one is.
     this.frame = null;
     // The list drawn and the rows it shows: moving the selection keeps it, and its page previews.
@@ -81,7 +97,10 @@ export class ArtifactsWindow {
       event.preventDefault();
       this.back();
     });
-    dialog.addEventListener("close", () => this.forgetThumbnails());
+    dialog.addEventListener("close", () => {
+      this.leaveViewer();
+      this.forgetThumbnails();
+    });
     // Escape pressed inside a page: its frame keeps the keys, Rust's script there tells us.
     window.addEventListener("message", (event) => {
       if (this.frame && event.source === this.frame.contentWindow && event.data === "kindric:back") this.back();
@@ -96,6 +115,7 @@ export class ArtifactsWindow {
     this.selected = 0;
     this.chip = null;
     this.mode = "list";
+    this.leaveViewer();
     this.title.textContent = closed ? `artifacts · ${label} · ${closed}` : `artifacts · ${label}`;
     this.body.replaceChildren();
     this.fresh = null;
@@ -134,7 +154,9 @@ export class ArtifactsWindow {
     try {
       blocks = await invoke("artifacts_view", this.args({}));
     } catch (error) {
-      if (request === this.request) this.body.replaceChildren(element("p", "muted", `${error}`));
+      if (request !== this.request) return;
+      this.leaveViewer();
+      this.body.replaceChildren(element("p", "muted", `${error}`));
       return;
     }
     if (request !== this.request) return;
@@ -147,6 +169,12 @@ export class ArtifactsWindow {
     const found = keep === null ? -1 : this.rows.findIndex((row) => sameRow(row, keep));
     this.selected = found >= 0 ? found : Math.min(this.selected, Math.max(this.rows.length - 1, 0));
     this.mode = "list";
+    // Moved or deleted from the viewer: it goes on with the image there, or the nearest one.
+    const image = this.viewing ? nearestImage(this.rows, this.selected) : -1;
+    if (image >= 0) {
+      this.selected = image;
+      this.mode = "view";
+    } else this.leaveViewer();
     this.render();
   }
 
@@ -162,7 +190,7 @@ export class ArtifactsWindow {
 
   render() {
     if (this.mode !== "view") this.leavePage();
-    this.hint.textContent = this.mode === "list" ? HINT : "esc back";
+    this.hint.textContent = this.mode === "list" ? HINT : this.mode === "view" && this.viewing ? VIEW_HINT : "esc back";
     // The keys reach the window only while it has the focus (a form takes it to type a name).
     if (this.mode !== "name") this.dialog.focus({ preventScroll: true });
     if (this.mode === "view") return this.renderView();
@@ -287,17 +315,38 @@ export class ArtifactsWindow {
     this.thumbnails.clear();
   }
 
-  async renderView() {
+  renderView() {
     const file = this.currentFile();
     if (!file) return;
     if (file.page) return this.renderPage(file);
-    const url = await this.thumbnail(file);
-    const view = element("div", "artifact-view");
-    if (url) view.append(Object.assign(element("img"), { src: url, alt: file.name }));
-    else view.append(element("p", "muted", `${file.name} cannot be shown`));
-    view.append(element("p", "artifact-caption", file.group ? `${file.group}/${file.name}` : file.name));
-    view.onclick = () => this.back();
-    this.body.replaceChildren(view);
+    this.viewer.ask(null);
+    // In the page first: the viewer measures its stage.
+    if (!this.body.contains(this.viewer.root)) this.body.replaceChildren(this.viewer.root);
+    this.viewer.show(
+      this.rows.filter((row) => row.image),
+      file,
+    );
+  }
+
+  // An image over the whole window; the list comes back with it selected.
+  showImage(file) {
+    this.selected = this.rows.indexOf(file);
+    this.viewing = true;
+    this.dialog.classList.add("viewing");
+    this.mode = "view";
+    this.render();
+  }
+
+  leaveViewer() {
+    this.viewing = false;
+    this.dialog.classList.remove("viewing");
+    this.viewer.clear();
+  }
+
+  // What a step asks: over the image shown, else in place of the list.
+  place(content) {
+    if (this.viewing) this.viewer.ask(content);
+    else this.body.replaceChildren(content);
   }
 
   // A kept HTML file, in a sandboxed frame: it reaches neither kindric's commands nor the network.
@@ -343,7 +392,7 @@ export class ArtifactsWindow {
       };
       list.append(row);
     });
-    this.body.replaceChildren(list);
+    this.place(list);
   }
 
   renderNaming() {
@@ -356,7 +405,7 @@ export class ArtifactsWindow {
       event.preventDefault();
       this.submitName(input.value);
     };
-    this.body.replaceChildren(form);
+    this.place(form);
     input.focus();
     input.select();
   }
@@ -367,11 +416,16 @@ export class ArtifactsWindow {
       about.type === "file"
         ? `delete ${about.name}? enter deletes it, esc keeps it`
         : `remove the group ${about.group}? its files go back to unsorted. enter removes it, esc keeps it`;
-    this.body.replaceChildren(element("p", "artifact-confirm", text));
+    this.place(element("p", "artifact-confirm", text));
   }
 
+  // From a step over an image, back to the image; from anything else, back to the list.
   back() {
-    this.mode = "list";
+    if (this.viewing && this.mode !== "view") this.mode = "view";
+    else {
+      this.leaveViewer();
+      this.mode = "list";
+    }
     this.render();
   }
 
@@ -404,11 +458,18 @@ export class ArtifactsWindow {
   }
 
   async openFile(file) {
-    if (file.image || file.page) {
+    if (file.image) return this.showImage(file);
+    if (file.page) {
       this.mode = "view";
       this.render();
       return;
     }
+    await this.openOutside(file);
+  }
+
+  // With the app the system gives it.
+  async openOutside(file) {
+    if (!file) return;
     try {
       await invoke("open_artifact", this.args({ group: file.group, name: file.name }));
     } catch (error) {
@@ -439,7 +500,7 @@ export class ArtifactsWindow {
 
   moveFile(file, to) {
     if (file.group === to) return this.back();
-    return this.run("move_artifact", { group: file.group, name: file.name, to }, null);
+    return this.run("move_artifact", { group: file.group, name: file.name, to }, { ...file, group: to });
   }
 
   startNaming(label, value, purpose) {
@@ -463,7 +524,7 @@ export class ArtifactsWindow {
       this.onError(`${error}`);
       return this.reload(this.current());
     }
-    if (naming.moveFile) return this.run("move_artifact", { group: naming.moveFile.group, name: naming.moveFile.name, to: name }, null);
+    if (naming.moveFile) return this.run("move_artifact", { group: naming.moveFile.group, name: naming.moveFile.name, to: name }, { ...naming.moveFile, group: name });
     await this.reload(this.current());
   }
 
@@ -539,7 +600,7 @@ export class ArtifactsWindow {
       this.back();
       return;
     }
-    const handled = this.mode === "list" ? this.onListKey(event.key, event.shiftKey) : this.onStepKey(event.key);
+    const handled = this.mode === "list" ? this.onListKey(event.key, event.shiftKey) : this.mode === "view" && this.viewing ? this.onViewKey(event) : this.onStepKey(event.key);
     if (handled) {
       event.preventDefault();
       event.stopPropagation();
@@ -559,6 +620,27 @@ export class ArtifactsWindow {
     else if (key === "n") this.startNaming("new group", "", {});
     else if (key === "r") this.startRename();
     else if (key === "Delete" || key === "Backspace") this.startDelete(shift);
+    else return false;
+    return true;
+  }
+
+  onViewKey({ key, code, ctrlKey, metaKey, altKey }) {
+    if ((ctrlKey || metaKey) && !altKey && key.toLowerCase() === "c") {
+      this.viewer.copy();
+      return true;
+    }
+    if (ctrlKey || metaKey || altKey) return false;
+    if (key === "ArrowLeft") this.viewer.step(-1);
+    else if (key === "ArrowRight") this.viewer.step(1);
+    else if (key === "+" || key === "=") this.viewer.zoomIn();
+    else if (key === "-") this.viewer.zoomOut();
+    // The place of the key too: a French keyboard types its digits with shift.
+    else if (key === "0" || code === "Digit0") this.viewer.fit();
+    else if (key === "1" || code === "Digit1") this.viewer.realSize();
+    else if (key === "o") this.openOutside(this.currentFile());
+    else if (key === "m") this.startMove();
+    else if (key === "Delete" || key === "Backspace") this.startDelete(false);
+    else if (key === "Enter" || key === " ") this.back();
     else return false;
     return true;
   }

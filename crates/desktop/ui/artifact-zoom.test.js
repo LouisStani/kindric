@@ -1,0 +1,78 @@
+// Tests of the viewer's zoom (decision 837): `node --test crates/desktop/ui/artifact-zoom.test.js`.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LARGEST_SCALE, fitView, isFitted, nearestImage, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
+
+const stage = { width: 1000, height: 500 };
+const wide = { width: 2000, height: 500 };
+const small = { width: 100, height: 50 };
+
+test("an image opens whole and centred, never larger than it is", () => {
+  assert.deepEqual(fitView(wide, stage), { scale: 0.5, x: 0, y: 125 });
+  assert.deepEqual(fitView(small, stage), { scale: 1, x: 450, y: 225 });
+  // A stage not laid out yet gives no size to fit.
+  assert.equal(fitView(wide, { width: 0, height: 0 }).scale, 1);
+});
+
+test("a zoom keeps the point of the image under the pointer", () => {
+  const image = { width: 2000, height: 1000 };
+  const at = { x: 250, y: 100 };
+  const before = fitView(image, stage);
+  const after = zoomTo(before, 2, at, image, stage);
+  assert.equal(after.scale, 2);
+  const under = (view) => [(at.x - view.x) / view.scale, (at.y - view.y) / view.scale];
+  assert.deepEqual(under(after), under(before));
+});
+
+test("a zoom stops at the whole image and at the largest scale", () => {
+  const view = fitView(wide, stage);
+  assert.deepEqual(zoomTo(view, 0.01, { x: 0, y: 0 }, wide, stage), view);
+  assert.equal(zoomTo(view, 1000, { x: 0, y: 0 }, wide, stage).scale, LARGEST_SCALE);
+});
+
+test("a drag stops at the edges, and does not move an image that is whole", () => {
+  const zoomed = zoomTo(fitView(wide, stage), 1, { x: 500, y: 250 }, wide, stage);
+  assert.deepEqual(zoomed, { scale: 1, x: -500, y: 0 });
+  assert.deepEqual(panned(zoomed, 100, 40, wide, stage), { scale: 1, x: -400, y: 0 });
+  assert.equal(panned(zoomed, 5000, 0, wide, stage).x, 0);
+  assert.equal(panned(zoomed, -5000, 0, wide, stage).x, -1000);
+  assert.deepEqual(panned(fitView(wide, stage), 30, 30, wide, stage), fitView(wide, stage));
+});
+
+test("a double click goes to the real size and back; a small image goes to twice its size", () => {
+  const at = { x: 500, y: 250 };
+  const real = toggled(fitView(wide, stage), at, wide, stage);
+  assert.equal(real.scale, 1);
+  assert.deepEqual(toggled(real, at, wide, stage), fitView(wide, stage));
+  assert.equal(toggled(fitView(small, stage), at, small, stage).scale, 2);
+});
+
+test("a window resized keeps a whole image whole, and the middle of a zoomed one", () => {
+  const larger = { width: 1600, height: 900 };
+  assert.deepEqual(resized(fitView(wide, stage), wide, stage, larger), fitView(wide, larger));
+  const image = { width: 4000, height: 4000 };
+  const view = zoomTo(fitView(image, stage), 1, { x: 500, y: 250 }, image, stage);
+  const after = resized(view, image, stage, larger);
+  assert.equal(after.scale, 1);
+  assert.deepEqual([800 - after.x, 450 - after.y], [500 - view.x, 250 - view.y]);
+  assert.ok(!isFitted(after, image, larger));
+});
+
+test("the wheel zooms in upwards and out downwards, by the same amount", () => {
+  const up = wheelFactor({ deltaY: -100, deltaMode: 0, ctrlKey: false });
+  const down = wheelFactor({ deltaY: 100, deltaMode: 0, ctrlKey: false });
+  assert.ok(up > 1 && down < 1);
+  assert.ok(Math.abs(up * down - 1) < 1e-9);
+  // A pinch has small deltas: each weighs more.
+  assert.ok(wheelFactor({ deltaY: -10, deltaMode: 0, ctrlKey: true }) > wheelFactor({ deltaY: -10, deltaMode: 0, ctrlKey: false }));
+});
+
+test("once an image left the list, the next one shows, else the one before, else none", () => {
+  const rows = [{ image: true }, { image: false }, { image: true }, { image: false }];
+  assert.equal(nearestImage(rows, 0), 0);
+  assert.equal(nearestImage(rows, 1), 2);
+  assert.equal(nearestImage(rows, 3), 2);
+  assert.equal(nearestImage([{ image: false }], 0), -1);
+  assert.equal(nearestImage([], 0), -1);
+});

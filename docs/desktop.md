@@ -160,7 +160,7 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 
 | Key | Effect |
 | --- | --- |
-| `Enter` | Open: an image or an HTML page shows in the window, anything else opens with the system's app |
+| `Enter` | Open: an image shows over the whole window (below), an HTML page shows in the window, anything else opens with the system's app |
 | `←` `→` | The previous or next group of the bar |
 | `a` | Add files from the system's picker, into the group of the bar chosen (unsorted under **all**) |
 | `m` | Move the file to a group, or to a new one |
@@ -170,6 +170,23 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 | `Shift+Delete` | Remove the group of the bar chosen (its files go back to unsorted), after `Enter` |
 
 A file can also be dragged onto a group of the bar.
+
+An image opens whole, over the whole window, above a strip of the other images of the list (those of the group chosen in the bar):
+
+| Key or gesture | Effect |
+| --- | --- |
+| `←` `→`, a click in the strip | The previous or next image |
+| wheel, pinch | Zoom to the pointer, up to 1600% |
+| `+` `-` | Zoom to the middle |
+| `0` | The whole image |
+| `1` | Its real size |
+| double click | From the whole image to its real size, and back |
+| drag | Move a zoomed image |
+| `Ctrl+C` | Copy the image |
+| `o` | Open it with the system's app |
+| `m` | Move it to a group, or to a new one |
+| `Delete` | Delete it, after `Enter`; the next image shows |
+| `Esc`, `Enter` | Back to the list, the image last shown selected |
 
 An HTML page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed. `Esc` in the page goes back to the list, unless the page uses that key itself; a click on the name under it does too.
 

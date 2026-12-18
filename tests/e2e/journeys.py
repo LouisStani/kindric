@@ -10,9 +10,11 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import time
 import unittest
+import zlib
 from typing import Any
 
 from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, ENTER, ESCAPE, F2, F3, F4, F5, F6, F7, SHIFT, TAB, Driver, wait_until
@@ -1474,6 +1476,150 @@ class ArtifactsWindow(Journey):
         wait_until("the group gone, its file back in unsorted", lambda: artifact_heads(driver) == ["unsorted · 2"])
 
 
+def png(width: int, height: int, color: tuple[int, int, int]) -> bytes:
+    """A PNG of one color, with a darker square in its top left corner."""
+    dark = bytes(value // 3 for value in color)
+    side = min(width, height) // 4
+    top = b"\0" + dark * side + bytes(color) * (width - side)
+    rows = top * side + (b"\0" + bytes(color) * width) * (height - side)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+# Where the image of the viewer stands: its name, "2 / 3", the zoom it says, its box and the stage's.
+VIEWER = """const of = (css) => document.querySelector(`#artifacts.viewing ${css}`);
+const box = (node) => { const { left, top, width, height } = node.getBoundingClientRect(); return { left, top, width, height }; };
+const image = of('.viewer-stage img');
+return image && { alt: image.alt, name: of('.viewer-name').textContent, position: of('.viewer-position').textContent,
+  percent: of('.viewer-percent').textContent, image: box(image), stage: box(of('.viewer-stage')) };"""
+
+
+class ArtifactImageViewer(Journey):
+    """Kept images over the whole window (decision 837): the next and the previous one, the zoom to
+    the pointer, the real size, a drag, the strip, the image copied, opened with the system's app,
+    moved and deleted without leaving the viewer, and the list back on the last image seen."""
+
+    started = [("painter", "make touch:large.png touch:small.png touch:tall.png touch:notes.txt work:0")]
+    IMAGES = {"large.png": (2400, 1500, (90, 160, 230)), "small.png": (120, 80, (230, 160, 90)), "tall.png": (600, 3000, (120, 200, 120))}
+
+    @classmethod
+    def prepare(cls) -> None:
+        if os.path.exists(OPENED):
+            os.remove(OPENED)
+
+    def shown(self, name: str, position: str) -> dict[str, Any]:
+        def check() -> dict[str, Any] | None:
+            view = self.driver.script(VIEWER)
+            return view if isinstance(view, dict) and view["alt"] == name and view["position"] == position else None
+
+        return wait_until(f"{name} in the viewer, {position}", check)
+
+    def test_an_image_over_the_whole_window(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        wait_until("the files of the session", lambda: all(os.path.exists(os.path.join(PROJECT, name)) for name in (*self.IMAGES, "notes.txt")))
+        for name, (width, height, color) in self.IMAGES.items():
+            with open(os.path.join(PROJECT, name), "wb") as out:
+                out.write(png(width, height, color))
+        # The list is sorted by date, the newest first: small, notes, large, tall.
+        for name in ("tall.png", "large.png", "notes.txt", "small.png"):
+            mcp_call(session_id_of("painter"), "keep_artifact", {"path": name, "for": "user"})
+            time.sleep(1.1)
+
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("the four files", lambda: artifact_heads(driver) == ["unsorted · 4"])
+        driver.press(ENTER)
+
+        # A small image at its real size, in the middle; the file that is no image is not counted.
+        small = self.shown("small.png", "1 / 3")
+        self.assertEqual((small["percent"], small["image"]["width"]), ("100%", 120))
+        self.assertAlmostEqual(small["image"]["left"] + 60, small["stage"]["left"] + small["stage"]["width"] / 2, delta=1)
+        window = driver.script("return [innerWidth, innerHeight, document.getElementById('artifacts').offsetWidth, document.getElementById('artifacts').offsetHeight];")
+        self.assertEqual(window[:2], window[2:], "the viewer takes the whole window")
+
+        # A large one whole, then at its real size, then dragged.
+        driver.press(ARROW_RIGHT)
+        large = self.shown("large.png", "2 / 3")
+        self.assertLessEqual(large["image"]["width"], large["stage"]["width"] + 1)
+        self.assertLessEqual(large["image"]["height"], large["stage"]["height"] + 1)
+        time.sleep(0.5)  # the screen follows the page by a frame or two
+        driver.screenshot(os.path.join(OUT, "ArtifactImageViewer-whole.png"))
+        driver.press("1")
+        real = self.shown("large.png", "2 / 3")
+        self.assertEqual((real["percent"], round(real["image"]["width"])), ("100%", 2400))
+        driver.drag_by(driver.find("#artifacts .viewer-stage"), 80, 50)
+        moved = self.shown("large.png", "2 / 3")
+        self.assertAlmostEqual(moved["image"]["left"] - real["image"]["left"], 80, delta=2)
+        self.assertAlmostEqual(moved["image"]["top"] - real["image"]["top"], 50, delta=2)
+
+        # The wheel keeps the point under the pointer.
+        driver.press("0")
+        before = self.shown("large.png", "2 / 3")
+        self.assertEqual(before["percent"], large["percent"])
+        x, y = before["image"]["left"] + before["image"]["width"] / 4, before["image"]["top"] + before["image"]["height"] / 4
+        driver.script("""document.querySelector('#artifacts .viewer-stage').dispatchEvent(
+          new WheelEvent('wheel', { deltaY: -900, clientX: arguments[0], clientY: arguments[1], bubbles: true, cancelable: true }));""", x, y)
+        zoomed = self.shown("large.png", "2 / 3")
+        self.assertGreater(zoomed["image"]["width"], before["image"]["width"] * 2)
+        self.assertAlmostEqual((x - zoomed["image"]["left"]) / zoomed["image"]["width"], 0.25, delta=0.01)
+        self.assertAlmostEqual((y - zoomed["image"]["top"]) / zoomed["image"]["height"], 0.25, delta=0.01)
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactImageViewer-zoomed.png"))
+
+        # Copied: the clipboard holds the same image.
+        driver.press(CONTROL, "c")
+        wait_until("the image copied", lambda: "copied" in [driver.text(button) for button in driver.find_all("#artifacts .viewer-button")])
+        # Read within a key press, which WebKit asks for.
+        driver.script("""window.copied = null; document.addEventListener('paste', async () => {
+          try {
+            const [item] = await navigator.clipboard.read();
+            const image = await createImageBitmap(await item.getType('image/png'));
+            window.copied = [image.width, image.height];
+          } catch (error) { window.copied = [String(error)]; }
+        }, { once: true, capture: true });""")
+        driver.press(CONTROL, "v")
+        self.assertEqual(wait_until("the clipboard read", lambda: driver.script("return window.copied;")), [2400, 1500])
+
+        driver.press("o")
+        wait_until("large.png handed to the system's app", lambda: [line for line in opened() if line.endswith("/large.png")] or None)
+
+        # Moved to a new group from the viewer, which stays on it.
+        driver.press("m")
+        wait_until("where to move it", lambda: "move large.png to" in driver.text(driver.find("#artifacts .viewer-panel")))
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactImageViewer-move.png"))
+        driver.press(ESCAPE)
+        wait_until("the question taken away", lambda: driver.script("return document.querySelector('#artifacts .viewer-panel').hidden;"))
+        self.shown("large.png", "2 / 3")
+        driver.press("m")
+        driver.press(ARROW_UP)
+        driver.press(ENTER)
+        field = wait_until("the name of the new group", lambda: driver.find("#artifacts .viewer-panel form.artifact-naming input"))
+        driver.type_into(field, "drafts" + ENTER)
+        wait_until("the image in its group", lambda: (driver.script(VIEWER) or {}).get("name") == "drafts/large.png")
+        self.shown("large.png", "2 / 3")
+
+        # A click in the strip, then the image deleted: its neighbour shows.
+        driver.click(driver.find_all("#artifacts .viewer-thumb")[2])
+        tall = self.shown("tall.png", "3 / 3")
+        self.assertLessEqual(tall["image"]["height"], tall["stage"]["height"] + 1)
+        driver.press(DELETE)
+        wait_until("the question before deleting", lambda: "tall.png" in driver.text(driver.find("#artifacts .viewer-panel .artifact-confirm")))
+        driver.press(ENTER)
+        self.shown("large.png", "2 / 2")
+
+        driver.press(ESCAPE)
+        wait_until("back to the list, on the image last seen", lambda: driver.script(
+            "return !document.querySelector('#artifacts.viewing') && document.querySelector('#artifacts li.artifact.selected .artifact-name')?.textContent;") == "large.png")
+        self.assertEqual(sorted(artifact_heads(driver)), ["drafts · 1", "unsorted · 2"])
+        driver.press(ESCAPE)
+        wait_until("the window closed", lambda: not dialog_open(driver, "artifacts"))
+
+
 # A kept page, its style and its script: the script writes what the page could reach.
 PAGE_FILES = {
     "page.html": """<!DOCTYPE html>
@@ -1545,7 +1691,8 @@ class ArtifactPageInKindric(Journey):
         self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
         driver.press(ESCAPE)
         driver.parent_frame()
-        wait_until("back to the list", lambda: not driver.find_all("#artifacts iframe") and artifact_heads(driver) == ["unsorted · 3"])
+        # The list has an iframe of its own, the preview of the page.
+        wait_until("back to the list", lambda: not driver.find_all("#artifacts iframe.artifact-page") and artifact_heads(driver) == ["unsorted · 3"])
         self.assertTrue(dialog_open(driver, "artifacts"), "Escape in the page goes back to the list, not out of the window")
 
 
