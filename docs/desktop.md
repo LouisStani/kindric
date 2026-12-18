@@ -160,7 +160,7 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 
 | Key | Effect |
 | --- | --- |
-| `Enter` | Open: an image shows over the whole window (below), an HTML page shows in the window, anything else opens with the system's app |
+| `Enter` | Open: an image, an HTML page, a PDF or a text shows over the whole window (below), anything else opens with the system's app |
 | `←` `→` | The previous or next group of the bar |
 | `a` | Add files from the system's picker, into the group of the bar chosen (unsorted under **all**) |
 | `m` | Move the file to a group, or to a new one |
@@ -171,24 +171,23 @@ Sessions keep the files they made for you (a page, an image, a PDF) with the `ke
 
 A file can also be dragged onto a group of the bar.
 
-An image opens whole, over the whole window, above a strip of the other images of the list (those of the group chosen in the bar):
+A file opens over the whole window, above a strip of the other files kindric shows (those of the group chosen in the bar):
 
 | Key or gesture | Effect |
 | --- | --- |
-| `←` `→`, a click in the strip | The previous or next image |
-| wheel, pinch | Zoom to the pointer, up to 1600% |
-| `+` `-` | Zoom to the middle |
-| `0` | The whole image |
-| `1` | Its real size |
-| double click | From the whole image to its real size, and back |
-| drag | Move a zoomed image |
-| `Ctrl+C` | Copy the image |
+| `←` `→`, `Alt+←` `Alt+→`, a click in the strip | The previous or next file |
+| `+` `-` | Zoom, or the size of a text |
+| `0` | The whole image, or the usual size |
+| `Ctrl+C` | Copy the image, or the text (the selection if there is one) |
 | `o` | Open it with the system's app |
 | `m` | Move it to a group, or to a new one |
-| `Delete` | Delete it, after `Enter`; the next image shows |
-| `Esc`, `Enter` | Back to the list, the image last shown selected |
+| `Delete` | Delete it, after `Enter`; the next file shows |
+| `Esc`, `Enter` | Back to the list, the file last shown selected |
 
-An HTML page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed. `Esc` in the page goes back to the list, unless the page uses that key itself; a click on the name under it does too.
+- **An image** also zooms to the pointer with the wheel or a pinch, up to 1600%. A double click goes from the whole image to its real size (`1`) and back; a drag moves a zoomed image.
+- **An HTML page** shows as wide as the window, or at the width of a desktop (1440 pixels), a tablet (820) or a phone (390), chosen in the bar. It takes the keys: from inside it, `Esc` goes back to the list, `Alt+←` `Alt+→` change file, and `Ctrl` with the wheel, `+`, `-` or `0` zooms, unless the page uses that key itself. The page runs apart from kindric: it loads the files of its own folder (its styles, scripts, images), reaches neither the network nor kindric, and keeps nothing once closed.
+- **A PDF** shows in the reader of the system's web engine, with its own zoom and search. Once clicked, it takes the keys: use the buttons of the bar. Its links do nothing there: open it with the system's app (`o`) to follow them.
+- **A text** (notes, code, a patch) is read as it is written, up to 1 MB: a patch with the colors of its changes, Markdown with its titles and code marked. `↑` `↓` `PageUp` `PageDown` `Space` `Home` `End` scroll.
 
 In the list, an HTML page's thumbnail is the page itself, shrunk, without its scripts: a page drawn only by its scripts shows little there.
 

@@ -1809,9 +1809,7 @@ struct ArtifactFile {
     name: String,
     /// Seconds since 1970.
     modified: u64,
-    image: bool,
-    /// An HTML file, shown by kindric itself (`artifact_page`).
-    page: bool,
+    shown: artifacts::Shown,
     /// Kept by a session since the window was last opened.
     new: bool,
 }
@@ -1877,8 +1875,7 @@ fn artifacts_view(shared: State<'_, Shared>, project: Option<String>, closed: Op
                 .map(|file| ArtifactFile {
                     name: file.name.clone(),
                     modified: file.modified,
-                    image: images::is_image_name(&file.name),
-                    page: page_edit::is_page_name(&file.name),
+                    shown: artifacts::shown_as(&file.name),
                     new: unseen.iter().any(|kept| kept.group == file.group && kept.name == file.name),
                 })
                 .collect();
@@ -1952,6 +1949,12 @@ fn artifact_bytes(project: Option<String>, closed: Option<String>, group: Option
     std::fs::read(&path).map(Response::new).map_err(|error| format!("cannot read {name}: {error}"))
 }
 
+/// A kept text, for the viewer.
+#[tauri::command(async)]
+fn artifact_text(project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<String, String> {
+    artifacts::text_of(&artifacts::file_path(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)?)
+}
+
 /// The program that opens a file with its usual app, on each system.
 fn system_opener(path: &Path) -> std::process::Command {
     #[cfg(windows)]
@@ -1988,7 +1991,7 @@ fn open_artifact(project: Option<String>, closed: Option<String>, group: Option<
     Ok(())
 }
 
-/// The number of the folder of a kept HTML file: the `kdpage` protocol serves the page at
+/// The number of the folder of a kept HTML file or PDF: the `kdpage` protocol serves the page at
 /// `<number>/<name>`, to open it or to preview it, and nothing outside that folder.
 #[tauri::command(async)]
 fn artifact_page_folder(shared: State<'_, Shared>, project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<usize, String> {
@@ -2582,7 +2585,7 @@ fn wait_for_the_old_window() {
 /// WebView2 shows until the page is drawn.
 fn open_window(app: &tauri::App) -> tauri::Result<()> {
     for config in &app.config().app.windows {
-        let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
+        let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?.on_navigation(artifact_page::stays_in_kindric);
         #[cfg(windows)]
         let window = window.enable_clipboard_access();
         window.build()?;
@@ -2754,6 +2757,7 @@ fn main() -> ExitCode {
             remove_artifact_group,
             delete_artifact,
             artifact_bytes,
+            artifact_text,
             open_artifact,
             artifact_page_folder,
             open_trust,
