@@ -1712,6 +1712,109 @@ class ArtifactImageViewer(Journey):
         wait_until("the window closed", lambda: not dialog_open(driver, "artifacts"))
 
 
+# The two images compared: their names, the part of each in the middle of its half and their width.
+COMPARED = """return [...document.querySelectorAll('#artifacts.viewing .viewer-half')].map((half) => {
+  const image = half.querySelector('img')?.getBoundingClientRect(), stage = half.querySelector('.viewer-stage').getBoundingClientRect();
+  return image && { name: half.querySelector('.viewer-half-name').textContent, width: image.width, stage: [stage.width, stage.height],
+    x: (stage.left + stage.width / 2 - image.left) / image.width, y: (stage.top + stage.height / 2 - image.top) / image.height };
+});"""
+
+
+class ArtifactImagesCompared(Journey):
+    """Two kept images side by side (decision 837): a zoom and a drag in one move the other, the
+    steps change the right one and skip a text, and the left one is back alone."""
+
+    started = [("painter", "make touch:new.png touch:old.png touch:wide.png touch:notes.txt work:0")]
+    # The first two are the same picture, the second with twice the pixels.
+    IMAGES = {"new.png": (1600, 1200, (90, 160, 230)), "old.png": (3200, 2400, (230, 160, 90)), "wide.png": (3000, 600, (120, 200, 120))}
+
+    def compared(self, left: str, right: str) -> list[dict[str, Any]]:
+        def check() -> list[dict[str, Any]] | None:
+            halves = self.driver.script(COMPARED)
+            return halves if isinstance(halves, list) and all(halves) and [half["name"] for half in halves] == [left, right] else None
+
+        halves = wait_until(f"{left} beside {right}", check)
+        self.assertEqual(halves[0]["stage"], halves[1]["stage"], "two halves of the same size")
+        return halves
+
+    def same_part(self, halves: list[dict[str, Any]]) -> None:
+        left, right = halves
+        for what in ("x", "y"):
+            self.assertAlmostEqual(left[what], right[what], delta=0.002)
+        self.assertAlmostEqual(left["width"], right["width"], delta=1)
+
+    def alone(self, name: str) -> None:
+        wait_until(f"{name} alone", lambda: not self.driver.find_all("#artifacts .viewer-half") and (self.driver.script(VIEWER) or {}).get("alt") == name)
+
+    def test_two_images_side_by_side(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        wait_until("the files of the session", lambda: all(os.path.exists(os.path.join(PROJECT, name)) for name in (*self.IMAGES, "notes.txt")))
+        for name, (width, height, color) in self.IMAGES.items():
+            with open(os.path.join(PROJECT, name), "wb") as out:
+                out.write(png(width, height, color))
+        # The list is sorted by date, the newest first: new, notes, old, wide.
+        for name in ("wide.png", "old.png", "notes.txt", "new.png"):
+            mcp_call(session_id_of("painter"), "keep_artifact", {"path": name, "for": "user"})
+            time.sleep(1.1)
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("the four files", lambda: artifact_heads(driver) == ["unsorted · 4"])
+        driver.press(ENTER)
+        self.alone("new.png")
+
+        driver.press("c")
+        whole = self.compared("new.png", "old.png")
+        self.same_part(whole)
+        self.assertLessEqual(whole[0]["width"], whole[0]["stage"][0] + 1)
+
+        # The real size of the right one, then a drag in the left one.
+        driver.press("1")
+        wait_until("both larger", lambda: self.compared("new.png", "old.png")[1]["width"] > 3199)
+        before = self.compared("new.png", "old.png")
+        self.same_part(before)
+        driver.drag_by(driver.find_all("#artifacts .viewer-half .viewer-stage")[0], 80, 50)
+        dragged = self.compared("new.png", "old.png")
+        self.same_part(dragged)
+        self.assertAlmostEqual(dragged[1]["x"], before[1]["x"] - 80 / 3200, delta=0.001)
+        time.sleep(0.5)  # the screen follows the page by a frame or two
+        driver.screenshot(os.path.join(OUT, "ArtifactImagesCompared-zoomed.png"))
+
+        # The next image takes the zoom; the steps never go to the text nor to the image kept.
+        driver.press(ARROW_RIGHT)
+        wide = self.compared("new.png", "wide.png")
+        self.assertAlmostEqual(wide[0]["width"], 3200, delta=1)
+        self.assertGreater(wide[1]["width"], wide[1]["stage"][0] * 2)
+        driver.press("0")
+        wait_until("both whole", lambda: all(half["width"] <= half["stage"][0] + 1 for half in self.compared("new.png", "wide.png")))
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactImagesCompared-whole.png"))
+        driver.press(ARROW_LEFT)
+        self.compared("new.png", "old.png")
+        driver.press(ARROW_LEFT)
+        time.sleep(0.5)
+        self.compared("new.png", "old.png")
+
+        # Deleted: the next image comes beside the one kept.
+        driver.press(DELETE)
+        wait_until("the question before deleting", lambda: "old.png" in driver.text(driver.find("#artifacts .viewer-panel .artifact-confirm")))
+        driver.press(ENTER)
+        self.compared("new.png", "wide.png")
+
+        driver.press(ESCAPE)
+        self.alone("new.png")
+        # A text of the strip ends the comparison.
+        driver.press("c")
+        self.compared("new.png", "wide.png")
+        driver.click(driver.find_all("#artifacts .viewer-thumb")[1])
+        wait_until("the text", lambda: driver.find_all("#artifacts .viewer-text"))
+        driver.press("c")
+        self.assertEqual(driver.find_all("#artifacts .viewer-half"), [])
+        driver.press(ESCAPE)
+        wait_until("back to the list", lambda: not driver.script("return document.querySelector('#artifacts.viewing');"))
+        driver.press(ESCAPE)
+        wait_until("the window closed", lambda: not dialog_open(driver, "artifacts"))
+
+
 # A kept page, its style and its script: the script writes what the page could reach.
 PAGE_FILES = {
     "page.html": """<!DOCTYPE html>
@@ -3314,6 +3417,9 @@ class AccountAddedThenRemoved(Journey):
     def account_names(self) -> list[str]:
         return texts(self.driver, "#settings li.account .account-name")
 
+    def account_states(self) -> list[str]:
+        return texts(self.driver, "#settings li.account .account-state")
+
     def test_add_log_in_remove(self) -> None:
         driver = self.driver
         driver.press(CONTROL, ",")
@@ -3326,7 +3432,9 @@ class AccountAddedThenRemoved(Journey):
         if dialog_open(driver, "helper"):
             driver.click(driver.find("#helper-done"))
         wait_until("the login window closed", lambda: not dialog_open(driver, "helper"))
-        wait_until("extra listed", lambda: "extra" in self.account_names() or None)
+        # The list is drawn again after the login: a click before that can fall on a button replaced.
+        wait_until("extra logged in", lambda: self.account_states() == ["logged in"] * 2 or None)
+        self.assertIn("extra", self.account_names())
         self.assertIn("extra", accounts("list"))
 
         found = driver.script("""const row = [...document.querySelectorAll('#settings li.account')].find((item) => item.querySelector('.account-name').textContent === 'extra');

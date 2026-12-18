@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LARGEST_SCALE, fitView, isFitted, nearestShown, pageBox, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
+import { LARGEST_SCALE, fitView, isFitted, matched, nearestShown, pageBox, panned, resized, toggled, wheelFactor, zoomTo } from "./artifact-zoom.js";
 
 const stage = { width: 1000, height: 500 };
 const wide = { width: 2000, height: 500 };
@@ -57,6 +57,25 @@ test("a window resized keeps a whole image whole, and the middle of a zoomed one
   assert.equal(after.scale, 1);
   assert.deepEqual([800 - after.x, 450 - after.y], [500 - view.x, 250 - view.y]);
   assert.ok(!isFitted(after, image, larger));
+});
+
+test("an image beside another shows the same part of it, at the same size on the screen", () => {
+  const half = { width: 500, height: 500 };
+  const image = { width: 1000, height: 1000 };
+  const view = zoomTo(fitView(image, half), 2, { x: 100, y: 400 }, image, half);
+  assert.deepEqual(matched(view, image, half, image, half), view);
+  // The same picture with twice the pixels.
+  assert.deepEqual(matched(view, image, half, { width: 2000, height: 2000 }, half), { ...view, scale: 1 });
+});
+
+test("an image beside another stays whole with it, and keeps its own edges", () => {
+  const half = { width: 500, height: 500 };
+  const flat = { width: 1000, height: 250 };
+  const tall = { width: 250, height: 1000 };
+  assert.deepEqual(matched(fitView(flat, half), flat, half, tall, half), fitView(tall, half));
+  // The flat image at its left edge: the tall one, not as wide as its half, stays centred.
+  const left = panned(zoomTo(fitView(flat, half), 1, { x: 0, y: 0 }, flat, half), 9999, 0, flat, half);
+  assert.deepEqual(matched(left, flat, half, tall, half), { scale: 1, x: 125, y: -250 });
 });
 
 test("the wheel zooms in upwards and out downwards, by the same amount", () => {

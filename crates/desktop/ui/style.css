@@ -1443,7 +1443,7 @@ input:focus, select:focus {
   gap: 6px;
 }
 
-.viewer-controls[hidden], .viewer-copy[hidden] {
+.viewer-controls[hidden], .viewer-button[hidden] {
   display: none;
 }
 
@@ -1464,7 +1464,7 @@ input:focus, select:focus {
   cursor: pointer;
 }
 
-.viewer-width.selected {
+.viewer-width.selected, .viewer-compare-button.selected {
   border-color: var(--active);
   color: var(--text-strong);
 }
@@ -1474,7 +1474,7 @@ input:focus, select:focus {
   min-width: calc(6ch + 22px);
 }
 
-.viewer-button:hover, .viewer-step:hover:enabled {
+.viewer-button:hover:enabled, .viewer-step:hover:enabled {
   border-color: var(--active);
   color: var(--text-strong);
 }
@@ -1583,6 +1583,42 @@ input:focus, select:focus {
   transform-origin: 0 0;
 }
 
+/* Two images compared (artifact-compare.js), in two halves of the same size. */
+.viewer-compare {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.viewer-half {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewer-half + .viewer-half {
+  border-left: var(--stroke) solid var(--line);
+}
+
+.viewer-half-name {
+  flex: none;
+  margin: 0;
+  padding: 4px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.viewer-half .viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
 .viewer-unread {
   text-align: center;
   margin-top: 20vh;
@@ -1600,7 +1636,7 @@ input:focus, select:focus {
   cursor: pointer;
 }
 
-.viewer-step:disabled {
+.viewer-step:disabled, .viewer-button:disabled {
   opacity: 0.25;
   cursor: default;
 }
@@ -1656,9 +1692,14 @@ input:focus, select:focus {
   opacity: 1;
 }
 
-.viewer-thumb.selected {
+.viewer-thumb.selected, .viewer-thumb.kept {
   border-color: var(--active);
   opacity: 1;
+}
+
+/* The image kept on the left: the other end of the comparison is the file chosen. */
+.viewer-thumb.kept {
+  border-style: dashed;
 }
 
 /* A page's preview, as in the list (below) but shrunk to the 72 of the strip. */
