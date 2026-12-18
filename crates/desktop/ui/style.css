@@ -1368,7 +1368,7 @@ input:focus, select:focus {
   width: min(760px, 90vw);
 }
 
-/* An image covers the whole window (artifact-viewer.js): its bar, the image, the strip of the others. */
+/* A file covers the whole window (artifact-viewer.js): its bar, the file, the strip of the others. */
 #artifacts.viewing {
   width: 100vw;
   height: 100vh;
@@ -1436,6 +1436,17 @@ input:focus, select:focus {
   color: var(--muted);
 }
 
+.viewer-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.viewer-controls[hidden], .viewer-copy[hidden] {
+  display: none;
+}
+
 .viewer-gap {
   flex: none;
   width: 10px;
@@ -1453,25 +1464,104 @@ input:focus, select:focus {
   cursor: pointer;
 }
 
+.viewer-width.selected {
+  border-color: var(--active);
+  color: var(--text-strong);
+}
+
 /* Wide enough for "copied": the bar does not move. */
 .viewer-copy {
   min-width: calc(6ch + 22px);
 }
 
-.viewer-button:hover, .viewer-step:hover {
+.viewer-button:hover, .viewer-step:hover:enabled {
   border-color: var(--active);
   color: var(--text-strong);
 }
 
+/* The two steps stand beside the file, never over the edge of a page or its scrollbar. */
 .viewer-middle {
   position: relative;
   flex: 1;
   min-height: 0;
+  display: flex;
+}
+
+.viewer-content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.viewer-stage, .viewer-frame, .viewer-text {
+  position: absolute;
+  inset: 0;
+}
+
+.viewer-frame {
+  overflow: auto hidden;
+}
+
+/* The room the page takes once drawn at its scale: the frame itself keeps its own size. */
+.viewer-frame-box {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* White below a page that sets no background, as in a browser: kindric's dark scheme would go
+   into the frame and paint it black. */
+.viewer-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  color-scheme: light;
+  background: #ffffff;
+  transform-origin: 0 0;
+}
+
+.viewer-text {
+  overflow: auto;
+  outline: none;
+  font-family: var(--font);
+  line-height: 1.5;
+  color: var(--terminal-text);
+  background: var(--terminal);
+}
+
+.viewer-lines {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  padding: 16px 24px 40px;
+  white-space: pre;
+  user-select: text;
+}
+
+.viewer-lines.wrapped {
+  width: auto;
+  min-width: 0;
+  max-width: calc(100ch + 48px);
+  margin: 0 auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-title {
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.note-code {
+  color: var(--muted);
+}
+
+.note-quote {
+  color: var(--faint-text);
 }
 
 .viewer-stage {
-  position: absolute;
-  inset: 0;
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -1499,33 +1589,23 @@ input:focus, select:focus {
 }
 
 .viewer-step {
-  position: absolute;
-  top: 50%;
-  translate: 0 -50%;
-  width: 36px;
-  height: 56px;
-  border: var(--stroke) solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--raised);
-  color: var(--text);
+  flex: 0 0 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
   font: inherit;
   font-size: 20px;
   cursor: pointer;
 }
 
-.viewer-step[hidden] {
-  display: none;
+.viewer-step:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
-.viewer-previous {
-  left: 12px;
-}
-
-.viewer-next {
-  right: 12px;
-}
-
-/* Where to move the image, or whether to delete it: asked over the image, which stays in view. */
+/* Where to move the file, or whether to delete it: asked over the file, which stays in view. */
 .viewer-panel {
   position: absolute;
   left: 50%;
@@ -1563,6 +1643,11 @@ input:focus, select:focus {
   border: var(--stroke) solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 9px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
   opacity: 0.6;
   cursor: pointer;
 }
@@ -1576,16 +1661,20 @@ input:focus, select:focus {
   opacity: 1;
 }
 
+/* A page's preview, as in the list (below) but shrunk to the 72 of the strip. */
+.viewer-thumb {
+  position: relative;
+}
+
+.viewer-thumb iframe.artifact-preview {
+  transform: scale(0.05625);
+}
+
 .viewer-thumb img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-/* A kept HTML file takes nearly the whole window. */
-#artifacts.showing-page {
-  width: 94vw;
 }
 
 .artifacts-head {
@@ -1718,7 +1807,7 @@ input:focus, select:focus {
   background: #ffffff;
 }
 
-.artifact-thumb iframe.artifact-preview {
+.artifact-preview {
   position: absolute;
   top: 0;
   left: 0;
@@ -1728,6 +1817,7 @@ input:focus, select:focus {
   transform: scale(0.0375);
   transform-origin: 0 0;
   pointer-events: none;
+  color-scheme: light;
   background: #ffffff;
 }
 
@@ -1760,17 +1850,7 @@ input:focus, select:focus {
   background: var(--active);
 }
 
-/* White below a page that sets no background, as in a browser. */
-.artifact-view iframe.artifact-page {
-  display: block;
-  width: 100%;
-  height: 78vh;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #ffffff;
-}
-
-.artifact-caption, .artifact-confirm {
+.artifact-confirm {
   margin: 8px 0 0;
   overflow-wrap: anywhere;
 }
@@ -5028,7 +5108,7 @@ span.groups-blocked {
 .page-edit-modes .page-edit-on { background: var(--active); border-color: var(--active); color: var(--on-active); font-weight: 700; }
 .page-edit-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 12px; }
 /* White below a page that sets no background, as in a browser. */
-.page-edit-frame { width: 100%; height: 100%; box-sizing: border-box; border: var(--stroke) solid var(--line); background: #ffffff; }
+.page-edit-frame { width: 100%; height: 100%; box-sizing: border-box; border: var(--stroke) solid var(--line); color-scheme: light; background: #ffffff; }
 .page-edit-panel { display: flex; flex-direction: column; gap: 10px; min-height: 0; font-size: 12px; }
 .page-edit-chosen { display: grid; gap: 6px; align-content: start; overflow-y: auto; flex: 0 1 auto; min-height: 60px; padding: 2px 12px 2px 2px; }
 .page-edit-empty, .page-edit-notice { margin: 0; color: var(--faint-text); }

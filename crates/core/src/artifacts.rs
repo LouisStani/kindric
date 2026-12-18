@@ -13,7 +13,7 @@ use kindric_accounts::files::write_atomic;
 use kindric_accounts::paths::CLOSED_ARTIFACTS_DIR;
 use serde::{Deserialize, Serialize};
 
-use crate::origins;
+use crate::{images, origins, page_edit};
 
 /// The folder of the sessions of no project.
 pub const OTHER: &str = "other";
@@ -45,6 +45,57 @@ impl Kind {
             Self::Claude => "claude",
         }
     }
+}
+
+/// How kindric's window shows a kept file, from its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shown {
+    Image,
+    /// An HTML file, in a frame of its own.
+    Page,
+    Pdf,
+    Text,
+    /// Not by kindric: only the system's app opens it.
+    Other,
+}
+
+/// The ends of the names read as text.
+const TEXT_EXTENSIONS: [&str; 52] = [
+    "txt", "md", "markdown", "log", "patch", "diff", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "conf", "cfg", "xml", "css",
+    "scss", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "astro", "rs", "go", "py", "rb", "php", "java", "kt", "swift", "c", "h", "cpp", "hpp",
+    "cs", "asm", "s", "lua", "sql", "sh", "bash", "zsh", "fish", "ps1", "bat", "tex", "qml",
+];
+/// The names without an end read as text.
+const TEXT_NAMES: [&str; 5] = ["makefile", "dockerfile", "license", "readme", "justfile"];
+/// A larger text is left to the system's app: the window draws every line.
+const LARGEST_TEXT: u64 = 1024 * 1024;
+
+pub fn shown_as(name: &str) -> Shown {
+    if images::is_image_name(name) {
+        return Shown::Image;
+    }
+    if page_edit::is_page_name(name) {
+        return Shown::Page;
+    }
+    let lower = name.to_lowercase();
+    match lower.rsplit_once('.') {
+        Some((_, "pdf")) => Shown::Pdf,
+        Some((_, extension)) if TEXT_EXTENSIONS.contains(&extension) => Shown::Text,
+        None if TEXT_NAMES.contains(&lower.as_str()) => Shown::Text,
+        _ => Shown::Other,
+    }
+}
+
+/// The text of the kept file at `path`, or why the window cannot show it.
+pub fn text_of(path: &Path) -> Result<String, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let size = fs::metadata(path).map_err(|error| format!("cannot read {name}: {error}"))?.len();
+    if size > LARGEST_TEXT {
+        return Err(format!("{name} is too large to read here ({} KiB, {} at most): open it with the system's app", size / 1024, LARGEST_TEXT / 1024));
+    }
+    let bytes = fs::read(path).map_err(|error| format!("cannot read {name}: {error}"))?;
+    String::from_utf8(bytes).map_err(|_| format!("{name} is not UTF-8 text: open it with the system's app"))
 }
 
 /// The folder of a project: its whole path, each character other than a letter, a digit or `-`
@@ -433,6 +484,40 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn a_name_tells_how_the_window_shows_the_file() {
+        for (name, shown) in [
+            ("shot.PNG", Shown::Image),
+            ("report.html", Shown::Page),
+            ("cv.PDF", Shown::Pdf),
+            ("notes.md", Shown::Text),
+            ("fix.patch", Shown::Text),
+            ("Makefile", Shown::Text),
+            ("clip.mp4", Shown::Other),
+            ("plan.kdoc", Shown::Other),
+            ("pdf", Shown::Other),
+            ("makefile.old", Shown::Other),
+        ] {
+            assert_eq!(shown_as(name), shown, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_text_of_a_readable_size_is_read() {
+        let root = scratch("text");
+        let file = |name: &str, bytes: &[u8]| {
+            let path = root.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert_eq!(text_of(&file("a.txt", "é\n".as_bytes())).unwrap(), "é\n");
+        assert!(text_of(&file("latin.txt", b"\xe9")).unwrap_err().contains("not UTF-8"));
+        let large = usize::try_from(LARGEST_TEXT).unwrap() + 1;
+        assert!(text_of(&file("large.log", &vec![b'a'; large])).unwrap_err().contains("too large"));
+        assert!(text_of(&root.join("gone.txt")).unwrap_err().contains("gone.txt"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
