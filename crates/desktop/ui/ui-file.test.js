@@ -22,8 +22,8 @@ test("every piece gets its place, and only hidden ones are taken out", () => {
   ui.zones.bar.brand.order = -1;
   const rules = rulesOf(ui);
   assert.match(rules, /^#overview-tab \{ display: none !important; \}$/m);
-  assert.match(rules, /^#brand \{ order: -1 !important; \}$/m);
-  assert.match(rules, /^#tabs \{ order: 2 !important; \}$/m);
+  assert.match(rules, /^#bar-head \{ order: -1 !important; \}$/m);
+  assert.match(rules, /^#project-place \{ order: 3 !important; \}$/m);
   assert.equal(rules.match(/display: none/g).length, 1);
 });
 

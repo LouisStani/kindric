@@ -1528,6 +1528,17 @@ fn set_theme(shared: State<'_, Shared>, name: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The column of sessions hidden or shown, saved before it counts.
+#[tauri::command]
+fn set_bar_folded(shared: State<'_, Shared>, folded: bool) -> Result<(), String> {
+    let path = shared.settings_file.as_ref()?;
+    let mut settings = shared.settings.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = Settings { bar_folded: folded, ..settings.clone() };
+    store::save(path, &next).map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+    *settings = next;
+    Ok(())
+}
+
 /// The terminals are on `background`, those of each project on its own: Claude Code's themes
 /// follow, so the sessions that use them draw for that background (see `claude_theme`).
 #[tauri::command]
@@ -2798,6 +2809,7 @@ fn main() -> ExitCode {
             memory_warning,
             set_memory_warning,
             set_key,
+            set_bar_folded,
             set_stats_isolated,
             stats,
             save_recap,

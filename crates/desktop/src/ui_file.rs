@@ -199,21 +199,21 @@ mod tests {
     #[test]
     fn without_the_file_the_bar_is_as_it_was() {
         let ui = parse("{}").unwrap();
-        assert_eq!(ui.zones["bar"].len(), 7);
-        assert_eq!(piece(&ui, "overview"), (true, 1));
-        assert_eq!(piece(&ui, "brand"), (true, 4));
-        assert_eq!(piece(&ui, "workflows"), (true, 4));
-        assert_eq!(piece(&ui, "update"), (true, 5));
-        assert_eq!(piece(&ui, "status"), (true, 100));
-        assert_eq!(ui.piece("bar", "tabs").unwrap().selector, "#tabs");
+        assert_eq!(ui.zones["bar"].len(), 9);
+        assert_eq!(piece(&ui, "overview"), (true, 2));
+        assert_eq!(piece(&ui, "brand"), (true, 1));
+        assert_eq!(piece(&ui, "workflows"), (true, 6));
+        assert_eq!(piece(&ui, "update"), (true, 7));
+        assert_eq!(piece(&ui, "status"), (true, 8));
+        assert_eq!(ui.piece("bar", "tabs").unwrap().selector, "#project-place");
     }
 
     #[test]
     fn a_piece_is_hidden_or_moved_and_the_others_keep_their_place() {
         let ui = parse(r#"{"bar": {"overview": {"shown": false}, "brand": {"order": -1}}}"#).unwrap();
-        assert_eq!(piece(&ui, "overview"), (false, 1));
+        assert_eq!(piece(&ui, "overview"), (false, 2));
         assert_eq!(piece(&ui, "brand"), (true, -1));
-        assert_eq!(piece(&ui, "tabs"), (true, 2));
+        assert_eq!(piece(&ui, "tabs"), (true, 3));
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
         let zone = parse(r#"{"top": {}}"#).unwrap_err();
         assert!(zone.contains("\"top\"") && zone.contains("known: ") && zone.contains(" bar,"), "{zone}");
         let name = parse(r#"{"bar": {"overveiw": {"shown": false}}}"#).unwrap_err();
-        assert!(name.contains("\"overveiw\"") && name.contains("overview, tabs, chips, brand, workflows, update, status"), "{name}");
+        assert!(name.contains("\"overveiw\"") && name.contains("brand, overview, tabs, find, chips, workflows, update, status, foot"), "{name}");
         let option = parse(r#"{"bar": {"tabs": {"hidden": true}}}"#).unwrap_err();
         assert!(option.contains("\"hidden\"") && option.contains("shown, order"), "{option}");
     }

@@ -44,12 +44,12 @@ Each tab is a project: a folder, and the sessions working in it, on any account.
 - The first tab, **other**, holds the sessions of no project. It always stays.
 - `Ctrl+Shift+T` adds a project. `Ctrl+Shift+X` removes the project of the visible tab; its sessions keep running.
 - Each tab has its own panes. Sessions in hidden tabs stay attached.
-- A tab with a session waiting for you carries a dot: `?` when one asks you something, before anything else.
+- The project shown is named at the top of the sessions, in the left column. A click on it lists the projects: each with how many of its sessions wait for you (`?` when one asks you something, before anything else) and how many work. Drag one to change its place.
 - The app starts again on the tab you left. At its first visit, each tab opens the session of its active pane again, in a single pane (splits are not kept).
 
 ## Control center
 
-Tab **0**, `Ctrl+Shift+0`, is the page the app opens on. It shows the sessions of the bar, of every project, without opening any of them. A paused session is not on it: find it with `Ctrl+P`.
+**overview**, at the top of the left column (`Ctrl+Shift+0`), is the page the app opens on. It shows the sessions of the bar, of every project, without opening any of them. A paused session is not on it: find it with `Ctrl+P`.
 
 - On the left, **all**, then each project with a dot per session and the number that need you. Below, each account with where its model comes from (`claude`, `openrouter qwen/qwen3-coder`, `codex`…), its 5 h and 7 day limits and when the 5 h window starts again; a frame marks one past 80%. An account whose model does not come from a Claude subscription has no such limits. A Codex account has those of its ChatGPT plan, a bar each (`5h`, `7d`, `30d`…), read once a minute while its daemon runs; with an API key, it has none.
 - **all** lists the sessions that need you first, whatever their project, then a group per project. A project's name opens it.
@@ -66,7 +66,11 @@ Tab **0**, `Ctrl+Shift+0`, is the page the app opens on. It shows the sessions o
 
 ## The session bar
 
-The bar at the top shows the sessions of the visible project as chips. Sessions that need you come first:
+The column on the left shows the sessions of the visible project, a chip each. From top to bottom: **overview** with how many sessions need you, the project shown, **find a session** and the button that starts one, the sessions, and the buttons of usage, stats, agents, workflows, the atlas and the settings. On the overview, the column keeps the sessions of the project you left.
+
+`Ctrl+Shift+S`, or the button beside the app's name, hides the column, and shows it again; the choice is kept in `settings.json`. A window narrower than 900 px hides it by itself. While it is hidden, a red dot on the button at the top left says that a session needs you or that something went wrong.
+
+Sessions that need you come first:
 
 1. a question: a permission or a question of Claude Code on its screen, or a `kindric ask`
 2. unread messages
@@ -78,18 +82,18 @@ The bar at the top shows the sessions of the visible project as chips. Sessions 
 
 | Mark | State |
 | --- | --- |
-| `?` (amber) | asks you something: answer it in the session or in the control center |
+| `?` (red) | asks you something: answer it in the session or in the control center |
 | filled dot | waiting for you |
 | half dot | Claude is working |
 | ✓ | finished a turn while you were not looking (never while it asks) |
 | empty ring | paused (no process; opening it wakes it up) |
 | dashed ring | interactive session in another terminal |
 
-A chip shows the state, a short name and the unread count. Hovering it shows Claude Code's full name, the account, the directory, the id and the session's progress line.
+A chip shows the state, a short name, the unread count and how long ago the session last did something; under them, its account and what it does, or what it asks you. Under the pointer, its number is its key with `Alt`. Hovering it shows also Claude Code's full name, the account, the directory, the id and the session's progress line.
 
-The **progress line** is what a background session last said it is doing. Claude Code writes it in `jobs/<id>/state.json` (or, once the session stopped, the last such line of `jobs/<id>/timeline.jsonl`). These files are not documented, so the line may disappear with a Claude Code update. It also shows in the pane head and in `Ctrl+P`.
+The **progress line** is what a background session last said it is doing. Claude Code writes it in `jobs/<id>/state.json` (or, once the session stopped, the last such line of `jobs/<id>/timeline.jsonl`). These files are not documented, so the line may disappear with a Claude Code update. It also shows on the chip, in the pane head and in `Ctrl+P`.
 
-Chips that do not fit are counted in a **+N** chip that opens `Ctrl+P`. A notice shows under the right end of the bar for a few seconds. Errors, and a login to renew, stay in the bar as long as they last, cut short; hover to read all of it.
+The column scrolls when it is full. Paused sessions are not in it: **paused · N**, under the others, opens `Ctrl+P`. A notice shows at the top right of the window for a few seconds. Errors, and a login to renew, stay at the bottom of the column as long as they last, cut after a few lines; hover to read all of it.
 
 Clicking a chip opens the session in the active pane of its project's tab, moving there if needed. Until the session first prints (about a quarter of a second, the time `claude attach` takes), the pane shows, dimmed, the last screen it had in this window at the same width; otherwise it says "connecting to <name>…".
 
@@ -98,7 +102,7 @@ Clicking a chip opens the session in the active pane of its project's tab, movin
 - `Ctrl+Shift+D` splits the active pane: side by side if it is wider than tall, one above the other otherwise.
 - `Ctrl+Shift+W` closes the pane. The session keeps running.
 - Separators can be dragged.
-- The head of a pane names its session and its account, then its progress line, the number of files it changed (a click opens [Changed files](#changed-files)) and, while you are [away](#away), until when.
+- The head of a pane names its project, its session and its account, then its progress line, the number of files it changed (a click opens [Changed files](#changed-files)) and, while you are [away](#away), until when.
 - When the last turn of a session cites image files (`.png`, `.jpg`, `.gif`, `.webp`), its pane shows them in a band, up to 6. kindric reads them in the session's transcript, a file Claude Code does not document: if its layout changes, the band stays empty.
 - When Claude Code finishes a turn in a session you are not looking at, its chip gets a ✓ and its pane a green border and a **done** mark, until you look at it.
 - `Ctrl+Shift+C` copies the selection, `Ctrl+Shift+V` pastes text. `Ctrl+C` and `Ctrl+V` still go to Claude Code, which interrupts with the first and pastes an image with the second. On Windows they work as in Windows Terminal: `Ctrl+C` copies when text is selected, else interrupts; `Ctrl+V` pastes text, else the image.
@@ -315,6 +319,7 @@ A project's column also shows the agents put by hand or by a session in its fold
 | `F5` | Groups and projects: what kindric gives a session |
 | `F6` | Agents: where each goes, and write them |
 | `F7` | [Workflows](workflows.md): blueprints, runs going, the last 30 days |
+| `Ctrl+Shift+S` | Hide the column of sessions, or show it |
 | `Ctrl+,` | Settings: accounts, memory, sessions, shortcuts |
 | `Ctrl+Shift+E` | Next theme |
 | `Ctrl+Alt+E` | Next theme of this project, then kindric's again |
@@ -366,22 +371,26 @@ A `ui.json` in kindric's data folder (see [Files kept by the app](#files-kept-by
 {
   "bar": {
     "overview": {"shown": false},
-    "brand": {"order": 0}
+    "foot": {"order": 0}
   }
 }
 ```
 
-This takes the overview's button out of the bar and puts the app's name first. The overview is still there: `Ctrl+Shift+0` shows it.
+This takes the overview's line out of the bar and puts the buttons of its foot at the top. The overview is still there: `Ctrl+Shift+0` shows it.
 
-The file names a zone, then its pieces. The zones are `bar` (the top bar), `overview` (the overview page), `overview-head` (its head: title, limits, projects, what it counts, buttons), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a tab and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
+The file names a zone, then its pieces. The zones are `bar` (the column of sessions), `overview` (the overview page), `overview-head` (its head: title, limits, projects, what it counts, buttons), `overview-row` (the row of a session), `pane` (each terminal's pane), `pane-head` (the line above a terminal), `bar-tab` and `bar-chip` (what a project of the menu and a session's chip show), `welcome` and `quick` (the screens to get started and to start a session), `tip` (the box over a chip), and in the windows `windows` (their titles and lines of keys), `settings` (its categories), `groups` (the views of the groups' page) and `atlas` (its cartouche and legend). A category of the settings or a view of the groups' page that is hidden is skipped by Up and Down, and by `F5`. The accounts of the settings, where a login is renewed, the window of `ui.js` and the lines where a window writes its errors are not pieces. The pieces of the bar, in the order they show without the file:
 
 | Piece | What it is | Default order | Can hide |
 | --- | --- | --- | --- |
-| `overview` | The **0 overview** button, with the number of sessions that need you | 1 | yes |
-| `tabs` | The tabs of the projects, and **other** | 2 | yes |
-| `chips` | The sessions of the tab you are in | 3 | yes |
-| `brand` | The app's name, where errors also show | 4 | yes |
-| `status` | The notices and errors of the app | 100 | no |
+| `brand` | The app's name, and the button that hides the column | 1 | yes |
+| `overview` | The **overview** line, with the number of sessions that need you | 2 | yes |
+| `tabs` | The project shown, and the menu that chooses another | 3 | yes |
+| `find` | **find a session**, and the button that starts one | 4 | yes |
+| `chips` | The sessions of the project shown | 5 | yes |
+| `workflows` | How many workflows run, while some do | 6 | yes |
+| `update` | The `↑ N` badge, when there is an update | 7 | yes |
+| `status` | The notices and errors of the app | 8 | no |
+| `foot` | The buttons of usage, stats, agents, workflows, atlas and settings | 9 | yes |
 
 Each piece takes:
 
@@ -399,13 +408,13 @@ This takes the account out of each row, hides the accounts' limits from the head
 
 The whole list, every piece of every zone with what it takes, is in the skill `kindric-ui` (below), written from the same list kindric checks the file with.
 
-A piece that tells you something waits for you or went wrong (`status`, the dots of tabs and chips, the overview's count and its sessions with their questions) can move but never hide: an agent writes `ui.json` without you seeing it, and a hidden question would leave a session waiting unseen. A file that hides one is refused. The questions and permissions of a session, and the dot of its row, are not pieces at all. Only an approved [`ui.js`](#adding-to-the-page) can change them.
+A piece that tells you something waits for you or went wrong (`status`, the dots of projects and chips, the overview's count and its sessions with their questions) can move but never hide: an agent writes `ui.json` without you seeing it, and a hidden question would leave a session waiting unseen. A file that hides one is refused. The questions and permissions of a session, and the dot of its row, are not pieces at all. Only an approved [`ui.js`](#adding-to-the-page) can change them.
 
 A piece you do not name keeps its default. Remove a line, or the whole file, to get the default back. kindric turns the file into style rules, so the pieces drawn again later follow it too.
 
 Agents learn all this from the skill `kindric-ui`, which kindric writes at each start in `~/.claude/skills/kindric-ui/` (Claude Code) and `~/.agents/skills/kindric-ui/` (Codex, and OpenCode, whose code reads that folder too). It gives the path of `ui.json` on this computer and the pieces of this version, taken from the same list kindric checks the file with. A `kindric-ui` folder that kindric did not write is left as it is, and kindric says so at start.
 
-A file kindric cannot read changes nothing: the page stays as it was, and a notice under the bar says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: overview, tabs, chips, brand)`). When the file is taken, the notice says `ui.json applied`.
+A file kindric cannot read changes nothing: the page stays as it was, and a notice at the top right says what is wrong and lists the names it knows (`ui.json: unknown piece of bar "overveiw" (known: brand, overview, tabs, find, chips, workflows, update, status, foot)`). When the file is taken, the notice says `ui.json applied`.
 
 ### Adding to the page
 
@@ -413,7 +422,7 @@ What `ui.json` cannot do goes in a `ui.js` next to it: a JavaScript module that 
 
 kindric never runs a `ui.js` you have not seen. When the file appears or changes, a window shows its text: **run it** runs this version, **not now** leaves it until the file changes again (Escape too). kindric keeps the version you approved in `ui-approved.js` and runs that one at each start, as long as `ui.js` is there. A module cannot be taken back once it ran: a version approved while another one runs starts at kindric's next start, and a `ui.js` removed runs nothing from the next start. Removing it also takes its approval away: written again, even the same, it is shown first.
 
-The file is served alone (it cannot import other files) and has no network. Set styles with `element.style` or a `<style>` tag. If it fails to load, a notice under the bar says why. The skill `kindric-ui` tells agents the same.
+The file is served alone (it cannot import other files) and has no network. Set styles with `element.style` or a `<style>` tag. If it fails to load, a notice at the top right says why. The skill `kindric-ui` tells agents the same.
 
 This guards against a change you did not expect, not against a program that means harm: anything that can write `ui.js` can also write `ui-approved.js`, and a `ui.js` that already runs can approve the next one itself, as it reaches all of kindric.
 
