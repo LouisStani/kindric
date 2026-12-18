@@ -128,6 +128,12 @@ pub fn check_name(name: &str) -> Result<()> {
     if fine { Ok(()) } else { fail(format!("{name:?} cannot name an MCP server")) }
 }
 
+/// The name the server `registry` of the registry already has in the project `zone`, or in all
+/// sessions when it is none, if kindric added it.
+pub fn name_of(paths: &Paths, zone: Option<&str>, registry: &str) -> Result<Option<String>> {
+    Ok(read(paths, zone)?.added.into_iter().find(|(_, origin)| origin.registry == registry).map(|(name, _)| name))
+}
+
 /// Whether the server `registry` of the registry can go into the project `zone`, or into all
 /// sessions when it is none, as `name`: a name sessions can call, a project of the memory, no
 /// server of that name in its own `.mcp.json` (for all sessions: in a plugin of all sessions) nor

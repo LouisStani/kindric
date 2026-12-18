@@ -1,6 +1,7 @@
 //! Signing in to an MCP server that wants an account, as the MCP specification asks of a client
 //! (authorization, 2025-06-18): kindric reads where to sign in (RFC 9728, then RFC 8414 or OpenID
-//! discovery), registers itself as a client (RFC 7591), opens the sign-in page in the browser with
+//! discovery), says who it is with its public document (OAuth Client ID Metadata Document) or else
+//! registers itself as a client (RFC 7591), opens the sign-in page in the browser with
 //! PKCE (S256) and a `state`, takes the code back on this machine (`http://127.0.0.1:<port>`,
 //! RFC 8252), and trades it for tokens bound to the server (`resource`, RFC 8707). The tokens are
 //! kept by `secrets`, never in kindric's files; `Grant::fresh` renews the access token.
@@ -21,6 +22,10 @@ use crate::mcp_http::{ANSWER_LIMIT, SignInNeeded};
 /// The path the browser comes back to with the code.
 const CALLBACK: &str = "/callback";
 
+/// The public document that says who kindric is, and its client id where a server accepts such
+/// documents: `docs/oauth-client.json`, published by GitHub Pages.
+pub const CLIENT_DOCUMENT: &str = "https://lystriq.github.io/kindric/oauth-client.json";
+
 /// An access token this close to its end is renewed before use.
 const RENEW_BEFORE: i64 = 60;
 
@@ -35,7 +40,10 @@ pub struct Discovery {
     pub resource: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
-    pub registration_endpoint: String,
+    /// Where a client registers itself; none when the server does not let it.
+    pub registration_endpoint: Option<String>,
+    /// Whether the address of a public document can be the client id.
+    pub takes_documents: bool,
     /// What to ask for: the `scope` of `WWW-Authenticate`, else every scope the server lists.
     pub scope: Option<String>,
 }
@@ -89,12 +97,12 @@ fn parse_address(text: &str, what: &str) -> io::Result<Url> {
 fn json_of(mut response: ureq::http::Response<ureq::Body>, what: &str) -> io::Result<Value> {
     let status = response.status().as_u16();
     let body = response.body_mut().with_config().limit(ANSWER_LIMIT).read_to_string().map_err(|error| other(format!("{what} could not be read: {error}")))?;
-    let value: Value = serde_json::from_str(&body).map_err(|_| other(format!("{what} is not JSON (status {status})")))?;
+    let value = serde_json::from_str::<Value>(&body);
     if !(200..300).contains(&status) {
-        let why = value.get("error_description").or_else(|| value.get("error")).and_then(Value::as_str).unwrap_or("no reason given");
+        let why = value.as_ref().ok().and_then(|value| value.get("error_description").or_else(|| value.get("error"))).and_then(Value::as_str).unwrap_or("no reason given");
         return Err(other(format!("{what}: refused with {status}: {why}")));
     }
-    Ok(value)
+    value.map_err(|_| other(format!("{what} is not JSON (status {status})")))
 }
 
 /// The JSON document at `url`, or `None` when there is none there (any status but 2xx).
@@ -166,8 +174,9 @@ fn same_address(a: &str, b: &str) -> bool {
 
 /// Where to sign in to the MCP server at `server`, which answered `needed`: its protected resource
 /// metadata (where `WWW-Authenticate` says, else at its well-known place), then the metadata of its
-/// authorization server. A server that does not offer PKCE with S256, or does not let a client
-/// register itself, is refused: kindric cannot sign in to it safely or at all.
+/// authorization server. A server that does not offer PKCE with S256, or neither accepts a public
+/// document nor lets a client register itself, is refused: kindric cannot sign in to it safely or
+/// at all.
 pub fn discover(server: &str, needed: &SignInNeeded, timeout: Duration) -> io::Result<Discovery> {
     let address = parse_address(server, "server address")?;
     let agent = agent(timeout);
@@ -222,20 +231,45 @@ pub fn discover(server: &str, needed: &SignInNeeded, timeout: Duration) -> io::R
     }
     let authorization_endpoint = endpoint("authorization_endpoint")?.ok_or_else(|| other("its authorization server has no authorization endpoint"))?;
     let token_endpoint = endpoint("token_endpoint")?.ok_or_else(|| other("its authorization server has no token endpoint"))?;
-    let registration_endpoint = endpoint("registration_endpoint")?.ok_or_else(|| other("its authorization server does not let a client register itself: kindric cannot sign in to it yet"))?;
+    let registration_endpoint = endpoint("registration_endpoint")?;
+    let takes_documents = metadata.get("client_id_metadata_document_supported").and_then(Value::as_bool).unwrap_or(false);
+    if registration_endpoint.is_none() && !takes_documents {
+        return Err(other("it only lets in applications registered with it by hand, and kindric is not one: kindric cannot sign in to it"));
+    }
     let scope = challenge_part(challenge, "scope").or_else(|| (!listed_scopes.is_empty()).then_some(listed_scopes));
-    Ok(Discovery { resource, authorization_endpoint, token_endpoint, registration_endpoint, scope })
+    Ok(Discovery { resource, authorization_endpoint, token_endpoint, registration_endpoint, takes_documents, scope })
 }
 
-/// The client kindric registered with an authorization server.
+/// The client kindric is for an authorization server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Client {
     pub id: String,
     pub secret: Option<String>,
 }
 
-/// Registers kindric as a client of the authorization server, coming back to `redirect_uri`.
-pub fn register(discovery: &Discovery, redirect_uri: &str, timeout: Duration) -> io::Result<Client> {
+/// Who kindric is for the authorization server: its public document at `document` when the server
+/// accepts one and the document is there, else a client registered now.
+pub fn client(discovery: &Discovery, document: &str, redirect_uri: &str, timeout: Duration) -> io::Result<Client> {
+    if discovery.takes_documents {
+        match published(document, timeout) {
+            Ok(()) => return Ok(Client { id: document.to_string(), secret: None }),
+            Err(error) if discovery.registration_endpoint.is_none() => return Err(error),
+            Err(_) => {},
+        }
+    }
+    let endpoint = discovery.registration_endpoint.as_deref().ok_or_else(|| other("its authorization server does not let a client register itself"))?;
+    register(endpoint, redirect_uri, timeout)
+}
+
+/// Checks that kindric's document is at `address` and names itself so, as a server will.
+fn published(address: &str, timeout: Duration) -> io::Result<()> {
+    let found = document(&agent(timeout), &parse_address(address, "document of kindric")?, "the document of kindric")?;
+    let named = found.as_ref().and_then(|found| found.get("client_id")).and_then(Value::as_str);
+    if named == Some(address) { Ok(()) } else { Err(other(format!("the document that says who kindric is cannot be read at {address}: try again later"))) }
+}
+
+/// Registers kindric as a client at `endpoint`, coming back to `redirect_uri`.
+pub fn register(endpoint: &str, redirect_uri: &str, timeout: Duration) -> io::Result<Client> {
     let body = json!({
         "client_name": "kindric",
         "redirect_uris": [redirect_uri],
@@ -244,7 +278,7 @@ pub fn register(discovery: &Discovery, redirect_uri: &str, timeout: Duration) ->
         "token_endpoint_auth_method": "none",
     });
     let response = agent(timeout)
-        .post(&discovery.registration_endpoint)
+        .post(endpoint)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .send(body.to_string())
@@ -415,13 +449,13 @@ impl Grant {
     }
 }
 
-/// Signs in to the MCP server at `server`, which answered `needed`: finds where, registers kindric,
-/// hands the sign-in page to `open` (the browser), waits up to `wait` for it to come back, and
+/// Signs in to the MCP server at `server`, which answered `needed`: finds where, says who kindric
+/// is (`document`, or a registration), hands the sign-in page to `open` (the browser), waits up to `wait` for it to come back, and
 /// returns the tokens.
-pub fn sign_in(server: &str, needed: &SignInNeeded, open: impl FnOnce(&str) -> io::Result<()>, wait: Duration, timeout: Duration) -> io::Result<Grant> {
+pub fn sign_in(server: &str, needed: &SignInNeeded, document: &str, open: impl FnOnce(&str) -> io::Result<()>, wait: Duration, timeout: Duration) -> io::Result<Grant> {
     let discovery = discover(server, needed, timeout)?;
     let callback = Callback::listen()?;
-    let client = register(&discovery, &callback.redirect_uri, timeout)?;
+    let client = client(&discovery, document, &callback.redirect_uri, timeout)?;
     let verifier = random(32)?;
     let state = random(16)?;
     open(&authorization_url(&discovery, &client, &callback.redirect_uri, &verifier, &state)?)?;
@@ -495,7 +529,8 @@ mod tests {
             resource: format!("{base}/mcp"),
             authorization_endpoint: format!("{base}/auth/authorize"),
             token_endpoint: format!("{base}/auth/token"),
-            registration_endpoint: format!("{base}/auth/register"),
+            registration_endpoint: Some(format!("{base}/auth/register")),
+            takes_documents: false,
             scope: Some("posts:read posts:write".into()),
         }
     }
@@ -567,7 +602,7 @@ mod tests {
         let no_registration = r#"{"authorization_endpoint": "{base}/a", "token_endpoint": "{base}/t", "code_challenge_methods_supported": ["S256"]}"#;
         let elsewhere = r#"{"resource": "https://other.example/mcp", "authorization_servers": ["{base}"]}"#;
         let plain_http = r#"{"authorization_endpoint": "http://a.example/a", "token_endpoint": "{base}/t", "registration_endpoint": "{base}/r", "code_challenge_methods_supported": ["S256"]}"#;
-        for (issuer, why) in [(no_pkce, "PKCE with S256"), (no_registration, "register itself"), (plain_http, "not https"), ("{}", "PKCE")] {
+        for (issuer, why) in [(no_pkce, "PKCE with S256"), (no_registration, "registered with it by hand"), (plain_http, "not https"), ("{}", "PKCE")] {
             let (base, _) = serve(vec![("GET /.well-known/oauth-authorization-server", 200, issuer)]);
             let error = discover(&format!("{base}/mcp"), &needed(None), TIMEOUT).unwrap_err().to_string();
             assert!(error.contains(why), "{why}: {error}");
@@ -583,14 +618,55 @@ mod tests {
     #[test]
     fn kindric_registers_as_a_public_client_of_its_callback() {
         let (base, seen) = serve(vec![("POST /auth/register", 201, r#"{"client_id": "c-1"}"#)]);
-        let client = register(&found(&base), "http://127.0.0.1:9/callback", TIMEOUT).unwrap();
+        let client = register(&format!("{base}/auth/register"), "http://127.0.0.1:9/callback", TIMEOUT).unwrap();
         assert_eq!(client, Client { id: "c-1".into(), secret: None });
         let body: Value = serde_json::from_str(&seen.lock().unwrap()[0].3).unwrap();
         assert_eq!(body["redirect_uris"], json!(["http://127.0.0.1:9/callback"]));
         assert_eq!(body["token_endpoint_auth_method"], "none");
         let (base, _) = serve(vec![("POST /auth/register", 400, r#"{"error": "invalid_redirect_uri"}"#)]);
-        let error = register(&found(&base), "http://127.0.0.1:9/callback", TIMEOUT).unwrap_err().to_string();
+        let error = register(&format!("{base}/auth/register"), "http://127.0.0.1:9/callback", TIMEOUT).unwrap_err().to_string();
         assert!(error.contains("refused with 400: invalid_redirect_uri"), "{error}");
+        let (base, _) = serve(vec![("POST /auth/register", 403, "Forbidden")]);
+        let error = register(&format!("{base}/auth/register"), "http://127.0.0.1:9/callback", TIMEOUT).unwrap_err().to_string();
+        assert!(error.ends_with("refused with 403: no reason given"), "an answer that is not JSON: {error}");
+    }
+
+    const DOCUMENT: &str = r#"{"client_id": "{base}/kindric.json"}"#;
+
+    #[test]
+    fn the_document_of_kindric_is_its_client_id_where_a_server_accepts_it() {
+        let callback = "http://127.0.0.1:9/callback";
+        let who = |answers, takes_documents, registers: bool| {
+            let (base, seen) = serve(answers);
+            let mut discovery = Discovery { takes_documents, ..found(&base) };
+            if !registers {
+                discovery.registration_endpoint = None;
+            }
+            let client = client(&discovery, &format!("{base}/kindric.json"), callback, TIMEOUT);
+            let asked: Vec<String> = seen.lock().unwrap().iter().map(|(method, target, ..)| format!("{method} {target}")).collect();
+            (client.map(|client| client.id.replace(&base, "")).map_err(|error| error.to_string()), asked)
+        };
+        let here = ("GET /kindric.json", 200, DOCUMENT);
+        let other_document = ("GET /kindric.json", 200, r#"{"client_id": "https://other.example/a.json"}"#);
+        let registers = ("POST /auth/register", 201, r#"{"client_id": "c-1"}"#);
+        assert_eq!(who(vec![here, registers], true, true), (Ok("/kindric.json".into()), vec!["GET /kindric.json".into()]), "nothing is registered");
+        assert_eq!(who(vec![here, registers], false, true), (Ok("c-1".into()), vec!["POST /auth/register".into()]));
+        assert_eq!(who(vec![registers], true, true).0, Ok("c-1".into()), "no document there: registered as before");
+        assert_eq!(who(vec![other_document, registers], true, true).0, Ok("c-1".into()), "another document is not kindric's");
+        assert!(who(vec![], true, false).0.unwrap_err().contains("who kindric is cannot be read"));
+    }
+
+    #[test]
+    fn the_published_document_is_the_one_kindric_names() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/oauth-client.json");
+        let document: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(document["client_id"], CLIENT_DOCUMENT);
+        assert_eq!(document["client_name"], "kindric");
+        assert_eq!(document["token_endpoint_auth_method"], "none");
+        let callback = Callback::listen().unwrap();
+        let mut back = Url::parse(&callback.redirect_uri).unwrap();
+        back.set_port(None).unwrap();
+        assert!(document["redirect_uris"].as_array().unwrap().contains(&json!(back.as_str())), "the callback, whatever its port (RFC 8252)");
     }
 
     #[test]
@@ -712,14 +788,16 @@ mod tests {
         let server = std::env::var("KINDRIC_OAUTH_SERVER").expect("KINDRIC_OAUTH_SERVER names the server");
         let discovery = discover(&server, &needed(None), TIMEOUT).unwrap();
         println!("{discovery:#?}");
-        assert!(discovery.registration_endpoint.starts_with("https://"));
+        assert!(discovery.takes_documents || discovery.registration_endpoint.is_some());
     }
 
-    #[test]
-    fn a_whole_sign_in_goes_from_the_401_to_the_tokens() {
+    /// The sign-in, with a browser that comes back with the code `k-1`: the tokens, and the form
+    /// the token endpoint got.
+    fn whole_sign_in(issuer: &'static str) -> (String, Grant, HashMap<String, String>) {
         let (base, seen) = serve(vec![
             ("GET /.well-known/oauth-protected-resource/mcp", 200, RESOURCE),
-            ("GET /.well-known/oauth-authorization-server/auth", 200, ISSUER),
+            ("GET /.well-known/oauth-authorization-server/auth", 200, issuer),
+            ("GET /kindric.json", 200, DOCUMENT),
             ("POST /auth/register", 201, r#"{"client_id": "c-1"}"#),
             ("POST /auth/token", 200, r#"{"access_token": "a-1", "token_type": "Bearer", "refresh_token": "r-1", "expires_in": 600}"#),
         ]);
@@ -737,12 +815,25 @@ mod tests {
             });
             Ok(())
         };
-        let grant = sign_in(&format!("{base}/mcp"), &needed(None), open, TIMEOUT, TIMEOUT).unwrap();
-        assert_eq!(grant.access_token, "a-1");
-        assert_eq!(grant.client_id, "c-1");
-        let seen = seen.lock().unwrap();
-        let form: HashMap<String, String> = url::form_urlencoded::parse(seen[3].3.as_bytes()).into_owned().collect();
+        let grant = sign_in(&format!("{base}/mcp"), &needed(None), &format!("{base}/kindric.json"), open, TIMEOUT, TIMEOUT).unwrap();
+        let form = url::form_urlencoded::parse(seen.lock().unwrap()[3].3.as_bytes()).into_owned().collect();
+        (base, grant, form)
+    }
+
+    #[test]
+    fn a_whole_sign_in_goes_from_the_401_to_the_tokens() {
+        let (_, grant, form) = whole_sign_in(ISSUER);
+        assert_eq!((grant.access_token.as_str(), grant.client_id.as_str()), ("a-1", "c-1"));
         assert_eq!(form["code"], "k-1");
         assert_eq!(challenge(&form["code_verifier"]).len(), 43);
+    }
+
+    #[test]
+    fn a_server_that_registers_nobody_is_signed_in_to_with_the_document() {
+        let issuer = r#"{"authorization_endpoint": "{base}/auth/authorize", "token_endpoint": "{base}/auth/token", "client_id_metadata_document_supported": true, "code_challenge_methods_supported": ["S256"]}"#;
+        let (base, grant, form) = whole_sign_in(issuer);
+        assert_eq!(grant.access_token, "a-1");
+        assert_eq!(grant.client_id, format!("{base}/kindric.json"), "renewing asks with the same client");
+        assert_eq!(form["client_id"], grant.client_id);
     }
 }

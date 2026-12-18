@@ -21,7 +21,7 @@ use crate::package_check::{self, TreePackage};
 use crate::package_install::{self, Installed};
 use crate::package_review::{self, PackageReview};
 use crate::registry::{Kind, RegistryServer};
-use crate::registry_add::{ServerAddResult, reviews_dir, server_key};
+use crate::registry_add::{ServerAddResult, key_in, reviews_dir};
 
 /// Every package of the tree at least this old (decision 652).
 const AGE_DAYS: u32 = 14;
@@ -129,7 +129,7 @@ fn result(name: String, verdict: Verdict, account: &str, review: Option<&Package
 /// `zone`, or in all sessions when it is none, when the verdict is « safe ».
 pub fn add(paths: &Paths, account: &str, zone: Option<&str>, server: &RegistryServer) -> io::Result<ServerAddResult> {
     let launch = package_to_add(server).map_err(|why| other(format!("{} cannot be added: {why}", server.name)))?;
-    let key = server_key(&server.name);
+    let key = key_in(paths, zone, &server.name)?;
     added_servers::check(paths, zone, &key, &server.name).map_err(library)?;
     let index = known_malware::current(paths).map_err(|error| other(format!("the list of known malicious packages is not at hand: {error}")))?;
     let mut age = if server.repository.is_some() { AGE_DAYS } else { SUSPECT_AGE_DAYS };
