@@ -51,6 +51,7 @@ test("a server is shown with the facts the marketplace gives of it", () => {
     { label: "holds", value: "1 skill" },
   ]);
   assert.equal(serverKey("ai.example/Weather.Now"), "weather-now", "as kindric names it in sessions");
+  assert.deepEqual(["io.elevenlabs/mcp", "com.figma.mcp/mcp", "io.github.Someone/mcp-server", "mcp/mcp"].map(serverKey), ["elevenlabs", "figma", "someone", "mcp"], "who publishes it when the last part says nothing");
 });
 
 test("the session is named by its short id, its account and its folder", () => {

@@ -4,12 +4,18 @@
 
 import { commandText, contentsChips, insideFolder, namespaceText, placeName, reviewedBy } from "./marketplace-board.js";
 
-// The name sessions call a server by, as kindric writes it: the last part of its name in the
-// registry, in lower case, with « - » for anything but letters, digits, « - » and « _ ».
-// `ai.example/Weather.Now` → `weather-now`.
+const GENERIC = ["mcp", "mcp-server", "server"];
+
+// The name sessions call a server by, as kindric writes it (`server_key` in registry_add.rs): the
+// last part of its name in the registry, or who publishes it when that part says nothing, in lower
+// case, with « - » for anything but letters, digits, « - » and « _ ». `ai.example/Weather.Now` →
+// `weather-now`, `com.example.mcp/mcp` → `example`.
 export function serverKey(name) {
-  const last = name.split("/").pop().toLowerCase();
-  return last.replace(/[^a-z0-9_-]/g, "-");
+  const parts = name.toLowerCase().split("/");
+  const last = parts.pop();
+  const told = (part) => part && !GENERIC.includes(part);
+  const part = told(last) ? last : (parts.join("/").split(".").reverse().find(told) ?? last);
+  return part.replace(/[^a-z0-9_-]/g, "-");
 }
 
 // The facts of what the session asks for, label and value, as the marketplace shows them.

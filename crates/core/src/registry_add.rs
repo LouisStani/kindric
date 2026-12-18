@@ -147,13 +147,27 @@ fn on_this_network(rest: &str) -> bool {
     }
 }
 
-/// The name sessions call the server by: the last part of its name in the registry, in lower
-/// case, with `-` for anything but letters, digits, `-` and `_`. `ai.example/Weather.Now` → `weather-now`.
+/// Last parts of a name that say nothing of the server.
+const GENERIC: [&str; 3] = ["mcp", "mcp-server", "server"];
+
+/// The name sessions call the server by: the last part of its name in the registry, or who
+/// publishes it when that part says nothing, in lower case, with `-` for anything but letters,
+/// digits, `-` and `_`. `ai.example/Weather.Now` → `weather-now`, `com.example.mcp/mcp` →
+/// `example`. The window shows it too: `serverKey` in `addition-board.js`.
 pub fn server_key(name: &str) -> String {
-    let last = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
-    let key: String = last.chars().map(|letter| if letter.is_ascii_alphanumeric() || letter == '_' { letter } else { '-' }).collect();
+    let name = name.to_ascii_lowercase();
+    let (publisher, last) = name.rsplit_once('/').unwrap_or(("", &name));
+    let told = |part: &&str| !part.is_empty() && !GENERIC.contains(part);
+    let part = Some(last).filter(told).or_else(|| publisher.rsplit('.').find(told)).unwrap_or(last);
+    let key: String = part.chars().map(|letter| if letter.is_ascii_alphanumeric() || letter == '_' { letter } else { '-' }).collect();
     let key: String = key.trim_matches('-').chars().take(64).collect();
     if key.is_empty() { "server".to_string() } else { key }
+}
+
+/// The name of the server `name` of the registry in the project `zone`, or in all sessions: the one
+/// it already has there, else `server_key`.
+pub(crate) fn key_in(paths: &Paths, zone: Option<&str>, name: &str) -> io::Result<String> {
+    Ok(added_servers::name_of(paths, zone, name).map_err(library)?.unwrap_or_else(|| server_key(name)))
 }
 
 fn names(items: &[Value]) -> Vec<String> {
@@ -191,7 +205,7 @@ pub fn add(paths: &Paths, account: &str, zone: Option<&str>, name: &str, version
         return crate::package_add::add(paths, account, zone, &server);
     }
     let remote = remote_to_add(&server).map_err(|why| other(format!("{name} cannot be added: {why}")))?;
-    let key = server_key(name);
+    let key = key_in(paths, zone, name)?;
     added_servers::check(paths, zone, &key, name).map_err(library)?;
     let vault = SystemVault;
     let (grant, kept_error) = match secrets::kept_grant(&vault, zone, &key, TIMEOUT) {
@@ -264,14 +278,14 @@ fn refused(error: io::Error, name: &str, signed_in: bool, kept_error: Option<io:
 pub fn sign_in(paths: &Paths, zone: Option<&str>, name: &str, version: &str, open: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
     let server = entry(name, version)?;
     let remote = remote_to_add(&server).map_err(|why| other(format!("{name} cannot be added: {why}")))?;
-    let key = server_key(name);
+    let key = key_in(paths, zone, name)?;
     added_servers::check(paths, zone, &key, name).map_err(library)?;
     let error = match listing(&remote.url, None, TIMEOUT) {
         Ok(_) => return Err(other(format!("{name} needs no sign-in: add it as it is"))),
         Err(error) => error,
     };
     let Some(needed) = sign_in_needed(&error) else { return Err(error) };
-    let grant = mcp_oauth::sign_in(&remote.url, needed, open, SIGN_IN_WAIT, TIMEOUT).map_err(|error| other(format!("{name}: {error}")))?;
+    let grant = mcp_oauth::sign_in(&remote.url, needed, mcp_oauth::CLIENT_DOCUMENT, open, SIGN_IN_WAIT, TIMEOUT).map_err(|error| other(format!("{name}: {error}")))?;
     secrets::save_grant(&SystemVault, zone, &key, &grant)
 }
 
@@ -369,12 +383,28 @@ mod tests {
     }
 
     #[test]
-    fn a_server_is_called_by_the_last_part_of_its_name() {
+    fn a_server_is_called_by_the_part_of_its_name_that_tells_it_apart() {
         assert_eq!(server_key("ai.example/Weather.Now"), "weather-now");
         assert_eq!(server_key("io.github.someone/notes_mcp"), "notes_mcp");
         assert_eq!(server_key("com.example/..."), "server");
+        assert_eq!(server_key("io.elevenlabs/mcp"), "elevenlabs");
+        assert_eq!(server_key("com.figma.mcp/mcp"), "figma");
+        assert_eq!(server_key("io.github.Someone/mcp-server"), "someone");
+        assert_eq!(server_key("mcp/mcp"), "mcp");
         assert!(added_servers::check_name(&server_key(&"x".repeat(200))).is_ok());
         assert_eq!(path_part("ai.example/weather"), "ai.example%2Fweather");
+    }
+
+    #[test]
+    fn a_server_added_under_another_name_keeps_it() {
+        let root = std::env::temp_dir().join(format!("kindric-server-name-{}", std::process::id()));
+        let paths = Paths::from_roots(root.join("config"), root.join("data"), root.join("home"));
+        assert_eq!(key_in(&paths, None, "com.buffer/mcp").unwrap(), "buffer");
+        let origin = Origin { registry: "com.buffer/mcp".into(), version: "1.0.0".into(), account: "a".into(), reviewed_at: 1, answer: String::new(), listed: String::new(), changed: None };
+        added_servers::add(&paths, None, "mcp", json!({ "type": "http", "url": "https://a/mcp" }), origin).unwrap();
+        assert_eq!(key_in(&paths, None, "com.buffer/mcp").unwrap(), "mcp");
+        assert_eq!(key_in(&paths, None, "io.elevenlabs/mcp").unwrap(), "elevenlabs");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
