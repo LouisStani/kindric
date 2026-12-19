@@ -4,7 +4,17 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addTarget, chipIndex, groupChips, groupInPlay, keptBy, newestFirst } from "./artifacts-board.js";
+import {
+  addTarget,
+  artifactsSide,
+  chipIndex,
+  drawnFrom,
+  groupChips,
+  groupInPlay,
+  groupsOfSession,
+  keptBy,
+  newestFirst,
+} from "./artifacts-board.js";
 
 function blocks() {
   return [
@@ -58,4 +68,30 @@ test("a adds into the chip's group, unsorted under all; r works on the chip's gr
   assert.equal(groupInPlay(chips[3], file), "empty");
   assert.equal(groupInPlay(chips[0], file), "logos");
   assert.equal(groupInPlay(chips[0], { group: null, name: "old.png" }), null);
+});
+
+test("a session shows the groups it has files in and those made there, not the others of the project", () => {
+  const blocks = [
+    { name: null, files: [] },
+    { name: "logos", files: [{ name: "k.png", modified: 1 }] },
+    { name: "reports", files: [] },
+    { name: "drafts", files: [] },
+  ];
+  assert.deepEqual(
+    groupsOfSession(blocks, new Set(["drafts"])).map((block) => block.name),
+    [null, "logos", "drafts"],
+  );
+});
+
+test("a list read again and the same is not drawn again, a file seen changes nothing", () => {
+  const blocks = (file) => [{ name: null, files: [{ name: "k.png", modified: 1, new: true, ...file }] }];
+  assert.equal(drawnFrom(blocks({})), drawnFrom(blocks({ new: false })));
+  assert.notEqual(drawnFrom(blocks({})), drawnFrom(blocks({ modified: 2 })));
+  assert.notEqual(drawnFrom(blocks({})), drawnFrom([{ name: "logos", files: blocks({})[0].files }]));
+});
+
+test("the line of a session says what is new first, else what it kept, else nothing", () => {
+  assert.equal(artifactsSide(3, 2), "2 new");
+  assert.equal(artifactsSide(3, 0), "3");
+  assert.equal(artifactsSide(0, 0), "");
 });

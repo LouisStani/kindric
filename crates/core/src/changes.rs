@@ -595,7 +595,7 @@ pub fn file_diff(copy: &Path, base: &str, path: &str, from: Option<&str>) -> Res
 }
 
 /// A relative path that stays inside the copy: no root, no `..`.
-fn inside_copy(name: &str) -> bool {
+pub(crate) fn inside_copy(name: &str) -> bool {
     use std::path::Component;
     !name.is_empty() && Path::new(name).components().all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }

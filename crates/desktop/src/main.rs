@@ -20,6 +20,7 @@ mod signal;
 mod statistics;
 mod store;
 mod tabs;
+mod terminals;
 mod trace;
 mod typing;
 mod ui_code;
@@ -39,7 +40,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, images, mailbox, origins, overview, page_edit, refresher, self_install, steps, update, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, refresher, self_install, shell, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -54,6 +55,7 @@ use crate::prefs::Prefs;
 use crate::projects::Project;
 use crate::settings::Settings;
 use crate::tabs::{Saved, Tabs};
+use crate::terminals::Terminals;
 use crate::trace::Trace;
 use crate::view::{ListView, SessionRow};
 
@@ -88,6 +90,8 @@ struct Shared {
     /// Off unless `KINDRIC_TRACE` is set.
     trace: Trace,
     helper: Mutex<Helper>,
+    /// The shells of the sessions.
+    terminals: Mutex<Terminals>,
     /// Where the locks of the sessions shown here are taken, or why they cannot be.
     claims_dir: Result<PathBuf, String>,
     /// What `claude --version` and `--help` said, kept while the same claude is found.
@@ -131,6 +135,10 @@ impl Shared {
 
     fn helper(&self) -> MutexGuard<'_, Helper> {
         self.helper.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn terminals(&self) -> MutexGuard<'_, Terminals> {
+        self.terminals.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn prefs(&self) -> Prefs {
@@ -1229,8 +1237,10 @@ async fn hide_session(app: AppHandle, shared: State<'_, Shared>, account: String
     update_prefs(&app, &shared, |prefs| prefs::set_hidden(prefs, &session_id, true))?;
     overview::settle_session(&overview_root()?, &session_id).map_err(|error| format!("cannot remove the requests of {short_id}: {error}"))?;
     let mut workspace = shared.workspace();
+    let key = SessionKey { account, short_id };
+    shared.terminals().close(&key);
     // Detaching: the session is stopped already.
-    for pane in workspace.tabs.clear_session(&SessionKey { account, short_id }) {
+    for pane in workspace.tabs.clear_session(&key) {
         detach(&mut workspace, pane);
     }
     Ok(respond(&app, &shared, workspace))
@@ -1287,6 +1297,7 @@ async fn purge_sessions(app: AppHandle, shared: State<'_, Shared>, days: u32) ->
     let mut workspace = shared.workspace();
     for target in &report.removed {
         let key = SessionKey { account: target.account.clone(), short_id: target.short_id.clone() };
+        shared.terminals().close(&key);
         for pane in workspace.tabs.clear_session(&key) {
             detach(&mut workspace, pane);
         }
@@ -1836,16 +1847,26 @@ struct NewArtifact {
     image: bool,
 }
 
-/// The files sessions kept for the user in every project since its artifacts window was last
-/// opened, oldest first in each project.
+/// What the column and the overview say of the artifacts.
+#[derive(Serialize)]
+struct NewArtifacts {
+    /// Not seen yet, oldest first in each project.
+    files: Vec<NewArtifact>,
+    /// How many files each session kept for the user, by session id.
+    kept: std::collections::BTreeMap<String, usize>,
+}
+
+/// The files sessions kept for the user in every project: those not seen yet, and how many.
 #[tauri::command(async)]
-fn new_artifacts(shared: State<'_, Shared>) -> Result<Vec<NewArtifact>, String> {
+fn new_artifacts(shared: State<'_, Shared>) -> Result<NewArtifacts, String> {
     let _span = shared.trace.span("new_artifacts");
     let data = mailbox::data_dir().map_err(|error| error.to_string())?;
-    Ok(every_artifacts_root(&data)?
-        .into_iter()
+    let (projects, roots): (Vec<_>, Vec<_>) = every_artifacts_root(&data)?.into_iter().unzip();
+    let files = projects
+        .iter()
+        .zip(&roots)
         .flat_map(|(project, root)| {
-            artifacts::unseen(&root).into_iter().map(move |kept| NewArtifact {
+            artifacts::unseen(root).into_iter().map(move |kept| NewArtifact {
                 image: images::is_image_name(&kept.name),
                 session_id: kept.session_id,
                 project: project.clone(),
@@ -1853,13 +1874,32 @@ fn new_artifacts(shared: State<'_, Shared>) -> Result<Vec<NewArtifact>, String> 
                 name: kept.name,
             })
         })
-        .collect())
+        .collect();
+    Ok(NewArtifacts { files, kept: origins::kept_for_user(&roots) })
 }
 
-/// The artifacts window of `project` was opened: what it showed as new no longer is.
+/// Where the artifacts of a session are, as the commands below take it.
+#[derive(Serialize)]
+struct ArtifactsPlace {
+    /// The project's folder; None for "other".
+    project: Option<String>,
+    closed: Option<String>,
+}
+
+/// The place of what `session` kept for the user; `directory` is where it works.
 #[tauri::command(async)]
-fn artifacts_seen(project: Option<String>, closed: Option<String>) -> Result<(), String> {
-    artifacts::mark_seen(&artifacts_root(project.as_deref(), closed.as_deref())?)
+fn session_artifacts(session: accounts::SessionRef, directory: String) -> Result<ArtifactsPlace, String> {
+    let data = mailbox::data_dir().map_err(|error| error.to_string())?;
+    let closed = closed_group(session.account)?;
+    let project = artifacts::project_of_session(&data, &session.session_id, Path::new(&directory), closed.as_deref())?;
+    Ok(ArtifactsPlace { project: project.map(|project| project.to_string_lossy().into_owned()), closed })
+}
+
+/// The user saw the artifacts of `project`, or those of `session` alone: what was new no longer is.
+#[tauri::command(async)]
+fn artifacts_seen(project: Option<String>, closed: Option<String>, session: Option<accounts::SessionRef>) -> Result<(), String> {
+    let session_id = session.map(|session| session.session_id);
+    artifacts::mark_seen(&artifacts_root(project.as_deref(), closed.as_deref())?, session_id.as_deref())
 }
 
 /// A block of the artifacts window: the unsorted files (no name), then each group.
@@ -1870,12 +1910,16 @@ struct ArtifactGroup {
 }
 
 /// The unsorted files first, then every group by name, empty ones included; the newest file first
-/// in each.
+/// in each. With `session`, the files it kept alone.
 #[tauri::command(async)]
-fn artifacts_view(shared: State<'_, Shared>, project: Option<String>, closed: Option<String>) -> Result<Vec<ArtifactGroup>, String> {
+fn artifacts_view(shared: State<'_, Shared>, project: Option<String>, closed: Option<String>, session: Option<accounts::SessionRef>) -> Result<Vec<ArtifactGroup>, String> {
     let _span = shared.trace.span("artifacts_view");
     let root = artifacts_root(project.as_deref(), closed.as_deref())?;
-    let listed = artifacts::entries(&root, Kind::User)?;
+    let mut listed = artifacts::entries(&root, Kind::User)?;
+    if let Some(session) = session {
+        let mine = origins::files_of(&root, &session.session_id);
+        listed.retain(|file| mine.contains(&(file.group.clone(), file.name.clone())));
+    }
     let unseen = artifacts::unseen(&root);
     let names = std::iter::once(None).chain(artifacts::groups(&root, Kind::User)?.into_iter().map(Some));
     Ok(names
@@ -1929,9 +1973,10 @@ struct AddedArtifacts {
 }
 
 /// Asks the system's file picker for files, then keeps a copy of each in `group` (None:
-/// unsorted). Nothing is written over. Closing the picker adds nothing.
+/// unsorted), as a file of `session` when it is given. Nothing is written over. Closing the picker
+/// adds nothing.
 #[tauri::command(async)]
-fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, closed: Option<String>, group: Option<String>) -> Result<AddedArtifacts, String> {
+fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, closed: Option<String>, session: Option<accounts::SessionRef>, group: Option<String>) -> Result<AddedArtifacts, String> {
     let root = artifacts_root(project.as_deref(), closed.as_deref())?;
     let Some(picked) = window.dialog().file().set_title("add artifacts").set_parent(&window).blocking_pick_files() else {
         return Ok(AddedArtifacts::default());
@@ -1946,6 +1991,15 @@ fn add_artifacts(window: tauri::WebviewWindow, project: Option<String>, closed: 
         .collect();
     let kept = artifacts::keep_each(&root, Kind::User, group.as_deref(), &sources);
     errors.extend(kept.errors);
+    if let Some(session) = session {
+        for name in &kept.names {
+            let origin = origins::Origin { session_id: session.session_id.clone(), account: session.account.clone(), kept_at: mailbox::now_secs() };
+            let noted = artifacts::file_path(&root, Kind::User, group.as_deref(), name).and_then(|path| origins::note(&root, &path, origin));
+            if let Err(error) = noted {
+                errors.push(format!("{name} is in the project's artifacts, not in this session's: {error}"));
+            }
+        }
+    }
     Ok(AddedArtifacts { names: kept.names, errors })
 }
 
@@ -1990,11 +2044,36 @@ fn system_opener(path: &Path) -> std::process::Command {
     }
 }
 
-/// Opens a kept file with the app the system gives it, without waiting for it.
+/// Opens a kept file with the app the system gives it.
 #[tauri::command(async)]
 fn open_artifact(project: Option<String>, closed: Option<String>, group: Option<String>, name: String) -> Result<(), String> {
     let path = artifacts::file_path(&artifacts_root(project.as_deref(), closed.as_deref())?, Kind::User, group.as_deref(), &name)?;
-    let mut command = system_opener(&path);
+    start_opener(system_opener(&path), &name)
+}
+
+/// The program that opens a text in an editor, on each system. Not the usual app of the file:
+/// for a script of a project, that is the program that runs it.
+fn editor_opener(path: &Path) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        // Console: a windowed program.
+        let mut command = std::process::Command::new("notepad.exe");
+        command.arg(path);
+        command
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Console: not Windows.
+        let mut command = std::process::Command::new("open");
+        command.arg("-t").arg(path);
+        command
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    system_opener(path)
+}
+
+/// Starts what opens the file `name`, without waiting for it.
+fn start_opener(mut command: std::process::Command, name: &str) -> Result<(), String> {
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let mut child = command.spawn().map_err(|error| format!("cannot open {name}: {error}"))?;
     // Reaped in the background: the opener ends once it has handed the file over.
@@ -2525,12 +2604,98 @@ fn close_helper(shared: State<'_, Shared>) {
     }
 }
 
-/// Leaves no `claude attach`, and no Claude Code in the helper window, behind when the window closes.
+#[derive(Clone, Serialize)]
+struct TerminalEnded {
+    session: SessionKey,
+    generation: u64,
+}
+
+/// Shows the shell of a session in the terminal `output` of the page, starting it in `directory`
+/// when none runs. It goes on while the page shows something else.
+#[tauri::command]
+fn open_terminal(
+    app: AppHandle,
+    shared: State<'_, Shared>,
+    session: SessionKey,
+    directory: PathBuf,
+    columns: u16,
+    rows: u16,
+    output: u32,
+) -> Result<terminals::Opened, String> {
+    let _span = shared.trace.span("open_terminal");
+    let posted = app.clone();
+    let key = session.clone();
+    shared.terminals().open(
+        session,
+        || shell::command(&directory),
+        (columns, rows),
+        output,
+        move |output, bytes| post_output(&posted, output, bytes),
+        move |generation| end_terminal(&app, key, generation),
+    )
+}
+
+/// The shell of a session ended by itself.
+fn end_terminal(app: &AppHandle, session: SessionKey, generation: u64) {
+    if app.state::<Shared>().terminals().ended(&session, generation) {
+        let _ = app.emit("terminal-ended", TerminalEnded { session, generation });
+    }
+}
+
+#[tauri::command]
+fn terminal_input(shared: State<'_, Shared>, session: SessionKey, data: String) -> Result<(), String> {
+    shared.terminals().write(&session, &data)
+}
+
+#[tauri::command]
+fn resize_terminal(shared: State<'_, Shared>, session: SessionKey, columns: u16, rows: u16) -> Result<(), String> {
+    shared.terminals().resize(&session, columns, rows)
+}
+
+/// Ends the shell of a session and what runs in it, to start another.
+#[tauri::command]
+fn close_terminal(shared: State<'_, Shared>, session: SessionKey) {
+    shared.terminals().close(&session);
+}
+
+/// The files of the folder a session works in.
+#[tauri::command(async)]
+fn folder_files(shared: State<'_, Shared>, directory: PathBuf) -> Result<copy_files::Listing, String> {
+    let _span = shared.trace.span("folder_files");
+    copy_files::list(&directory)
+}
+
+/// The branch checked out in a folder a session works in, or null.
+#[tauri::command(async)]
+fn folder_branch(directory: PathBuf) -> Option<String> {
+    copy_files::branch(&directory)
+}
+
+/// The text of the file `name` of a folder a session works in.
+#[tauri::command(async)]
+fn folder_file(directory: PathBuf, name: String) -> Result<String, String> {
+    copy_files::read(&directory, &name)
+}
+
+/// Opens the file `name` of a folder a session works in: an image or a PDF with the app the
+/// system gives it, anything else in a text editor.
+#[tauri::command(async)]
+fn open_folder_file(directory: PathBuf, name: String) -> Result<(), String> {
+    let path = copy_files::path_of(&directory, &name)?;
+    let command = match artifacts::shown_as(&name) {
+        artifacts::Shown::Image | artifacts::Shown::Pdf => system_opener(&path),
+        _ => editor_opener(&path),
+    };
+    start_opener(command, &name)
+}
+
+/// Leaves no `claude attach`, no Claude Code in the helper window and no shell behind when the window closes.
 fn detach_on_exit(app: &AppHandle, event: RunEvent) {
     if let RunEvent::Exit = event {
         let shared = app.state::<Shared>();
         shared.workspace().attached.clear();
         shared.helper().running = None;
+        shared.terminals().close_all();
     }
 }
 
@@ -2642,6 +2807,7 @@ fn main() -> ExitCode {
         settings_file,
         trace: timings,
         helper: Mutex::new(Helper::default()),
+        terminals: Mutex::new(Terminals::default()),
         claims_dir: mailbox::data_dir()
             .map(|directory| directory.join("attached"))
             .map_err(|error| format!("cannot tell whether another kindric window shows a session: {error}")),
@@ -2760,6 +2926,7 @@ fn main() -> ExitCode {
             artifacts_view,
             new_artifacts,
             artifacts_seen,
+            session_artifacts,
             closed_group,
             add_artifacts,
             move_artifact,
@@ -2816,6 +2983,14 @@ fn main() -> ExitCode {
             helper_input,
             helper_resize,
             close_helper,
+            open_terminal,
+            terminal_input,
+            resize_terminal,
+            close_terminal,
+            folder_files,
+            folder_branch,
+            folder_file,
+            open_folder_file,
             update_changes,
             update_install,
             update_restart

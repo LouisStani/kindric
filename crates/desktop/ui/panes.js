@@ -5,6 +5,10 @@ import { mark, note, traced } from "./trace.js";
 import { ScreenPhotos, fits } from "./photos.js";
 import { dotSign } from "./chips.js";
 import { needText } from "./sidebar.js";
+import { FilesView } from "./files-view.js";
+import { ShellView } from "./shell-view.js";
+import { ArtifactsView } from "./artifacts-view.js";
+import { SessionViews, followScroll, moved } from "./session-views.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -16,7 +20,7 @@ function element(tag, className, text) {
 }
 
 // A drawing of index.html, by its name.
-function icon(name) {
+export function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "icon");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
@@ -105,11 +109,21 @@ export function loadWebgl(terminal) {
   }
 }
 
+const NO_VIEWS = new Map();
+
 // One pane: a terminal kept across renders, and the session attached in it. `current.output`
 // tells its bytes apart from those of the session shown before, `current.generation` its end.
 class PaneView {
-  constructor(id, keyFilter) {
+  constructor(id, keyFilter, { makeView, viewsOf }) {
     this.id = id;
+    // `makeView(name, session)`: the terminal, the files or the artifacts of a session, shown in
+    // place of it. `viewsOf(session)`: those it has, and which is open (session-views.js).
+    this.makeView = makeView;
+    this.viewsOf = viewsOf;
+    // Those of the session this pane shows, null without one.
+    this.held = null;
+    // The session being opened here, until Rust has placed it.
+    this.coming = null;
     this.current = null;
     // The session the head names, or null.
     this.shown = null;
@@ -124,6 +138,7 @@ class PaneView {
     this.colors = null;
     this.painted = "";
     this.element = element("div", "pane");
+    this.element.dataset.view = this.viewName;
     this.title = element("span", "head-title");
     this.account = element("span", "head-account");
     this.done = element("span", "head-done", "✓ done");
@@ -185,6 +200,8 @@ class PaneView {
   // The head names the session shown and its project, says how many files it changed in its repositories, until
   // when the user is away from it, and when it finished a turn not looked at yet.
   label(key, project, title, finished, progress, changed, away) {
+    // The session before is still named while the next one opens: its views are gone already.
+    if (this.coming === null || sameSession(this.coming, key)) this.holdViews(key);
     this.shown = key;
     setText(this.project, key === null ? "" : `${project} /`);
     setText(this.title, key === null ? "empty" : title);
@@ -206,7 +223,105 @@ class PaneView {
     for (const name of Object.keys(this.colors ?? {})) this.element.style.removeProperty(`--${name}`);
     this.colors = colors;
     for (const [name, value] of Object.entries(colors ?? {})) this.element.style.setProperty(`--${name}`, value);
-    this.terminal.options.theme = terminalTheme(colors);
+    this.retheme();
+  }
+
+  // The terminals are drawn by xterm: no variable of the page reaches them.
+  retheme() {
+    this.terminal.options.theme = terminalTheme(this.colors);
+    for (const view of this.views.values()) view.paint(this.colors);
+  }
+
+  get views() {
+    return this.held?.views ?? NO_VIEWS;
+  }
+
+  // What the pane shows of its session: "session", "terminal", "files" or "artifacts".
+  get viewName() {
+    return this.held?.name ?? "session";
+  }
+
+  // The views of the session `key` take the place of those of the session before, on the one it was
+  // left on.
+  holdViews(key) {
+    const next = key === null ? null : this.viewsOf(key);
+    if (next === this.held) return;
+    this.letGoViews();
+    this.held = next;
+    if (next === null) return;
+    for (const view of next.views.values()) this.element.append(view.element);
+    this.showView(next.name);
+  }
+
+  // Another session comes, or the pane closes. The shell goes on in Rust, its terminal is made
+  // again when it shows; the files and the artifacts stay with their session.
+  letGoViews() {
+    if (this.held === null) return;
+    const { views } = this.held;
+    for (const [name, view] of views) {
+      // The session moved to another pane, which has them already.
+      if (view.element.parentNode !== this.element) continue;
+      if (view.stays) {
+        view.hide?.();
+        view.element.remove();
+      } else {
+        view.dispose();
+        views.delete(name);
+      }
+    }
+    this.held = null;
+    this.element.dataset.view = "session";
+    this.redraw();
+  }
+
+  redraw() {
+    if (this.opened) this.terminal.refresh(0, this.terminal.rows - 1);
+  }
+
+  // Shows the session, its terminal, its files or its artifacts. The session keeps running under
+  // them, and its terminal keeps its size.
+  showView(name) {
+    if (this.held === null) return;
+    const before = this.element.dataset.view;
+    this.held.name = name;
+    this.element.dataset.view = name;
+    if (before !== name) this.views.get(before)?.hide?.();
+    for (const [other, { element }] of this.views) element.hidden = other !== name;
+    if (name === "session") {
+      if (before !== "session") this.redraw();
+      return;
+    }
+    let view = this.views.get(name);
+    if (!view) {
+      view = this.makeView(name, this.held.session);
+      view.restoreScroll = followScroll(view.element);
+      this.views.set(name, view);
+      this.element.append(view.element);
+    }
+    view.paint(this.colors);
+    view.restoreScroll();
+    view.show();
+  }
+
+  // `stampOf(name)` changes when what that view shows may have: the one open is read again, the
+  // others are when they show.
+  follow(stampOf) {
+    const { held, viewName } = this;
+    if (held === null || viewName === "session") return;
+    if (moved(held, viewName, stampOf(viewName))) held.views.get(viewName).show();
+  }
+
+  // The terminal the keys go to, the session's or the user's own; null over the files
+  // and the artifacts.
+  typed() {
+    if (this.viewName === "session") return this.terminal;
+    return this.viewName === "terminal" ? this.views.get("terminal").terminal : null;
+  }
+
+  focus() {
+    if (this.viewName === "session") this.terminal.focus();
+    // The files have a field and a tree: the one that has the keys keeps them.
+    else if (!this.views.get(this.viewName).element.contains(document.activeElement)) this.views.get(this.viewName).focus();
   }
 
   // The images the session's last turn proposed; none hides the band.
@@ -302,6 +417,7 @@ class PaneView {
   dispose() {
     for (const url of this.imageUrls) URL.revokeObjectURL(url);
     this.observer.disconnect();
+    this.letGoViews();
     this.terminal.dispose();
   }
 }
@@ -318,7 +434,7 @@ function leaves(node, found = []) {
 export class Panes {
   // `overview` is the page shown instead of the tabs at number 0, opened by the button drawn in
   // `overviewTab`; `needsOf()` how many sessions need the user there.
-  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf }) {
+  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf, startedInOf, stampOf, sessionIdOf, onProjectArtifacts }) {
     this.outbox = outbox;
     this.container = container;
     this.bar = bar;
@@ -339,6 +455,11 @@ export class Panes {
     this.onChangedClick = onChangedClick;
     this.imagesOf = imagesOf;
     this.colorsOf = colorsOf;
+    this.startedInOf = startedInOf;
+    this.stampOf = stampOf;
+    this.sessionIdOf = sessionIdOf;
+    this.onProjectArtifacts = onProjectArtifacts;
+    this.sessionViews = new SessionViews();
     this.state = null;
     this.views = new Map();
     this.photos = new ScreenPhotos();
@@ -359,7 +480,7 @@ export class Panes {
 
   // The terminals take the colors of the theme just applied, those of a project's theme first.
   retheme() {
-    for (const view of this.views.values()) view.terminal.options.theme = terminalTheme(view.colors);
+    for (const view of this.views.values()) view.retheme();
   }
 
   async load() {
@@ -404,7 +525,7 @@ export class Panes {
 
   view(id) {
     if (!this.views.has(id)) {
-      const view = new PaneView(id, this.keyFilter);
+      const view = new PaneView(id, this.keyFilter, { makeView: (name, session) => this.makeView(name, session), viewsOf: (session) => this.sessionViews.of(session) });
       // "N files" in the head opens the list of those files.
       view.changed.onclick = (event) => {
         event.stopPropagation();
@@ -415,8 +536,50 @@ export class Panes {
     return this.views.get(id);
   }
 
+  makeView(name, session) {
+    const startedIn = () => this.startedInOf(session);
+    if (name === "terminal") return new ShellView(session, { startedIn, outbox: this.outbox, keyFilter: this.keyFilter });
+    if (name === "files") return new FilesView(session, { startedIn, onError: this.onError });
+    return new ArtifactsView(session, { startedIn, sessionId: () => this.sessionIdOf(session), onProject: this.onProjectArtifacts, onError: this.onError });
+  }
+
   active() {
     return this.view(this.layout().active);
+  }
+
+  // The pane of the visible tab that names `session`, or undefined.
+  paneOf(session) {
+    if (this.state === null) return undefined;
+    return leaves(this.layout().root).find((leaf) => sameSession(leaf.session, session));
+  }
+
+  // What the visible tab shows of `session`: "session", "terminal", "files" or "artifacts"; null
+  // when no pane has it.
+  viewOf(session) {
+    const leaf = this.paneOf(session);
+    return leaf ? this.view(leaf.id).viewName : null;
+  }
+
+  // Shows the session, its terminal, its files or its artifacts in the pane that has it, and goes
+  // there.
+  async showView(session, name) {
+    const leaf = this.paneOf(session);
+    if (!leaf) return;
+    this.view(leaf.id).showView(name);
+    await this.focusPane(leaf.id);
+    this.focus();
+    this.onChange();
+  }
+
+  // Ctrl+Shift+J, Ctrl+Shift+P, Ctrl+Shift+A: that view of the session of the active pane, or the
+  // session back.
+  toggleView(name) {
+    const session = this.activeSession();
+    if (session === null) {
+      this.onError("no session in this pane");
+      return;
+    }
+    return this.showView(session, this.active().viewName === name ? "session" : name);
   }
 
   // The pane of any tab that shows `session` with its session still running, or null.
@@ -429,7 +592,7 @@ export class Panes {
 
   // Whether a pane of the visible tab shows `session`: opened from another tab, it moves.
   shows(session) {
-    return this.state !== null && leaves(this.layout().root).some((leaf) => sameSession(leaf.session, session));
+    return this.paneOf(session) !== undefined;
   }
 
   draw(node) {
@@ -538,7 +701,11 @@ export class Panes {
       view.element.classList.toggle("corner", leaf.id === corner);
       view.paint(known ? this.colorsOf(key) : null);
       view.showImages(key === null ? [] : this.imagesOf(key));
+      view.follow((name) => this.stampOf(key, name));
     }
+    const held = [...this.views.values()].flatMap((view) => view.held?.session ?? []);
+    const shown = [...this.allLeaves().flatMap((leaf) => leaf.session ?? []), ...held];
+    this.sessionViews.keepOnly((session) => this.sessionIdOf(session) !== null || shown.some((key) => sameSession(key, session)));
   }
 
   // "overview" with how many sessions need the user.
@@ -595,24 +762,27 @@ export class Panes {
   focus() {
     if (document.querySelector("dialog[open]")) return;
     if (this.state.overview) this.overview.focus();
-    else this.active().terminal.focus();
+    else this.active().focus();
   }
 
   // Files dropped from outside the window, at (x, y) in the page: their paths go to the session of
-  // the pane under the pointer, else of the active pane. One paste each, so that Claude Code still
-  // recognizes an image among several files.
+  // the pane under the pointer, else of the active pane, or to its terminal while that shows. One
+  // paste each, so that Claude Code still recognizes an image among several files.
   async dropFiles(paths, x, y) {
     const under = document.elementFromPoint(x, y);
     const leaf = leaves(this.layout().root).find((node) => this.view(node.id).element.contains(under));
     const id = leaf?.id ?? this.layout().active;
     const view = this.view(id);
-    if (!view.current || view.current.ended) {
+    if (view.viewName !== "terminal" && (!view.current || view.current.ended)) {
       this.onError("no session in this pane to drop files into");
       return;
     }
+    if (view.typed() === null) view.showView("session");
     await this.focusPane(id);
-    for (const path of paths) view.terminal.paste(`${escapedPath(path)} `);
-    view.terminal.focus();
+    const terminal = view.typed();
+    for (const path of paths) terminal.paste(`${escapedPath(path)} `);
+    terminal.focus();
+    this.onChange();
   }
 
   // A project follows the mouse along the menu, among the other project tabs: "other" stays
@@ -726,9 +896,16 @@ export class Panes {
     return fits(photo, columns) ? photo : null;
   }
 
-  // Shows `session` in the active pane. If another pane of this tab shows it already, Rust
-  // gives that pane the focus instead; a pane of another tab gives it up.
-  async open(session) {
+  // The view `name` of the pane that has the keys is read again, when it shows.
+  readAgain(name) {
+    if (this.state === null || this.state.overview || this.active().viewName !== name) return;
+    this.active().views.get(name).show();
+  }
+
+  // Shows `session` in the active pane, on the view `name`, null for the one it was left on. If
+  // another pane of this tab shows it already, Rust gives that pane the focus instead; a pane of
+  // another tab gives it up.
+  async open(session, name = null) {
     const start = performance.now();
     const view = this.active();
     const request = {
@@ -738,12 +915,18 @@ export class Panes {
       columns: view.terminal.cols,
       rows: view.terminal.rows,
     };
-    if (this.shows(session)) {
+    const there = this.paneOf(session);
+    if (name !== null) this.sessionViews.of(session).name = name;
+    if (there) {
+      if (name !== null) this.view(there.id).showView(name);
       const opened = await invoke("open_session", { ...request, output: 0 });
       this.render(opened.tabs);
       return;
     }
     const photo = this.photoOf(session, view.terminal.cols);
+    // Nothing of the session before stays over the one that comes.
+    view.coming = session;
+    view.holdViews(session);
     const leaving = view.photo();
     if (view.shown !== null && leaving !== null) this.photos.keep(view.shown, leaving);
     if (view.current) this.outbox.close(view.current.output);
@@ -767,11 +950,13 @@ export class Panes {
     try {
       opened = await invoke("open_session", { ...request, output });
     } catch (error) {
+      if (view.coming === session) view.coming = null;
       if (view.current !== opening) return;
       view.showEnd();
       view.terminal.write(`\x1b[31m${error}\x1b[0m\r\n`);
       return;
     }
+    if (view.coming === session) view.coming = null;
     // Null: another pane showed it already (this page had not seen it yet) and has the focus.
     if (opened.generation === null && view.current === opening) {
       this.outbox.close(output);
@@ -781,6 +966,13 @@ export class Panes {
     opening.generation = opened.generation;
     if (view.current === opening && view.lastEnded === opening.generation) view.showEnd();
     this.render(opened.tabs);
+  }
+
+  // The shell of a session ended by itself.
+  terminalEnded({ session, generation }) {
+    for (const view of this.views.values()) {
+      if (sameSession(view.shown, session)) view.views.get("terminal")?.ended(generation);
+    }
   }
 
   ended({ pane, generation }) {

@@ -70,7 +70,7 @@ fn every_terminal_counts_emojis_as_claude_code_does() {
             assert!(next.contains("loadUnicode11("), "{}:{}: a terminal without loadUnicode11 on the next line", path.display(), index + 1);
         }
     }
-    assert_eq!(terminals, 2, "the panes and the helper window");
+    assert_eq!(terminals, 3, "the panes, the terminal of a session and the helper window");
 }
 
 /// Without it Tauri cannot fetch its own commands and falls back to answering each one with a

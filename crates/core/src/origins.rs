@@ -3,7 +3,7 @@
 //! file moved by hand loses its origin. Two sessions keeping a file at the same instant may lose
 //! one origin: the file itself is always kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -66,6 +66,18 @@ pub struct KeptFile {
     pub kept_at: u64,
 }
 
+/// `user/logos/logo.svg` → the group and the name of a file kept for the user; `None` for one kept
+/// for Claude.
+fn user_file(key: &str) -> Option<(Option<String>, String)> {
+    let path = key.strip_prefix("user/")?;
+    Some(path.rsplit_once('/').map_or_else(|| (None, path.to_string()), |(group, name)| (Some(group.to_string()), name.to_string())))
+}
+
+/// The files `session_id` kept for the user in the project of `root`, each by its group and name.
+pub fn files_of(root: &Path, session_id: &str) -> BTreeSet<(Option<String>, String)> {
+    read(root).into_iter().filter(|(_, origin)| origin.session_id == session_id).filter_map(|(key, _)| user_file(&key)).collect()
+}
+
 /// The files `session_id` kept for the user, in the projects of `roots` (each with its project
 /// folder, None for "other"), the latest kept first.
 pub fn kept_by(roots: &[(Option<String>, PathBuf)], session_id: &str) -> Vec<KeptFile> {
@@ -73,9 +85,7 @@ pub fn kept_by(roots: &[(Option<String>, PathBuf)], session_id: &str) -> Vec<Kep
         .iter()
         .flat_map(|(project, root)| {
             read(root).into_iter().filter(|(_, origin)| origin.session_id == session_id).filter_map(move |(key, origin)| {
-                let mut parts: Vec<&str> = key.strip_prefix("user/")?.split('/').collect();
-                let name = parts.pop()?.to_string();
-                let group = (!parts.is_empty()).then(|| parts.join("/"));
+                let (group, name) = user_file(&key)?;
                 Some(KeptFile { project: project.clone(), group, name, kept_at: origin.kept_at })
             })
         })
@@ -218,6 +228,8 @@ mod tests {
             (Some("/home/u/socials"), None, "deck.html", 20),
             (None, None, "old.png", 10),
         ], "another session's file and a file kept for Claude are left out");
+        let here = files_of(&first, "s1");
+        assert_eq!(here.into_iter().collect::<Vec<_>>(), [(None, "old.png".to_string()), (Some("logos".to_string()), "l.svg".to_string())]);
         fs::remove_dir_all(first).unwrap();
         fs::remove_dir_all(second).unwrap();
     }

@@ -1,12 +1,12 @@
-// The artifacts window (Ctrl+Shift+A): the files sessions kept for the user in the project of the
-// visible tab, the newest first, each with its group, under a bar of the groups that keeps one of
-// them in the list (decisions 706, 707). Rust owns the files (artifacts.rs): every change is a
-// command, and this module draws what it reads back.
+// The files sessions kept for the user, the newest first, each with its group, under a bar of the
+// groups that keeps one of them in the list (decisions 706, 707): those of a project in a window
+// here, those of one session in its pane (artifacts-view.js). Rust owns the files (artifacts.rs):
+// every change is a command, and this module draws what it reads back.
 
 import { imageType } from "./panes.js";
 import { ArtifactViewer } from "./artifact-viewer.js";
 import { nearestShown } from "./artifact-zoom.js";
-import { addTarget, chipIndex, groupChips, groupInPlay, groupLabel, keptBy, newestFirst } from "./artifacts-board.js";
+import { addTarget, chipIndex, drawnFrom, groupChips, groupInPlay, groupLabel, keptBy, newestFirst } from "./artifacts-board.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 // The protocol Rust serves a kept HTML file by (artifact_page.rs).
@@ -14,7 +14,7 @@ const PAGE_SCHEME = "kdpage";
 // The preview in the list runs no script at all: a page that animates would run in every row.
 const PREVIEW_SANDBOX = "";
 
-const HINT = "a add · enter open · ← → group · m move · n new group · r rename · del delete · shift+del delete the group · esc close";
+const HINT = "a add · enter open · ← → group · m move · n new group · r rename · del delete · shift+del delete the group";
 // The keys of the viewer, by what it shows.
 const VIEW_HINTS = {
   image: "← → file · wheel + - zoom · 0 fit · 1 real size · double click both · c compare · ctrl+c copy · o open · m move · del delete · esc list",
@@ -43,16 +43,21 @@ function when(seconds) {
   return new Date(seconds * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
 }
 
-export class ArtifactsWindow {
-  constructor(dialog, { onError }) {
-    this.dialog = dialog;
+// The list and the viewer, in `root`, which takes the keys; `body`, `hint` and `add` are its parts.
+export class ArtifactsBoard {
+  constructor({ root, body, hint, add }, { onError }) {
+    this.root = root;
+    this.body = body;
+    this.hint = hint;
     this.onError = onError;
-    this.title = dialog.querySelector(".artifacts-title");
-    this.body = dialog.querySelector(".artifacts-body");
-    this.hint = dialog.querySelector(".artifacts-hint");
+    // Text of the list: its keys, and what it says when it is empty.
+    this.keys = HINT;
+    this.empty = "nothing kept yet: sessions keep the files you ask for with keep_artifact, or press a to add one";
     this.project = null;
     this.closed = null;
     this.blocks = [];
+    // The groups the bar shows, of those of `blocks` a file can move to.
+    this.shown = [];
     // The chips of the bar, and the one chosen: its files are the rows.
     this.chips = [];
     this.chip = null;
@@ -64,7 +69,7 @@ export class ArtifactsWindow {
     this.selected = 0;
     // "list", or a step over it: "view", "move", "name", "confirm".
     this.mode = "list";
-    // True while a file is shown over the whole window, the steps asked over it included.
+    // True while a file is shown over the whole root, the steps asked over it included.
     this.viewing = false;
     this.viewer = new ArtifactViewer({
       load: (file) => this.thumbnail(file),
@@ -89,46 +94,28 @@ export class ArtifactsWindow {
     this.choice = 0;
     this.naming = null;
     this.thumbnails = new Map();
-    // The names of the files new at this opening, read once: they stay marked while the window
-    // is open, moved or not, though Rust no longer counts them as new.
-    this.fresh = null;
+    // The names of the files found new since this opening: they stay marked while it lasts, moved or
+    // not, though Rust no longer counts them as new.
+    this.fresh = new Set();
+    // Those Rust still counts as new.
+    this.unseen = false;
+    // What the list is drawn from, as a text: read again and the same, it is not drawn again.
+    this.drawn = null;
+    // The files changed while a step or a file covered the list: it is read again once back on it.
+    this.late = false;
     this.request = 0;
     // True while the system's file picker is open: a second press does not open another one.
     this.adding = false;
-    dialog.querySelector(".artifacts-add").onclick = () => this.add();
-    dialog.addEventListener("keydown", (event) => this.onKey(event));
-    // Escape closes the window only from the list: a step over it goes back to the list first.
-    dialog.addEventListener("cancel", (event) => {
-      if (this.mode === "list") return;
-      event.preventDefault();
-      this.back();
-    });
-    dialog.addEventListener("close", () => {
-      this.leaveViewer();
-      this.forgetThumbnails();
-    });
-  }
-
-  // `project` is the folder of the visible tab's project, null for "other"; `closed`, the closed
-  // group whose artifacts to show, null for those of the open accounts.
-  async open(project, label, closed = null) {
-    this.project = project;
-    this.closed = closed;
-    this.selected = 0;
-    this.chip = null;
-    this.mode = "list";
-    this.leaveViewer();
-    this.title.textContent = closed ? `artifacts · ${label} · ${closed}` : `artifacts · ${label}`;
-    this.body.replaceChildren();
-    this.fresh = null;
-    this.dialog.showModal();
-    await this.reload(null);
-    await this.markSeen();
+    // The groups made here: they show though they are empty.
+    this.made = new Set();
+    add.onclick = () => this.add();
+    root.addEventListener("keydown", (event) => this.onKey(event));
   }
 
   // What this opening shows as new is no longer new for the bar and the overview.
   async markSeen() {
-    if (this.fresh === null || this.fresh.size === 0) return;
+    if (!this.unseen) return;
+    this.unseen = false;
     try {
       await invoke("artifacts_seen", this.args({}));
     } catch (error) {
@@ -136,8 +123,19 @@ export class ArtifactsWindow {
     }
   }
 
+  // Every command takes the place of the files: a project, and a closed group or null.
   args(extra) {
     return { project: this.project, closed: this.closed, ...extra };
+  }
+
+  // The groups of `blocks` the bar shows.
+  groupsShown(blocks) {
+    return blocks;
+  }
+
+  // The keys reach the board only while its root has the focus (a form takes it to type a name).
+  takeKeys() {
+    this.root.focus({ preventScroll: true });
   }
 
   current() {
@@ -152,6 +150,7 @@ export class ArtifactsWindow {
   // Reads the files again; `keep` is the file to select afterwards, if it is still there.
   async reload(keep) {
     const request = ++this.request;
+    const fromList = this.mode === "list";
     let blocks;
     try {
       blocks = await invoke("artifacts_view", this.args({}));
@@ -162,12 +161,28 @@ export class ArtifactsWindow {
       return;
     }
     if (request !== this.request) return;
-    if (this.fresh === null) this.fresh = new Set(blocks.flatMap((block) => block.files.filter((file) => file.new).map((file) => file.name)));
+    // The user opened a file or a step meanwhile: not taken away from them.
+    if (fromList && this.mode !== "list") {
+      this.late = true;
+      return;
+    }
+    for (const file of blocks.flatMap((block) => block.files)) {
+      if (!file.new) continue;
+      this.unseen = true;
+      this.fresh.add(file.name);
+    }
     this.blocks = blocks;
-    this.files = newestFirst(blocks);
-    this.chips = groupChips(blocks);
-    this.chip = this.chips[chipIndex(this.chips, this.chip)];
-    this.rows = keptBy(this.files, this.chip);
+    this.shown = this.groupsShown(blocks);
+    const drawn = `${drawnFrom(this.shown)} ${JSON.stringify([...this.fresh])}`;
+    if (drawn === this.drawn) {
+      if (fromList && this.list && this.body.contains(this.list)) return;
+    } else {
+      this.drawn = drawn;
+      this.files = newestFirst(this.shown);
+      this.chips = groupChips(this.shown);
+      this.chip = this.chips[chipIndex(this.chips, this.chip)];
+      this.rows = keptBy(this.files, this.chip);
+    }
     const found = keep === null ? -1 : this.rows.findIndex((row) => sameRow(row, keep));
     this.selected = found >= 0 ? found : Math.min(this.selected, Math.max(this.rows.length - 1, 0));
     this.mode = "list";
@@ -178,6 +193,11 @@ export class ArtifactsWindow {
       this.mode = "view";
     } else this.leaveViewer();
     this.render();
+  }
+
+  // What changed while the list was covered.
+  readAgain() {
+    return this.reload(this.current());
   }
 
   // ← → : the next or previous chip; the list keeps its files, the newest first.
@@ -191,9 +211,8 @@ export class ArtifactsWindow {
   }
 
   render() {
-    this.hint.textContent = this.mode === "list" ? HINT : "esc back";
-    // The keys reach the window only while it has the focus (a form takes it to type a name).
-    if (this.mode !== "name") this.dialog.focus({ preventScroll: true });
+    this.hint.textContent = this.mode === "list" ? this.keys : "esc back";
+    if (this.mode !== "name") this.takeKeys();
     if (this.mode === "view") return this.renderView();
     if (this.mode === "move") return this.renderChoices();
     if (this.mode === "name") return this.renderNaming();
@@ -203,7 +222,7 @@ export class ArtifactsWindow {
 
   renderList() {
     if (this.files.length === 0 && this.chips.length <= 2) {
-      this.body.replaceChildren(element("p", "muted", "nothing kept yet: sessions keep the files you ask for with keep_artifact, or press a to add one"));
+      this.body.replaceChildren(element("p", "muted artifacts-empty", this.empty));
       return;
     }
     if (this.list && this.listRows === this.rows && this.body.contains(this.list)) {
@@ -214,7 +233,9 @@ export class ArtifactsWindow {
       const list = element("ol", "artifacts-list");
       this.rows.forEach((row, index) => list.append(this.item(row, index)));
       if (this.rows.length === 0) list.append(element("li", "artifact muted", `nothing in ${this.chip.label}: m moves a file here, or a adds one`));
+      const top = this.list?.scrollTop ?? 0;
       this.body.replaceChildren(this.chipBar(), list);
+      list.scrollTop = top;
       this.list = list;
       this.listRows = this.rows;
     }
@@ -251,7 +272,7 @@ export class ArtifactsWindow {
       this.previews.observe(thumb);
     }
     row.append(thumb, element("span", "artifact-name", file.name));
-    if (this.fresh?.has(file.name)) row.append(element("span", "artifact-new", "new"));
+    if (this.fresh.has(file.name)) row.append(element("span", "artifact-new", "new"));
     row.append(element("span", file.group === null ? "artifact-group-name unsorted" : "artifact-group-name", groupLabel(file.group)));
     row.append(element("span", "artifact-date", when(file.modified)));
     row.title = file.group ? `${file.group}/${file.name}` : file.name;
@@ -339,18 +360,18 @@ export class ArtifactsWindow {
     this.hint.textContent = VIEW_HINTS[this.viewer.comparing ? "compare" : file.shown];
   }
 
-  // A file over the whole window; the list comes back with it selected.
+  // A file over the whole root; the list comes back with it selected.
   showFile(file) {
     this.selected = this.rows.indexOf(file);
     this.viewing = true;
-    this.dialog.classList.add("viewing");
+    this.root.classList.add("viewing");
     this.mode = "view";
     this.render();
   }
 
   leaveViewer() {
     this.viewing = false;
-    this.dialog.classList.remove("viewing");
+    this.root.classList.remove("viewing");
     this.viewer.clear();
   }
 
@@ -396,7 +417,7 @@ export class ArtifactsWindow {
     const text =
       about.type === "file"
         ? `delete ${about.name}? enter deletes it, esc keeps it`
-        : `remove the group ${about.group}? its files go back to unsorted. enter removes it, esc keeps it`;
+        : `remove the group ${about.group}${this.session ? " from the whole project" : ""}? its files go back to unsorted. enter removes it, esc keeps it`;
     this.place(element("p", "artifact-confirm", text));
   }
 
@@ -410,6 +431,9 @@ export class ArtifactsWindow {
       this.mode = "list";
     }
     this.render();
+    if (this.mode !== "list" || !this.late) return;
+    this.late = false;
+    return this.readAgain();
   }
 
   async run(command, extra, keep) {
@@ -492,6 +516,7 @@ export class ArtifactsWindow {
     const naming = this.naming;
     if (!name) return this.back();
     if (naming.rename !== undefined) {
+      this.made.add(name);
       // The chip of the group renamed stays chosen under its new name.
       if (!this.chip?.all && this.chip?.group === naming.rename) this.chip = { ...this.chip, group: name };
       return this.run("rename_artifact_group", { from: naming.rename, to: name }, this.current() && { ...this.current(), group: this.current().group === naming.rename ? name : this.current().group });
@@ -502,6 +527,7 @@ export class ArtifactsWindow {
       this.onError(`${error}`);
       return this.reload(this.current());
     }
+    this.made.add(name);
     if (naming.moveFile) return this.run("move_artifact", { group: naming.moveFile.group, name: naming.moveFile.name, to: name }, { ...naming.moveFile, group: name });
     await this.reload(this.current());
   }
@@ -565,6 +591,8 @@ export class ArtifactsWindow {
   }
 
   onKey(event) {
+    // With ctrl, alt or cmd, only the viewer has keys: the others are the shortcuts of kindric.
+    if (this.mode !== "view" && (event.ctrlKey || event.metaKey || event.altKey)) return;
     if (this.mode === "name") {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -602,8 +630,10 @@ export class ArtifactsWindow {
     return true;
   }
 
-  onViewKey({ key, code, ctrlKey, metaKey, altKey }) {
+  onViewKey({ key, code, ctrlKey, metaKey, altKey, shiftKey }) {
     const command = ctrlKey || metaKey;
+    // Ctrl+Shift+0 to 9 go to the tabs.
+    if (command && shiftKey && code.startsWith("Digit")) return false;
     if (altKey) {
       if (command || (key !== "ArrowLeft" && key !== "ArrowRight")) return false;
       this.viewer.step(key === "ArrowLeft" ? -1 : 1);
@@ -643,5 +673,47 @@ export class ArtifactsWindow {
       else this.run("remove_artifact_group", { group: about.group }, null);
     } else return false;
     return true;
+  }
+}
+
+// Those of a project, in the window of Ctrl+Shift+A.
+export class ArtifactsWindow extends ArtifactsBoard {
+  constructor(dialog, { onError, onClose }) {
+    const part = (name) => dialog.querySelector(`.artifacts-${name}`);
+    super({ root: dialog, body: part("body"), hint: part("hint"), add: part("add") }, { onError });
+    this.dialog = dialog;
+    this.title = part("title");
+    this.keys = `${HINT} · esc close`;
+    // Escape closes the window only from the list: a step over it goes back to the list first.
+    dialog.addEventListener("cancel", (event) => {
+      if (this.mode === "list") return;
+      event.preventDefault();
+      this.back();
+    });
+    dialog.addEventListener("close", () => {
+      this.leaveViewer();
+      this.forgetThumbnails();
+      onClose();
+    });
+  }
+
+  // `project` is the folder of a project, null for "other"; `closed`, the closed group whose
+  // artifacts to show, null for those of the open accounts.
+  async open(project, label, closed = null) {
+    this.project = project;
+    this.closed = closed;
+    this.selected = 0;
+    this.chip = null;
+    this.mode = "list";
+    this.leaveViewer();
+    this.title.textContent = closed ? `artifacts · ${label} · ${closed}` : `artifacts · ${label}`;
+    this.body.replaceChildren();
+    this.fresh = new Set();
+    this.unseen = false;
+    this.drawn = null;
+    this.late = false;
+    this.dialog.showModal();
+    await this.reload(null);
+    await this.markSeen();
   }
 }
