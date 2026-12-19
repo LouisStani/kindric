@@ -37,7 +37,7 @@ import { applyUi } from "./ui-file.js";
 import { followUiCode } from "./ui-code.js";
 import { Sidebar, aboutOf, ageOf, countsOf, needText } from "./sidebar.js";
 import { statusOf } from "./status.js";
-import { copies, copy, imageKey, paste } from "./clipboard.js";
+import { copies, copy, imageKey, paste, plainKeys, systemClipboard } from "./clipboard.js";
 import { AdditionWindow } from "./addition-window.js";
 import { PageEditWindow } from "./page-edit-window.js";
 
@@ -1230,12 +1230,13 @@ function onPickerKey(event) {
 }
 
 // Ctrl+Shift+C: the selection of the active pane, to the clipboard. Ctrl+C stays with
-// Claude Code, which interrupts with it; on Windows it copies a selection first (`copies`).
+// Claude Code, which interrupts with it; on Windows, and in the terminal of a session, it copies
+// a selection first (`copies`).
 async function copySelection(options) {
   // Over the files there is no terminal: what is selected in the page.
   const terminal = panes.active().typed() ?? { getSelection: () => `${getSelection() ?? ""}`, clearSelection: () => getSelection()?.empty() };
   try {
-    const copied = await copy(terminal, navigator.clipboard, options);
+    const copied = await copy(terminal, CLIPBOARD, options);
     if (!copied && !options?.clear) setStatus("nothing selected in this pane");
   } catch (error) {
     setStatus(`cannot copy: ${error}`);
@@ -1244,8 +1245,8 @@ async function copySelection(options) {
 
 // Ctrl+Shift+V: text from the clipboard, as a paste into the session of the active pane, or into
 // its terminal while that shows.
-// Ctrl+V stays with Claude Code, which reads images from the clipboard itself; on Windows it
-// pastes the text, and without text asks the agent for the image.
+// Ctrl+V stays with Claude Code, which reads images from the clipboard itself; in the terminal of
+// a session it pastes too, and on Windows everywhere: the text, else the agent is asked for the image.
 async function pasteText({ orImage = false } = {}) {
   const view = panes.active();
   const session = view.viewName === "session";
@@ -1256,7 +1257,7 @@ async function pasteText({ orImage = false } = {}) {
   const key = panes.activeSession();
   const agent = (key && rowOf(key)?.agent) ?? "claude-code";
   try {
-    await paste(view.typed(), navigator.clipboard, { image: orImage && session ? imageKey(agent) : null });
+    await paste(view.typed(), CLIPBOARD, { image: orImage && session ? imageKey(agent) : null });
   } catch (error) {
     setStatus(`cannot paste: ${error}`);
   }
@@ -1265,6 +1266,10 @@ async function pasteText({ orImage = false } = {}) {
 // A Mac takes Cmd for the app and leaves Ctrl to the terminal.
 const MAC =/Mac/.test(navigator.platform || navigator.userAgent);
 const WINDOWS = /Win/.test(navigator.platform || navigator.userAgent);
+const LINUX = /Linux/.test(navigator.platform || navigator.userAgent);
+const CLIPBOARD = systemClipboard(navigator.clipboard, LINUX, invoke);
+const plain = () => plainKeys(panes.active().viewName, WINDOWS);
+const IN_TERMINAL = WINDOWS ? "" : "in a terminal: ";
 
 // Keys the app keeps for itself, like `command_for` in the terminal interface; F1 lists
 // them from here, so the help cannot drift. "ctrl" is Cmd on a Mac, "#" a digit from 1 to 9,
@@ -1293,11 +1298,11 @@ const SHORTCUTS = [
   { group: "panes", id: "next-pane", keys: "ctrl+l", mac: "ctrl+bracketright", help: "next pane", run: () => panes.step(1) },
   { group: "panes", id: "copy", keys: "ctrl+shift+c", mac: "ctrl+c", pane: true, help: "copy the selection", run: () => copySelection() },
   { group: "panes", id: "paste", keys: "ctrl+shift+v", mac: "ctrl+v", pane: true, help: WINDOWS ? "paste text" : "paste text (ctrl+v: an image, for Claude Code)", run: () => pasteText() },
-  // As in Windows Terminal. Elsewhere both keys stay with the terminal.
-  ...(WINDOWS
+  // As in Windows Terminal (`plainKeys`). A Mac has Cmd+C and Cmd+V.
+  ...(!MAC
     ? [
-        { group: "panes", id: "copy-or-interrupt", keys: "ctrl+c", pane: true, when: (event) => panes.active().typed() !== null && copies(panes.active().typed(), event), help: "copy the selection, else interrupt", run: () => copySelection({ clear: true }) },
-        { group: "panes", id: "paste-any", keys: "ctrl+v", pane: true, help: "paste text, else the image", run: () => pasteText({ orImage: true }) },
+        { group: "panes", id: "copy-or-interrupt", keys: "ctrl+c", pane: true, when: (event) => plain() && panes.active().typed() !== null && copies(panes.active().typed(), event), help: `${IN_TERMINAL}copy the selection, else interrupt`, run: () => copySelection({ clear: true }) },
+        { group: "panes", id: "paste-any", keys: "ctrl+v", pane: true, when: plain, help: `${IN_TERMINAL}paste text${WINDOWS ? ", else the image" : ""}`, run: () => pasteText({ orImage: true }) },
       ]
     : []),
   { group: "tabs", id: "add-project", keys: "ctrl+shift+t", help: "add a project", run: openProjectForm },

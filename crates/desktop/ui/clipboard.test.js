@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copies, copy, imageKey, paste } from "./clipboard.js";
+import { copies, copy, imageKey, paste, plainKeys, systemClipboard } from "./clipboard.js";
 
 function terminal(selected = "") {
   return {
@@ -54,4 +54,20 @@ test("without text, the agent gets the key that reads the image", async () => {
   await paste(pane, clipboard(), { image: imageKey("codex") });
   await paste(pane, clipboard());
   assert.deepEqual(pane.got, [["input", "\x1bv"], ["input", "\x16"]]);
+});
+
+test("Ctrl+C and Ctrl+V are the user's in their terminal, the agent's in a session but on Windows", () => {
+  assert.equal(plainKeys("terminal", false), true);
+  assert.equal(plainKeys("session", false), false);
+  assert.equal(plainKeys("files", false), false);
+  assert.equal(plainKeys("session", true), true);
+});
+
+test("on Linux Rust reads the clipboard, the page still writes it", async () => {
+  const page = clipboard("of the page");
+  const board = systemClipboard(page, true, async (command) => `${command} of Rust`);
+  assert.equal(await board.readText(), "clipboard_text of Rust");
+  await board.writeText("copied");
+  assert.equal(page.text, "copied");
+  assert.equal(systemClipboard(page, false, null), page);
 });

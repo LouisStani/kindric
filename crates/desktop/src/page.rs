@@ -31,8 +31,14 @@ fn every_vendored_script_is_loaded_and_has_its_license() {
 fn every_command_the_page_invokes_is_registered() {
     let main = include_str!("main.rs");
     let start = main.find("generate_handler![").unwrap();
-    let end = start + main[start..].find(']').unwrap();
-    let registered: Vec<&str> = main[start + "generate_handler![".len()..end].split(',').map(str::trim).filter(|name| !name.is_empty()).collect();
+    let end = start + main[start..].find("])").unwrap();
+    // A command of one system has its `#[cfg]` on the line before, one of another file its module in front.
+    let registered: Vec<&str> = main[start + "generate_handler![".len()..end]
+        .lines()
+        .map(|line| line.trim().trim_end_matches(','))
+        .filter(|line| !line.is_empty() && !line.starts_with("#["))
+        .map(|line| line.rsplit("::").next().unwrap_or(line))
+        .collect();
     let mut invoked = 0;
     for entry in fs::read_dir(ui()).unwrap() {
         let path = entry.unwrap().path();

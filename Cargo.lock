@@ -2509,6 +2509,7 @@ name = "kindric-desktop"
 version = "1.1.1"
 dependencies = [
  "fontdue",
+ "gtk",
  "kindric-core",
  "kindric-flows",
  "notify",

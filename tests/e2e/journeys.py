@@ -12,6 +12,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import unittest
 import zlib
@@ -27,6 +28,8 @@ OUT = os.environ.get("E2E_OUT", os.path.join(HOME, "e2e-out"))
 FAKE_SESSIONS = os.path.join(HOME, ".local/share/kindric-accounts", ACCOUNT, "fake/sessions.json")
 # Where the app writes its trace (KINDRIC_TRACE=1, set by inside.sh).
 TRACE = os.path.join(HOME, ".local/share/kindric/trace.log")
+# The clipboard as another program sees it.
+CLIPBOARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clipboard.py")
 # The theme kindric writes for Claude Code to follow (claude_theme.rs).
 CLAUDE_THEME = os.path.join(HOME, ".claude/themes/kindric.json")
 # Everything kindric, kindric-accounts and the fake claude write in the container's home.
@@ -1851,6 +1854,19 @@ try { localStorage.setItem("kept", "1"); reach.storage = "kept"; } catch { reach
 for (const [what, url] of [["network", "http://127.0.0.1:4444/status"], ["ipc", "ipc://localhost/current_list"]]) {
   try { await fetch(url, { mode: "no-cors" }); reach[what] = "reached"; } catch { reach[what] = "refused"; }
 }
+const read = async () => {
+  try { return await navigator.clipboard.readText(); } catch { return "refused"; }
+};
+reach.clipboard = await read();
+// Within a click too, which lets a page do more.
+document.addEventListener("click", async () => {
+  const field = document.body.appendChild(document.createElement("textarea"));
+  field.focus();
+  document.execCommand("paste");
+  const pasted = field.value;
+  field.remove();
+  document.body.dataset.clipboard = `${await read()} ${pasted}`;
+});
 document.getElementById("reach").textContent = JSON.stringify(reach);
 """,
 }
@@ -1900,6 +1916,9 @@ class ArtifactPageInKindric(Journey):
         self.assertEqual(driver.text(driver.find("#reach")), "", "no script runs in a preview")
         driver.parent_frame()
 
+        # What another program copied is not for the page.
+        holder = hold_clipboard("a secret")
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
         driver.click(artifact_row(driver, "page.html"))
         frame = wait_until("the page's frame", lambda: driver.find_all("#artifacts iframe.artifact-page") or None)[0]
         self.assertEqual(driver.attribute(frame, "sandbox"), "allow-scripts allow-forms")
@@ -1907,7 +1926,9 @@ class ArtifactPageInKindric(Journey):
 
         driver.frame(frame)
         reach = wait_until("the page's script", lambda: driver.text(driver.find("#reach")) or None)
-        self.assertEqual(json.loads(reach), {"parent": "refused", "own": "undefined", "storage": "refused", "network": "refused", "ipc": "refused"})
+        self.assertEqual(json.loads(reach), {"parent": "refused", "own": "undefined", "storage": "refused", "network": "refused", "ipc": "refused", "clipboard": "refused"})
+        driver.click(driver.find("#hello"))
+        self.assertEqual(wait_until("the click", lambda: driver.script("return document.body.dataset.clipboard ?? null;")), "refused ")
         self.assertEqual(driver.script("return getComputedStyle(document.getElementById('hello')).color;"), "rgb(1, 2, 3)")
 
         # The zoom and the width: the page is told another width, as in a browser.
@@ -3380,6 +3401,9 @@ class TrustAFolder(Journey):
 
         click_text(driver, "#new-message button", "trust it")
         wait_until("the helper window", lambda: dialog_open(driver, "helper"))
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "TrustAFolder-helper.png"))
+        self.assertLessEqual(lines_over(driver, "#helper-screen"), 0.5, "its last line is whole")
         # The terminal draws with WebGL: its text is not in the page. The pty keeps what is typed
         # until the fake claude reads its answer.
         driver.type_into(driver.find("#helper-screen .xterm-helper-textarea"), ARROW_DOWN + ENTER)
@@ -4319,6 +4343,95 @@ class TerminalOfASession(Journey):
 
         open_from_bar(driver, title)
         wait_until("its chip shows the session", lambda: chosen_line(driver) == "session")
+
+
+def lines_over(driver: Driver, box: str) -> float:
+    """By how many pixels the lines of the terminal in `box` go over its bottom margin."""
+    return driver.script("""const box = document.querySelector(arguments[0]);
+      const bottom = box.getBoundingClientRect().bottom - parseFloat(getComputedStyle(box).paddingBottom);
+      return box.querySelector('.xterm-screen').getBoundingClientRect().bottom - bottom;""", box)
+
+
+def hold_clipboard(text: str) -> subprocess.Popen[bytes]:
+    """Another program copies `text`: it holds it until stopped (tests/e2e/clipboard.py)."""
+    holder = subprocess.Popen([sys.executable, CLIPBOARD, "set", text])
+    wait_until(f"{text} in the clipboard", lambda: clipboard_text() == text)
+    return holder
+
+
+def clipboard_text() -> str:
+    """The text another program would paste."""
+    return subprocess.run([sys.executable, CLIPBOARD, "get"], capture_output=True, text=True, timeout=10).stdout
+
+
+class CopyAndPasteInTheTerminal(Journey):
+    """The terminal of a session and the session itself show their last line whole. In the terminal,
+    Ctrl+V and Ctrl+Shift+V paste what another program copied; Ctrl+C copies a selection, and
+    interrupts without one."""
+
+    def shell_input(self) -> str:
+        return wait_until("the shell", lambda: self.driver.find(SHELL))
+
+    def assert_inside(self, screen: str) -> None:
+        """The lines of the terminal in `screen` stop at its inner margin, at any height."""
+        for height in range(800, 820, 3):
+            self.driver.resize(1200, height)
+            time.sleep(0.3)
+            over = lines_over(self.driver, f"#panes .tab-page:not([hidden]) .pane.active {screen}")
+            with self.subTest(screen=screen, height=height):
+                self.assertLessEqual(over, 0.5, "pixels of the last lines out of the margin")
+
+    def test_copy_and_paste(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        start_in_project(driver)
+        self.assert_inside(".screen")
+        holder = hold_clipboard("pasted work:0")
+        driver.press(CONTROL, SHIFT, "v")
+        time.sleep(1)
+        holder.kill()
+        holder.wait()
+        driver.press(ENTER)
+        wait_until("the text pasted into the session", lambda: any("pasted work:0" in prompt for prompt in prompts_of(fake_sessions()[0]["sessionId"])))
+        driver.press(CONTROL, "t")
+        self.shell_input()
+        wait_until("its folder", lambda: texts(driver, ".shell-view .view-bar .value") == ["~/project"])
+        self.assert_inside(".shell")
+        driver.type_into(self.shell_input(), "seq 1 200" + ENTER)
+        time.sleep(1)
+        driver.screenshot(os.path.join(OUT, "CopyAndPasteInTheTerminal-bottom.png"))
+
+        for name, keys in [("ctrl-v", (CONTROL, "v")), ("ctrl-shift-v", (CONTROL, SHIFT, "v"))]:
+            with self.subTest(keys=name):
+                made = os.path.join(PROJECT, f"{name}.txt")
+                holder = hold_clipboard(f"touch {name}.txt")
+                try:
+                    driver.press(*keys)
+                    time.sleep(1)
+                    driver.screenshot(os.path.join(OUT, f"CopyAndPasteInTheTerminal-{name}.png"))
+                    driver.type_into(self.shell_input(), ENTER)
+                    wait_until("the pasted command run", lambda: os.path.exists(made), timeout=5)
+                finally:
+                    holder.kill()
+                    holder.wait()
+                    driver.press(CONTROL, "c")
+
+        for name, keys in [("ctrl-c", (CONTROL, "c")), ("ctrl-shift-c", (CONTROL, SHIFT, "c"))]:
+            with self.subTest(keys=name):
+                letter = "k" if name == "ctrl-c" else "m"
+                driver.type_into(self.shell_input(), f"clear; head -c 9000 /dev/zero | tr '\\0' {letter}" + ENTER)
+                time.sleep(1)
+                driver.drag_by(driver.find("#panes .tab-page:not([hidden]) .pane.active .shell .xterm-screen"), 80, 0)
+                driver.screenshot(os.path.join(OUT, f"CopyAndPasteInTheTerminal-{name}.png"))
+                driver.press(*keys)
+                wait_until("the selection copied", lambda: re.fullmatch(letter + "{5,}", clipboard_text()), timeout=5)
+                driver.press(CONTROL, "c")
+
+        driver.type_into(self.shell_input(), "sleep 100" + ENTER)
+        time.sleep(0.5)
+        driver.press(CONTROL, "c")
+        driver.type_into(self.shell_input(), "touch interrupted.txt" + ENTER)
+        wait_until("the command interrupted", lambda: os.path.exists(os.path.join(PROJECT, "interrupted.txt")))
 
 
 class FilesOfASession(Journey):

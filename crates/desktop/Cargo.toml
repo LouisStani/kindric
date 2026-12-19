@@ -23,6 +23,8 @@ notify = "8"
 smithay-client-toolkit = { version = "0.21", default-features = false }
 # The signal's message: letters drawn from a system font, in pure Rust.
 fontdue = "0.9"
+# The clipboard, which WebKitGTK does not give the page; already built for tauri.
+gtk = "0.18"
 
 [build-dependencies]
 tauri-build = "2.7"
