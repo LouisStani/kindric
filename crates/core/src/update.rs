@@ -10,11 +10,13 @@ use serde::Serialize;
 
 use crate::git::{failure, git, run, text};
 
-/// One change of `main` since the build: a pull request merged, or a commit pushed directly.
+/// One change since the build: a pull request merged into `main`, or a commit pushed directly,
+/// or for a kindric installed from a release, a newer release (`version`, `release.rs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Change {
     pub pull: Option<u32>,
     pub title: String,
+    pub version: Option<String>,
 }
 
 const MAIN: &str = "origin/main";
@@ -94,8 +96,8 @@ fn change(record: &str) -> Option<Change> {
     }
     let title = body.lines().map(str::trim).find(|line| !line.is_empty());
     match pull_number(subject) {
-        Some(number) => Some(Change { pull: Some(number), title: title.unwrap_or(subject).to_string() }),
-        None => Some(Change { pull: None, title: subject.to_string() }),
+        Some(number) => Some(Change { pull: Some(number), title: title.unwrap_or(subject).to_string(), version: None }),
+        None => Some(Change { pull: None, title: subject.to_string(), version: None }),
     }
 }
 
@@ -166,9 +168,9 @@ mod tests {
         assert_eq!(
             changes(&copy, &built).unwrap(),
             vec![
-                Change { pull: Some(7), title: "MCP: messages after /clear".to_string() },
-                Change { pull: None, title: "Docs: a typo".to_string() },
-                Change { pull: Some(5), title: "Atlas: a lighter sky".to_string() },
+                Change { pull: Some(7), title: "MCP: messages after /clear".to_string(), version: None },
+                Change { pull: None, title: "Docs: a typo".to_string(), version: None },
+                Change { pull: Some(5), title: "Atlas: a lighter sky".to_string(), version: None },
             ]
         );
     }

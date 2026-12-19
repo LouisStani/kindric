@@ -42,7 +42,7 @@ use kindric_core::launcher::{self, Request, resolve_directory};
 use kindric_core::mailbox::Mailbox;
 use kindric_core::accounts::SessionInfo;
 use kindric_core::artifacts::{self, Kind};
-use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, pull, refresher, self_install, shell, steps, update, worktrees};
+use kindric_core::{account_limits, accounts, activity, attach, atlas, codex_approval, note_uses, opencode, opencode_request, away, changes, checks, claude_theme, copy_files, images, mailbox, origins, overview, page_edit, pull, refresher, release, self_install, shell, steps, update, worktrees};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tauri::ipc::Response;
@@ -160,17 +160,25 @@ fn filter_sessions(shared: State<'_, Shared>, tab: PaneId, query: String) -> Vec
     view::filter(&shared.view.lock().unwrap_or_else(PoisonError::into_inner), tab, &query)
 }
 
-/// What `origin/main` has over the commit this program was built from, in the copy it was built
-/// from (decisions 691, 721). Fetches first: off the window's thread.
+/// Built by the release job (decision 853): updated from the releases, not from a copy.
+const FROM_RELEASE: bool = !env!("KINDRIC_RELEASE").is_empty();
+
+/// What kindric can update to. Installed from a release: the newer releases (decision 853).
+/// Built from a copy: what `origin/main` has over the commit this program was built from, in that
+/// copy (decisions 691, 721). Asks the network: off the window's thread.
 #[tauri::command(async)]
 fn update_changes(shared: State<'_, Shared>) -> Result<Vec<update::Change>, String> {
     let _span = shared.trace.span("update_changes");
+    if FROM_RELEASE {
+        return release::newer(env!("CARGO_PKG_VERSION"));
+    }
     let copy = Path::new(env!("KINDRIC_BUILT_COPY"));
     update::fetch(copy)?;
     update::changes(copy, env!("KINDRIC_BUILT_COMMIT"))
 }
 
-/// Where an update is, for the page: `pull`, `build`, then `install`.
+/// Where an update is, for the page: `pull`, `build`, then `install`; from a release, `download`
+/// then `installer`.
 #[derive(Clone, Serialize)]
 struct UpdateStep {
     step: &'static str,
@@ -189,6 +197,11 @@ fn update_install(app: AppHandle, shared: State<'_, Shared>) -> Result<(), Strin
     let tell = |step: &'static str| {
         let _ = app.emit("update-progress", UpdateStep { step });
     };
+    if FROM_RELEASE {
+        install_release(&tell)?;
+        shared.installed.store(true, Ordering::SeqCst);
+        return Ok(());
+    }
     let copy = Path::new(env!("KINDRIC_BUILT_COPY"));
     tell("pull");
     update::pull(copy)?;
@@ -199,6 +212,19 @@ fn update_install(app: AppHandle, shared: State<'_, Shared>) -> Result<(), Strin
     self_install::put_in_place(&built, &programs_folder()?)?;
     shared.installed.store(true, Ordering::SeqCst);
     Ok(())
+}
+
+/// Runs the installer of the newest release (decision 853) on the programs beside this one. On
+/// macOS this one runs from kindric.app, which the installer puts back in its own place.
+fn install_release(tell: &dyn Fn(&'static str)) -> Result<(), String> {
+    tell("download");
+    let newest = release::newer(env!("CARGO_PKG_VERSION"))?;
+    let version = newest.first().and_then(|change| change.version.clone()).ok_or("no newer release of kindric: nothing to install")?;
+    let folder = mailbox::data_dir().map_err(|error| format!("no folder for the installer: {error}"))?.join("update-installer");
+    let script = release::download_installer(&version, &folder)?;
+    tell("installer");
+    let programs = if cfg!(target_os = "macos") { None } else { Some(programs_folder()?) };
+    release::run_installer(&script, &version, programs.as_deref())
 }
 
 /// The lock the old window holds while the new one starts (`self_install::hold_restart`).

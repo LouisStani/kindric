@@ -9,6 +9,11 @@ fn main() {
     println!("cargo:rustc-env=KINDRIC_BUILT_COMMIT={commit}");
     println!("cargo:rustc-env=KINDRIC_BUILT_COPY={}", main_copy(&manifest).unwrap_or_default());
     watch_head(&manifest);
+    // Set by the release job (decision 853): a kindric installed from a release updates itself
+    // from the releases, not from the copy the build machine had.
+    println!("cargo:rerun-if-env-changed=KINDRIC_RELEASE");
+    let release = std::env::var("KINDRIC_RELEASE").is_ok_and(|value| value == "1");
+    println!("cargo:rustc-env=KINDRIC_RELEASE={}", if release { "1" } else { "" });
     tauri_build::build();
 }
 

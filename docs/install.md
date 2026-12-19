@@ -66,7 +66,7 @@ Open kindric from the menu, or run `kindric-desktop`. Until everything is set up
 
 ## Update
 
-Run the same command again. It replaces the programs and leaves your accounts and settings alone. A kindric already running keeps the old programs until it restarts, except the service of the workflows, which the installer starts again: a step it cut runs again.
+The app shows **↑** beside its name when a newer release is out: **update** in its list runs the installer for you (see [desktop.md](desktop.md#updates)). Or run the same command again. It replaces the programs and leaves your accounts and settings alone. A kindric already running keeps the old programs until it restarts, except the service of the workflows, which the installer starts again: a step it cut runs again.
 
 To install a given version instead of the latest (1.0.0 or later: older releases have no archives for the installers):
 
