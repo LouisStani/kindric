@@ -23,7 +23,7 @@ pub struct AttachCommand {
     pub directory: Option<PathBuf>,
 }
 
-fn colours() -> Vec<(String, String)> {
+pub(crate) fn colours() -> Vec<(String, String)> {
     vec![("TERM".into(), "xterm-256color".into()), ("COLORTERM".into(), "truecolor".into())]
 }
 

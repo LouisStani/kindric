@@ -43,3 +43,20 @@ export function groupInPlay(chip, file) {
   if (chip && !chip.all) return chip.group;
   return file?.group ?? null;
 }
+
+// The groups the artifacts of one session show: those with a file of it, and those made here
+// (`made`, a set of names), empty or not. The other groups of the project say nothing of it.
+export function groupsOfSession(blocks, made) {
+  return blocks.filter((block) => block.name === null || block.files.length > 0 || made.has(block.name));
+}
+
+// What a list is drawn from, as one text: what is new does not count, its mark goes by itself.
+export function drawnFrom(blocks) {
+  return JSON.stringify(blocks.map((block) => [block.name, block.files.map((file) => [file.name, file.modified])]));
+}
+
+// What the line of a session says on its right: the new files first, else how many it kept.
+export function artifactsSide(kept, fresh) {
+  if (fresh > 0) return `${fresh} new`;
+  return kept > 0 ? `${kept}` : "";
+}

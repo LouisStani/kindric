@@ -410,6 +410,58 @@ body {
   color: var(--waiting);
 }
 
+/* Under a session a pane shows: the session, its terminal, its files, its artifacts; the one
+   chosen has the pane. */
+.session-views {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  background: var(--raised);
+  border-left: 2px solid var(--text-strong);
+}
+
+#bar .session-view {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 28px;
+  font-size: 12px;
+  text-align: left;
+  color: var(--faint-text);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+#bar .session-view .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+#bar .session-view:hover {
+  color: var(--text-strong);
+  background: var(--line);
+}
+
+#bar .session-view[aria-current] {
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.view-name {
+  flex: 1;
+}
+
+.view-side {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--faint-text);
+}
+
 .chip-note {
   padding: 8px 10px;
   color: var(--faint-text);
@@ -1072,6 +1124,246 @@ ol, ul {
   opacity: 0.5;
 }
 
+/* The terminal, the files or the artifacts of the session, in its place (shell-view.js,
+   files-view.js, artifacts-view.js). The
+   session keeps running under them. */
+.pane:not([data-view="session"]) > .screen, .pane:not([data-view="session"]) > .placeholder {
+  display: none;
+}
+
+.view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+.view-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 40px;
+  padding: 0 16px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--faint-text);
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.view-bar > .value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.view-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.view-link {
+  flex: none;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.view-link:hover:not(:disabled), .view-link.on {
+  color: var(--text-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.view-link:disabled {
+  cursor: default;
+}
+
+.view-link[hidden] {
+  display: none;
+}
+
+.shell {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px;
+}
+
+.files-view {
+  flex-direction: row;
+}
+
+.files-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, 40%);
+  border-right: var(--stroke) solid var(--line);
+}
+
+.files-find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 16px;
+  color: var(--faint-text);
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.files-find > .icon {
+  flex: none;
+}
+
+.files-find-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  outline: none;
+}
+
+.files-copies {
+  flex: none;
+  margin: 8px 8px 0;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.files-copies[hidden] {
+  display: none;
+}
+
+.files-tree {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 0;
+  outline: none;
+}
+
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 16px 0 calc(16px + 20px * var(--depth));
+  white-space: nowrap;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.files-row > .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--faint-text);
+}
+
+.files-row[aria-expanded="false"] > .icon {
+  transform: rotate(-90deg);
+}
+
+.files-row:hover, .files-row.selected {
+  color: var(--text-strong);
+  background: var(--raised);
+}
+
+.files-row.selected {
+  font-weight: 700;
+}
+
+/* The line the keys are on, once the tree has them. */
+.files-tree:focus-visible > .cursor-on {
+  color: var(--text-strong);
+  box-shadow: inset 2px 0 0 var(--text-strong);
+}
+
+.files-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-row.deleted > .files-name {
+  text-decoration: line-through;
+}
+
+.files-letter {
+  flex: none;
+  font-weight: 700;
+  color: var(--faint-text);
+}
+
+.files-note {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--faint-text);
+  overflow-wrap: anywhere;
+}
+
+.files-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.files-text {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 0;
+  overflow: auto;
+  line-height: 1.6;
+  color: var(--terminal-text);
+  outline: none;
+}
+
+.files-lines {
+  width: max-content;
+  min-width: 100%;
+  counter-reset: line;
+}
+
+.files-lines > div {
+  padding: 0 16px;
+  white-space: pre;
+}
+
+.files-lines.numbered > div {
+  padding-left: 0;
+  border-left: 2px solid transparent;
+}
+
+.files-lines.numbered > div::before {
+  counter-increment: line;
+  content: counter(line);
+  display: inline-block;
+  width: 5ch;
+  margin-right: 2ch;
+  text-align: right;
+  color: var(--faint);
+}
+
+.files-lines.numbered > .changed {
+  border-left-color: var(--text-strong);
+}
+
 .pane-images {
   position: absolute;
   top: 0;
@@ -1395,6 +1687,43 @@ input:focus, select:focus {
 
 #artifacts.viewing .artifacts-hint {
   margin: 0;
+  padding: 4px 12px 8px;
+}
+
+/* The artifacts of one session, in its pane: the list takes the height, a file shown all of it. */
+.artifacts-view {
+  outline: none;
+}
+
+.artifacts-view > .artifacts-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px 0;
+}
+
+.artifacts-view .artifacts-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.artifacts-view > .artifacts-hint {
+  margin: 0;
+  padding: 8px 16px;
+}
+
+.artifacts-view.viewing > .view-bar {
+  display: none;
+}
+
+.artifacts-view.viewing > .artifacts-body {
+  display: block;
+  padding: 0;
+}
+
+.artifacts-view.viewing > .artifacts-hint {
   padding: 4px 12px 8px;
 }
 
@@ -1823,6 +2152,12 @@ input:focus, select:focus {
   border: var(--stroke) solid transparent;
   border-radius: var(--radius);
   cursor: pointer;
+}
+
+/* Said again after .artifact, whose own border would hide the one of .selected. */
+.artifact.selected {
+  background: var(--raised);
+  border-color: var(--active);
 }
 
 .artifact.dragging {

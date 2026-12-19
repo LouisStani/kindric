@@ -3943,7 +3943,7 @@ class ControlCenterFigures(Journey):
     """What the status line wrote down shows in the control center: the account's 5 h and 7 day
     limits, framed past 80 %, with when the 5 h window starts again, and how full each session's
     context is. A row counts the files its session kept for the user, the new ones too; a click
-    opens the artifacts window, after which none is new."""
+    opens them in the session's pane, after which none is new."""
 
     started = [("alpha", "make touch:a.txt touch:b.txt work:0"), ("beta", "rest work:0")]
 
@@ -3979,9 +3979,10 @@ class ControlCenterFigures(Journey):
         self.assertEqual(self.cell("beta", ".row-kept"), "nothing kept")
         found = driver.script("""return [...document.querySelectorAll('article.control-row')].find((row) => row.querySelector('.row-name').textContent === 'alpha').querySelector('.row-kept');""")
         driver.click(str(found[ELEMENT_KEY]))
-        wait_until("the artifacts window", lambda: dialog_open(driver, "artifacts"))
-        driver.press(ESCAPE)
-        wait_until("the artifacts window closed", lambda: not dialog_open(driver, "artifacts"))
+        wait_until("alpha's artifacts in its pane", lambda: sorted(texts(driver, "#panes .tab-page:not([hidden]) .pane.active .artifacts-view:not([hidden]) .artifact-name")) == ["a.txt", "b.txt"])
+        self.assertFalse(dialog_open(driver, "artifacts"), "in the pane, not in a window")
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center again", lambda: not overview_hidden(driver))
         wait_until("none new once seen", lambda: self.cell("alpha", ".row-kept") == "2 kept" or None)
 
 
@@ -4203,6 +4204,254 @@ class DirectoryFieldCompletion(Journey):
         driver.type_into(field, ARROW_DOWN + ENTER)
         wait_until("taken by Down and Enter", lambda: self.value() == f"{self.SHOWN}/.hidden" or None)
         self.assertTrue(dialog_open(driver, "new-project"), "Enter on a suggestion submitted the form")
+
+
+def read_text(path: str) -> str | None:
+    try:
+        with open(path) as source:
+            return source.read().strip()
+    except OSError:
+        return None
+
+
+def session_lines(driver: Driver) -> list[list[Any]]:
+    """The lines under the sessions shown in a pane: [text, chosen] for each."""
+    found: list[list[Any]] = driver.script("""return [...document.querySelectorAll('#chips .session-view')].map(
+      (line) => [line.textContent, line.hasAttribute('aria-current')]);""")
+    return found
+
+
+def chosen_line(driver: Driver) -> str | None:
+    return next((str(text) for text, chosen in session_lines(driver) if chosen), None)
+
+
+# Where the keys go in the shell shown in the active pane.
+SHELL = "#panes .tab-page:not([hidden]) .pane.active .shell .xterm-helper-textarea"
+
+
+class TerminalOfASession(Journey):
+    """The lines under an open session: its terminal takes the pane, a shell in the session's
+    folder; it goes on while the session shows, and what it printed is still there. Its end is
+    said, and Enter starts another. The session goes on under it and takes the keys back."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        fresh_repository()
+        super().setUpClass()
+
+    def shown(self, css: str) -> bool:
+        return bool(self.driver.script("const node = document.querySelector('#panes .tab-page:not([hidden]) .pane.active').querySelector(arguments[0]); return Boolean(node) && node.getClientRects().length > 0;", css))
+
+    def run_in_shell(self, command: str) -> None:
+        self.driver.type_into(wait_until("the shell", lambda: self.driver.find(SHELL)), command + ENTER)
+
+    def test_shell_beside_the_session(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        self.assertEqual(session_lines(driver), [], "no session open, no line")
+        title = start_in_project(driver)
+        self.assertEqual(session_lines(driver), [["session", True], ["terminal", False], ["files", False], ["artifacts", False]])
+
+        click_text(driver, "#chips .session-view", "terminal")
+        wait_until("the terminal in the pane", lambda: self.shown(".shell .xterm-screen"))
+        self.assertFalse(self.shown(".screen"), "the session makes room")
+        self.assertEqual(chosen_line(driver), "terminal")
+        wait_until("its folder", lambda: texts(driver, ".shell-view .view-bar .value") == ["~/project"])
+        wait_until("its branch", lambda: texts(driver, ".shell-view .view-branch")[0] != "")
+        self.run_in_shell("pwd > from-shell.txt; git switch -c other-branch; seq 1 5")
+        made = os.path.join(PROJECT, "from-shell.txt")
+        wait_until("the command run in the folder", lambda: read_text(made) == PROJECT)
+        wait_until("the new branch", lambda: texts(driver, ".shell-view .view-branch") == ["other-branch"], timeout=15)
+        driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
+
+        self.run_in_shell("sleep 2; touch while-away.txt")
+        driver.press(CONTROL, SHIFT, "j")
+        wait_until("the session back", lambda: chosen_line(driver) == "session" and self.shown(".screen"))
+        type_in_session = "hello work:1"
+        driver.script("return document.activeElement.closest('.screen') !== null") or self.fail("the keys go to the session")
+        driver.type_into(driver.find("#panes .tab-page:not([hidden]) .pane.active .screen .xterm-helper-textarea"), type_in_session + ENTER)
+        wait_until("the turn typed", lambda: any(type_in_session in prompt for prompt in prompts_of(fake_sessions()[0]["sessionId"])))
+        wait_until("the shell went on", lambda: os.path.exists(os.path.join(PROJECT, "while-away.txt")), timeout=15)
+
+        driver.press(CONTROL, SHIFT, "j")
+        wait_until("the terminal again", lambda: chosen_line(driver) == "terminal")
+        wait_until("the keys in it", lambda: driver.script("return document.activeElement.closest('.shell') !== null"))
+        self.run_in_shell("exit")
+        time.sleep(1)
+        driver.screenshot(os.path.join(OUT, "TerminalOfASession-ended.png"))
+        self.run_in_shell("")
+        time.sleep(1)
+        self.run_in_shell("touch another-shell.txt")
+        wait_until("another shell after Enter", lambda: os.path.exists(os.path.join(PROJECT, "another-shell.txt")), timeout=15)
+
+        open_from_bar(driver, title)
+        wait_until("its chip shows the session", lambda: chosen_line(driver) == "session")
+
+
+class FilesOfASession(Journey):
+    """Ctrl+Shift+P: the files of the session's folder in its pane, the changed ones with their
+    letter; a file with its changed lines marked, its diff, the tree by the keys, a file found by
+    its name; a file the session writes next shows without asking."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        fresh_repository()
+        for name in ["src/app/main.py", "src/app/cart.py", "src/util.py", "docs/guide.md", "notes.txt"]:
+            path = os.path.join(PROJECT, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as source:
+                source.write("".join(f"line {number} of {name}\n" for number in range(1, 61)))
+        with open(os.path.join(PROJECT, ".gitignore"), "w") as ignored:
+            ignored.write("secret.env\n")
+        with open(os.path.join(PROJECT, "secret.env"), "w") as secret:
+            secret.write("X=1\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "files")
+        super().setUpClass()
+
+    def tree(self) -> list[str]:
+        return texts(self.driver, ".files-tree .files-row")
+
+    def file_shown(self) -> str:
+        return texts(self.driver, ".files-main .value")[0]
+
+    def test_tree_file_diff_and_find(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        start_in_project(driver)
+        type_in_pane(driver, "touch:notes.txt touch:src/app/new.py work:1")
+        wait_until("the files written", lambda: os.path.exists(os.path.join(PROJECT, "src/app/new.py")) and fake_sessions()[0].get("detail") == "waiting for you", timeout=30)
+        wait_until("how many it changed", lambda: ["files2 changed", False] in session_lines(driver), timeout=30)
+
+        driver.press(CONTROL, SHIFT, "p")
+        tree = wait_until("the tree", lambda: self.tree() or None)
+        self.assertEqual(tree, ["docs", "src", "app", "cart.py", "main.py", "new.pyA", "util.py", ".gitignore", "notes.txtM", "README"])
+        self.assertTrue(str(chosen_line(driver)).startswith("files"))
+        click_text(driver, ".files-tree .files-row", "cart.py")
+        wait_until("its text", lambda: len(texts(driver, ".files-lines > div")) == 60)
+        self.assertEqual(texts(driver, ".files-lines > .changed"), [])
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "FilesOfASession-file.png"))
+
+        driver.press(ARROW_DOWN)
+        driver.press(ARROW_DOWN)
+        wait_until("the file the keys chose", lambda: self.file_shown() == "src/app/new.py")
+        wait_until("every line of a new file marked", lambda: len(texts(driver, ".files-lines > .changed")) > 0)
+        driver.press(ARROW_LEFT)
+        driver.press(ARROW_LEFT)
+        wait_until("its folder closed", lambda: "cart.py" not in self.tree())
+        click_text(driver, ".files-tree .files-row", "notes.txtM")
+        wait_until("the changed file", lambda: self.file_shown() == "notes.txt")
+        driver.click(wait_until("its counts", lambda: driver.find(".files-counts")))
+        wait_until("its diff", lambda: any(line.startswith("-line 1 of notes.txt") for line in texts(driver, ".files-lines > div")))
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "FilesOfASession-diff.png"))
+
+        driver.type_into(driver.find(".files-find-input"), "guide" + ENTER)
+        wait_until("the file found", lambda: self.file_shown() == "docs/guide.md")
+        self.assertEqual(len(self.tree()), 1)
+
+        driver.press(CONTROL, SHIFT, "p")
+        wait_until("the session back", lambda: chosen_line(driver) == "session")
+        type_in_pane(driver, "work:4 touch:later.txt")
+        driver.press(CONTROL, SHIFT, "p")
+        driver.clear(driver.find(".files-find-input"))
+        driver.type_into(driver.find(".files-find-input"), "later")
+        wait_until("the file written meanwhile", lambda: self.tree() == ["later.txtA"], timeout=40)
+        driver.type_into(driver.find(".files-find-input"), ESCAPE)
+
+
+class ArtifactsOfASession(Journey):
+    """Ctrl+Shift+A over a session: what it kept, in its pane, and nothing of the other session.
+    Each keeps its own page: the image open in one is not in the other, and is still open on the
+    way back. A file kept meanwhile shows by itself; "whole project" shows those of both."""
+
+    started = [("painter", "make touch:logo.png touch:banner.png work:0"), ("writer", "make touch:report.md touch:later.md work:0")]
+    VIEW = "#panes .tab-page:not([hidden]) .pane.active .artifacts-view:not([hidden])"
+
+    def rows(self) -> list[str]:
+        return texts(self.driver, f"{self.VIEW} .artifact .artifact-name")
+
+    def image_shown(self) -> str | None:
+        found = self.driver.script("return document.querySelector(arguments[0])?.alt ?? null;", f"{self.VIEW}.viewing .viewer-stage img")
+        return str(found) if found else None
+
+    def side(self) -> str:
+        return next(str(text) for text, _ in session_lines(self.driver) if str(text).startswith("artifacts"))
+
+    def keep(self, session: str, name: str) -> None:
+        mcp_call(session_id_of(session), "keep_artifact", {"path": name, "for": "user"})
+
+    def test_each_session_has_its_own_page(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        names = ("logo.png", "banner.png", "report.md", "later.md")
+        wait_until("the files of the sessions", lambda: all(os.path.exists(os.path.join(PROJECT, name)) for name in names))
+        for name, width, color in (("logo.png", 600, (200, 60, 60)), ("banner.png", 1600, (60, 90, 200))):
+            with open(os.path.join(PROJECT, name), "wb") as out:
+                out.write(png(width, 500, color))
+        self.keep("painter", "logo.png")
+        time.sleep(1.1)
+        self.keep("painter", "banner.png")
+        self.keep("writer", "report.md")
+
+        open_from_bar(driver, "painter")
+        wait_until("what is new under the session", lambda: self.side() == "artifacts2 new")
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("its two files alone", lambda: self.rows() == ["banner.png", "logo.png"])
+        self.assertFalse(dialog_open(driver, "artifacts"), "in the pane, not in a window")
+        self.assertEqual(texts(driver, f"{self.VIEW} .artifact-new"), ["new", "new"])
+        wait_until("seen", lambda: self.side() == "artifacts2")
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactsOfASession-list.png"))
+
+        driver.press(ARROW_DOWN)
+        driver.press(ENTER)
+        wait_until("the image over the pane", lambda: self.image_shown() == "logo.png")
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactsOfASession-image.png"))
+
+        open_from_bar(driver, "writer")
+        wait_until("the other session itself", lambda: chosen_line(driver) == "session")
+        self.assertEqual(driver.find_all(self.VIEW), [], "never the page of the session before")
+        wait_until("its own new file", lambda: self.side() == "artifacts1 new")
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("its file alone", lambda: self.rows() == ["report.md"])
+        self.assertIsNone(self.image_shown())
+        time.sleep(1.1)
+        self.keep("writer", "later.md")
+        wait_until("the file kept meanwhile", lambda: self.rows() == ["later.md", "report.md"])
+
+        open_from_bar(driver, "painter")
+        wait_until("the image left open", lambda: self.image_shown() == "logo.png")
+        self.assertTrue(str(chosen_line(driver)).startswith("artifacts"))
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "ArtifactsOfASession-back.png"))
+        driver.press(ESCAPE)
+        wait_until("the list, on the image seen", lambda: texts(driver, f"{self.VIEW} .artifact.selected .artifact-name") == ["logo.png"])
+
+        driver.press("n")
+        field = wait_until("the name of the new group", lambda: driver.find(f"{self.VIEW} form.artifact-naming input"))
+        driver.type_into(field, "logos" + ENTER)
+        chips = f"{self.VIEW} .artifacts-chip"
+        wait_until("the new group", lambda: texts(driver, chips) == ["all 2", "unsorted 2", "logos 0"])
+        driver.press("m")
+        driver.press(ENTER)
+        wait_until("the file moved", lambda: texts(driver, chips) == ["all 2", "unsorted 1", "logos 1"])
+
+        driver.click(driver.find(f"{self.VIEW} .artifacts-whole"))
+        wait_until("those of the project", lambda: dialog_open(driver, "artifacts") and artifact_heads(driver) == ["unsorted · 3", "logos · 1"])
+        driver.press(ESCAPE)
+        wait_until("the window closed", lambda: not dialog_open(driver, "artifacts"))
+
+        open_from_bar(driver, "writer")
+        wait_until("the list of the other session", lambda: texts(driver, chips) == ["all 2", "unsorted 2"])
+        open_from_bar(driver, "writer")
+        wait_until("a second click on its chip, the session", lambda: chosen_line(driver) == "session")
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("its artifacts by the keys", lambda: str(chosen_line(driver)).startswith("artifacts"))
+        driver.press(CONTROL, SHIFT, "a")
+        wait_until("the same keys, the session back", lambda: chosen_line(driver) == "session")
 
 
 class CopyAndPaste(Journey):

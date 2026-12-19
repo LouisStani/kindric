@@ -71,6 +71,12 @@
     "age": { "selector": ".chip-age", "order": 6, "what": "how long ago it last did something" },
     "about": { "selector": ".chip-about", "order": 98, "what": "its account and what it does, or what it asks, on a second line" }
   },
+  "session-views": {
+    "session": { "selector": ".session-view[data-view=\"session\"]", "order": 1, "what": "under a session a pane shows: the session itself" },
+    "terminal": { "selector": ".session-view[data-view=\"terminal\"]", "order": 2, "what": "its terminal" },
+    "files": { "selector": ".session-view[data-view=\"files\"]", "order": 3, "what": "its files, with how many it changed" },
+    "artifacts": { "selector": ".session-view[data-view=\"artifacts\"]", "order": 4, "what": "what it kept for you, with how many files" }
+  },
   "welcome": {
     "title": { "selector": "#welcome > h1", "what": "\"get started\", above what is left to set up" },
     "hint": { "selector": "#welcome > p", "what": "the line under the list, with its key" }
