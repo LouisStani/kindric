@@ -47,6 +47,7 @@ pub mod refresher;
 pub mod rules;
 pub mod registry;
 pub mod registry_add;
+pub mod release;
 pub mod search;
 pub mod self_install;
 pub mod session_add;

@@ -144,7 +144,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      # Marked as a release: it updates itself from the releases (decision 853).
       - run: cargo build --locked --release -p kindric -p kindric-accounts -p kindric-desktop --target ${{ matrix.target }}
+        env:
+          KINDRIC_RELEASE: "1"
       # The archive the installers download, and kindric-accounts alone, as its README installs it.
       - name: Pack the archive
         shell: bash
