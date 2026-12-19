@@ -5,6 +5,7 @@ import { mark, note, startTrace, traced } from "./trace.js";
 import { askTrust } from "./helper.js";
 import { checkItems, coversOverview, toDoCount } from "./welcome.js";
 import { ArtifactsWindow } from "./artifacts.js";
+import { keepKeyboard } from "./keyboard.js";
 import { AccountList } from "./launcher.js";
 import { ChangesWindow } from "./changes.js";
 import { WorktreesWindow } from "./worktrees.js";
@@ -23,6 +24,7 @@ import { UpdateBadge } from "./update.js";
 import { StatsWindow } from "./stats-window.js";
 import { GroupsPage } from "./groups-page.js";
 import { AgentsPage } from "./agents-page.js";
+import { WorkPages } from "./work-pages.js";
 import { WorkflowsPage } from "./workflows-page.js";
 import { Outbox } from "./outbox.js";
 import { applyUi } from "./ui-file.js";
@@ -152,7 +154,7 @@ function chip(session, index) {
   item.append(element("span", "chip-age", ageOf(session.last_active, Date.now())));
   item.append(element("span", "chip-about", aboutOf(session)));
   item.append(element("span", "pos", index < 9 ? `${index + 1}` : ""));
-  if (!panes.state.overview && panes.shows(session)) item.classList.add("open");
+  if (panes.onScreen(panes.state.active) && panes.shows(session)) item.classList.add("open");
   item.addEventListener("click", () => traced("chip click", () => openSession(session)));
   chipTip.add(item, session);
   return item;
@@ -178,28 +180,8 @@ function renderChips(view) {
   const lines = sessions.map(chip);
   if (!view.loaded) lines.push(element("li", "chip-note", "loading…"));
   else if (sessions.length === 0) lines.push(element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
-  const paused = pausedHere();
-  if (paused > 0) lines.push(pausedLine(paused));
   document.getElementById("chips").replaceChildren(...lines);
   chipTip.redraw();
-}
-
-// A paused session leaves the column (it comes back once opened): how many there are, and the way
-// to them.
-function pausedHere() {
-  if (panes.state === null) return 0;
-  const tab = panes.activeTab();
-  return lastView.sessions.filter((session) => session.tab === tab.id && !session.hidden && session.state === "paused").length;
-}
-
-function pausedLine(count) {
-  const line = element("li", "chip-note");
-  const button = element("button", "paused-line", `paused · ${count}`);
-  button.type = "button";
-  button.title = `find them (${keyText("find-session")})`;
-  button.addEventListener("click", openPicker);
-  line.append(button);
-  return line;
 }
 
 // The name of the project shown, and what waits for the user while the column is folded.
@@ -453,8 +435,9 @@ function placeWelcome() {
   const sessions = lastView?.sessions.length ?? 0;
   const welcoming = onOverview ? coversOverview(welcome.lines, sessions) : toDoCount(welcome.lines) > 0 && empty;
   overview.setSetup(sessions === 0 ? 0 : toDoCount(welcome.lines), keyText("help"));
-  document.getElementById("welcome").hidden = !welcoming;
-  placeTabLaunch(tab, empty && !welcoming && !onOverview);
+  const covered = panes.covered !== null;
+  document.getElementById("welcome").hidden = !welcoming || covered;
+  placeTabLaunch(tab, empty && !welcoming && !onOverview && !covered);
 }
 
 // A project's tab with no session shows the list of accounts over its panes, once the sessions
@@ -1369,6 +1352,8 @@ function onKey(event) {
   if (shortcut.pane && !document.activeElement?.closest("#panes")) return;
   event.preventDefault();
   if (document.querySelector("dialog[open]")) return;
+  // The panes are not on screen: nothing to split or to close there.
+  if (panes.covered !== null && shortcut.group === "panes") return;
   traced(`key ${keyName(event)}`, shortcut.run);
 }
 
@@ -1448,6 +1433,18 @@ const panes = new Panes(document.getElementById("panes"), document.getElementByI
   onChangedClick: openChanges,
   imagesOf: (key) => rowOf(key)?.images ?? [],
   colorsOf: projectColorsOf,
+  onUncover: () => workPages.leave(),
+});
+
+// agents and workflows, shown in place of the sessions; the button of the one open is marked.
+const workPages = new WorkPages({
+  onShown: (root) => {
+    for (const button of document.querySelectorAll("#bar [data-run]")) {
+      if (root !== null && button.dataset.run === root.id) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    panes.cover(root);
+  },
 });
 
 const sidebar = new Sidebar({
@@ -1471,8 +1468,8 @@ const labelOf = (account, session) => lastView.sessions.find((row) => row.accoun
 const usageWindow = new UsageWindow(document.getElementById("usage"), { labelOf });
 const statsWindow = new StatsWindow(document.getElementById("stats"), { labelOf });
 const groupsPage = new GroupsPage(document.getElementById("groups"), { view: () => ({ accounts: lastView.accounts, sessions: lastView.sessions }) });
-const agentsPage = new AgentsPage(document.getElementById("agents"), { accounts: () => accountStatuses });
-const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), document.getElementById("workflows-going"), () => ({
+const agentsPage = new AgentsPage(document.getElementById("agents"), workPages, { accounts: () => accountStatuses });
+const workflowsPage = new WorkflowsPage(document.getElementById("workflows"), workPages, document.getElementById("workflows-going"), () => ({
   accounts: lastView.accounts,
   project: panes.state === null || panes.state.overview ? null : (panes.activeTab()?.project?.directory ?? null),
   labels: accountLabels,
@@ -1503,6 +1500,14 @@ function openSettings() {
 const sessionDirectory = directoryField("new-form");
 const projectDirectory = directoryField("project-form");
 
+const quick = document.getElementById("quick");
+const projectMenu = document.getElementById("project-menu");
+keepKeyboard(window, {
+  shown: () => panes.state !== null && panes.onScreen(panes.state.active) && !document.querySelector("dialog[open]"),
+  // The list of accounts of a project with no session, and the menu of the projects.
+  holders: () => [quick, projectMenu].filter((holder) => !holder.hidden),
+  give: () => (quick.hidden ? panes.focus() : quick.focus()),
+});
 document.addEventListener("keydown", onKey);
 window.addEventListener("focus", checkOnReturn);
 // Each button of the column runs a shortcut, and names its keys: read at each hover, as they can
@@ -1532,10 +1537,18 @@ for (const dialog of document.querySelectorAll("dialog")) {
 // A key pressed in a dialog that closes it (Escape, Enter in its form) gives the keyboard back to
 // the pane at once, and WebKitGTK then sends the key's keypress there: xterm would pass it on to
 // Claude Code, and an Escape stops its turn. That keypress stays out of the terminal. Seen in the
-// trace: keydown in the dialog, keypress on the pane's textarea. The menu of the projects closes
-// the same way.
+// trace: keydown in the dialog, keypress on the pane's textarea. The menu of the projects and the
+// pages of #work close the same way.
 let pressedIn = null;
-document.addEventListener("keydown", (event) => (pressedIn = event.target instanceof Element ? event.target.closest("dialog, #project-place") : null), true);
+document.addEventListener(
+  "keydown",
+  (event) => {
+    const place = event.target instanceof Element ? event.target.closest("dialog, #project-place, .page") : null;
+    // A page drawn again leaves the focus on the body.
+    pressedIn = place ?? (event.target === document.body ? panes.covered : null);
+  },
+  true,
+);
 document.addEventListener(
   "keypress",
   (event) => {
@@ -1573,7 +1586,7 @@ outbox.collect();
 // Tauri takes files dropped on the window itself and gives their paths here, at a place in
 // physical pixels.
 await listen("tauri://drag-drop", ({ payload }) => {
-  if (document.querySelector("dialog[open]") || !payload.paths?.length) return;
+  if (document.querySelector("dialog[open]") || panes.covered !== null || !payload.paths?.length) return;
   const ratio = window.devicePixelRatio || 1;
   panes.dropFiles(payload.paths, payload.position.x / ratio, payload.position.y / ratio);
 });

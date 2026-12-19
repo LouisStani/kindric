@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { chain, duration, endText, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, runningCount, scheduleText, stage, startedByText, startsOf, when } from "./workflows-board.js";
+import { chain, duration, endText, folderName, gaveText, goingCount, history, lastRun, lasted, matching, projectsOf, scheduleText, stage, startedByText, startsOf, when } from "./workflows-board.js";
 
 // Local noon, 14 Dec 2026, in seconds and milliseconds.
 const NOON = new Date(2026, 11, 14, 12, 0).getTime();
@@ -69,8 +69,6 @@ test("a blueprint says how it starts and what a missed start does", () => {
 test("the bar counts the runs going and the launches waiting", () => {
   const listing = { runs: [row({ id: "a" }), row({ id: "b", ended: { at: at(14, 9), end: "finished" } }), row({ id: "c", blueprint: "notes" })], waiting: [{ id: "w", blueprint: "triage" }] };
   assert.equal(goingCount(listing), 3);
-  assert.equal(runningCount(listing, "triage"), 2);
-  assert.equal(runningCount(listing, "notes"), 1);
   assert.equal(lastRun(listing, "triage").id, "a");
   assert.equal(lastRun(listing, "other"), null);
   assert.equal(goingCount(undefined), 0);
@@ -88,18 +86,18 @@ test("a going run says where it is, its pass, a wait for an account and what sen
   });
   const seen = stage(going, NOON);
   assert.deepEqual(seen.boxes.map((box) => box.state), ["done", "running", "waiting", "done", "none"]);
-  assert.equal(seen.head, "2/5 · Fix the top issue, Review");
+  assert.equal(seen.head, "Fix the top issue, Review · 2 of 5");
   assert.deepEqual(seen.badges, [
     { kind: "back", text: "Sum up lacks the risk list" },
     { kind: "pass", text: "Fix the top issue pass 2" },
     { kind: "waiting", text: "account louis at its limit · resumes today 14:00" },
   ]);
-  assert.equal(stage(row({ nodes: [node("start", "Start", 0, null)] }), NOON).head, "0/1 · starting");
+  assert.equal(stage(row({ nodes: [node("start", "Start", 0, null)] }), NOON).head, "starting · 0 of 1");
 });
 
 test("an ended run says only how it ended", () => {
   const ended = row({ ended: { at: at(14, 9), end: "stopped" }, nodes: [node("start", "Start", 1, { state: "done", at: 1, seq: 1 }), node("fix", "Fix", 9, { state: "stopped", at: 2 })] });
-  assert.deepEqual(stage(ended, NOON), { boxes: [{ id: "start", title: "Start", state: "done", pass: 1 }, { id: "fix", title: "Fix", state: "stopped", pass: 9 }], done: 1, total: 2, head: "1/2 · stopped by you", badges: [] });
+  assert.deepEqual(stage(ended, NOON), { boxes: [{ id: "start", title: "Start", state: "done", pass: 1 }, { id: "fix", title: "Fix", state: "stopped", pass: 9 }], done: 1, total: 2, head: "stopped by you · 1 of 2", badges: [] });
   assert.equal(endText({ end: "finished" }), "finished");
 });
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ROLES, changed, checks, codexReadOnly, folderAgentsIn, folderLine, folderReach, givesOwnInstead, modAgentsIn, modsLine, inheritedIn, matchesSearch, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, codexReadOnly, folderAgentsIn, folderLine, givesOwnInstead, modAgentsIn, modsLine, inheritedIn, matchesSearch, modelChoices, moveRefusal, placeName, reachLines, reachOf, roleAdds, roleOf, savable, searchText, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
 
 const agents = [
   { name: "explainer", file: "explainer", zone: null, description: "Explains code to a beginner, one idea at a time.", tools: null, others: [], instructions: "" },
@@ -132,7 +132,7 @@ test("who gets an agent, in words, with the tone of each letter", () => {
   assert.deepEqual(reachLines(null).map((line) => line.tone), ["given", "given", "given"]);
   assert.deepEqual(reachLines(null).map((line) => line.tone), Object.values(reachOf({ zone: null })), "the same as the letters");
   assert.deepEqual(reachLines("api").map((line) => line.tone), ["given", "trust", "given"]);
-  assert.equal(reachLines("api")[1].text, "X Codex: sessions started in a folder of api, once Codex trusts the folder");
+  assert.deepEqual(reachLines("api")[1], { tone: "trust", agent: "Codex", text: "sessions started in a folder of api, once Codex trusts the folder" });
   assert.deepEqual(reachLines("api").map((line) => line.tone), Object.values(reachOf({ zone: "api" })), "the same as the letters");
 });
 
@@ -157,10 +157,14 @@ test("an agent in a folder goes to its tool only, and the mods' agents are named
   assert.deepEqual(folderAgentsIn(found, "Pro").map((agent) => agent.name), ["worker", "scout"]);
   assert.deepEqual(folderAgentsIn(found, null), []);
   assert.deepEqual(modAgentsIn(found, null).map((agent) => agent.name), ["helper"]);
-  assert.deepEqual(folderReach("claude"), { claude: "given", codex: "none", opencode: "none" });
-  assert.deepEqual(folderReach("codex"), { claude: "none", codex: "trust", opencode: "none" });
   assert.equal(folderLine(found[0], (path) => path.replace("/home/me", "~")), "~/Pro/.claude/agents · only Claude Code gets it");
   assert.equal(folderLine(found[1]), "/home/me/Pro/.codex/agents · only Codex gets it");
   assert.equal(modsLine(modAgentsIn(found, "Pro")), "also from mods: linter (lint)");
   assert.equal(modsLine([]), "");
+});
+
+test("a role says what it adds to the one before it", () => {
+  assert.deepEqual(ROLES.map((role) => roleAdds(role.id, null)), ["Read, Grep, Glob", "+ Edit, Write", "+ Bash"]);
+  assert.equal(roleAdds("all", null), "and MCP servers");
+  assert.equal(roleAdds("custom", ["Read", "WebFetch"]), "Read, WebFetch");
 });

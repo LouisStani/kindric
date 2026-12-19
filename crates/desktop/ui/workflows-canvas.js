@@ -4,7 +4,9 @@
 // (workflows-editor.js) owns the blueprint: the canvas only tells it what the hand did. The
 // read-only canvas of a run uses it too, with the state of each node.
 
-import { KIND_NAMES, NODE_WIDTH, edgeLabel, edgePath, fit, goesBack, nodeLine } from "./workflows-graph.js";
+import { icon } from "./icons.js";
+import { KIND_ICONS } from "./workflows-board.js";
+import { GRID, KIND_NAMES, NODE_WIDTH, edgeLabel, edgePath, fit, goesBack, guidesOf, nodeLine, onGrid } from "./workflows-graph.js";
 import { edgePassed } from "./workflows-run-state.js";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -100,7 +102,8 @@ export class WorkflowCanvas {
     box.style.left = `${node.x}px`;
     box.style.top = `${node.y}px`;
     box.style.width = `${NODE_WIDTH}px`;
-    const kind = element("div", "wf-node-kind", (KIND_NAMES[node.kind] ?? node.kind).toUpperCase());
+    const kind = element("div", "wf-node-kind");
+    kind.append(icon(KIND_ICONS[node.kind] ?? "command"), element("span", "", KIND_NAMES[node.kind] ?? node.kind));
     if (state?.pass > 1) kind.append(element("span", "wf-node-pass", ` · pass ${state.pass}`));
     box.append(kind, element("div", "wf-node-title", node.title), element("div", "wf-node-line", nodeLine(node)));
     if (state?.mark) box.append(element("span", "wf-node-mark", state.mark));
@@ -116,8 +119,10 @@ export class WorkflowCanvas {
   place() {
     const { scale, x, y } = this.view;
     this.world.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    this.root.style.backgroundPosition = `${x}px ${y}px`;
-    this.root.style.backgroundSize = `${22 * scale}px ${22 * scale}px`;
+    // A dot is in the middle of its tile: half a step back, the dots are the points of the grid.
+    const step = GRID * scale;
+    this.root.style.backgroundPosition = `${x - step / 2}px ${y - step / 2}px`;
+    this.root.style.backgroundSize = `${step}px ${step}px`;
     this.root.dataset.zoom = `${Math.round(scale * 100)}%`;
     this.on.zoomed?.(scale);
   }
@@ -218,12 +223,17 @@ export class WorkflowCanvas {
     this.follow(
       event,
       (dx, dy) => {
-        node.x = Math.round(from.x + dx / this.view.scale);
-        node.y = Math.round(from.y + dy / this.view.scale);
+        const x = onGrid(from.x + dx / this.view.scale);
+        const y = onGrid(from.y + dy / this.view.scale);
+        if (x === node.x && y === node.y) return;
+        node.x = x;
+        node.y = y;
         this.draw(this.blueprint, {});
+        for (const guide of guidesOf(this.blueprint.nodes, node)) this.lines.prepend(svg("line", { ...guide, class: "wf-guide" }));
       },
-      (moved) => {
-        if (moved) this.on.moved?.();
+      () => {
+        for (const guide of this.lines.querySelectorAll(".wf-guide")) guide.remove();
+        if (node.x !== from.x || node.y !== from.y) this.on.moved?.();
       },
     );
   }

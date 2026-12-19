@@ -1,10 +1,11 @@
-// The view « write » of the agents page (F6, agents-page.js; decisions 678, 686, 687): on the left
-// the agents by place, a « + » beside each place for a new one; in the middle the agent picked, to
-// change, or a new one; on the right who gets it, the checks, which run as it is typed (one marked
+// One agent, in the agents page (F6, agents-page.js; decisions 678, 686, 687, 848): the one opened,
+// to change, or a new one; beside it who gets it, the checks, which run as it is typed (one marked
 // « ! » in red stops the saving), and « try it », which asks haiku which agent it would hand a few
-// typical requests to (agent_try.rs). Rust writes the files (agents.rs).
+// typical requests to (agent_try.rs). It also reads the agents the columns show (agents-manage.js).
+// Rust writes the files (agents.rs).
 
-import { ROLES, changed, checks, matchesSearch, modelChoices, placeName, reachLines, reachOf, roleOf, savable, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { ROLES, changed, checks, modelChoices, placeName, reachLines, roleAdds, roleOf, savable, toolsOf, tryAccount, tryLines, tryNote } from "./agents-board.js";
+import { icon } from "./icons.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -29,32 +30,41 @@ function themed(select) {
   return box;
 }
 
-const LETTERS = [
-  ["claude", "C", "Claude Code"],
-  ["codex", "X", "Codex"],
-  ["opencode", "O", "OpenCode"],
+const TOOLS = [
+  ["claude", "Claude Code"],
+  ["codex", "Codex"],
+  ["opencode", "OpenCode"],
 ];
 const REACH_WORDS = { given: "gets it", trust: "gets it in a trusted project only", none: "does not get it" };
+const SIGNS = { good: "✓", bad: "!", note: "·" };
 
-// The letters C X O of `reach` (reachOf), each in the tone of what that agent of the sessions gets.
-export function reachLetters(reach) {
-  const box = element("span", "agents-reach");
-  for (const [key, letter, agent] of LETTERS) {
-    const mark = element("span", `agents-reach-${reach[key]}`, letter);
-    mark.title = `${agent} ${REACH_WORDS[reach[key]]}`;
-    box.append(mark);
+// « Claude Code Codex OpenCode », each in the tone of what its sessions get (reachOf).
+export function reachWords(reach) {
+  const box = element("p", "agents-reach");
+  for (const [key, tool] of TOOLS) {
+    const word = element("span", `agents-reach-${reach[key]}`, tool);
+    word.title = `${tool} ${REACH_WORDS[reach[key]]}`;
+    box.append(word);
   }
   return box;
 }
 
+// A line of a check or of a try, its sign before it.
+function signed({ tone, text }) {
+  const line = element("p", `agents-check agents-check-${tone}`);
+  line.append(element("b", "", SIGNS[tone] ?? "·"), element("span", "", text));
+  return line;
+}
+
 export class AgentsView {
-  // `accounts()`: the accounts, `{ name, agent, isolated }`; `onChange()`: the list was read again.
-  constructor(box, { accounts, onChange }) {
+  // `accounts()`: the accounts, `{ name, agent, isolated }`; `onChange()`: the agents were read again;
+  // `onBack()`: back to the columns; `onRemoved(said)`: the agent was removed, in words.
+  constructor(box, { accounts, onChange, onBack, onRemoved }) {
     this.box = box;
     this.accounts = accounts;
     this.onChange = onChange;
-    // The words typed in the search of the page.
-    this.search = "";
+    this.onBack = onBack;
+    this.onRemoved = onRemoved;
     // The typical requests typed under « try it », kept while the app runs, and the last try:
     // { result } or { error }, or null.
     this.requests = "";
@@ -78,7 +88,8 @@ export class AgentsView {
     this.error = "";
   }
 
-  // Reads the agents and the projects again; keeps the agent picked when it is still there.
+  // Reads the agents and the projects again; keeps the agent picked when it is still there, and what
+  // is written of a new one.
   async load() {
     try {
       const [agents, projects, found] = await Promise.all([invoke("agents_list"), invoke("projects_overview").catch(() => []), invoke("agents_found").catch(() => [])]);
@@ -91,10 +102,15 @@ export class AgentsView {
       this.agents = [];
       this.error = `${error}`;
     }
-    const kept = this.picked && this.agents.findIndex((agent) => this.isPicked(agent));
-    if (kept !== null && kept >= 0) this.pick(kept);
-    else if (this.agents.length) this.pick(0);
-    else this.startNew();
+    const kept = this.agents.findIndex((agent) => this.isPicked(agent));
+    if (kept >= 0) this.pick(kept);
+    else if (this.picked || !this.draft) this.startNew();
+    else {
+      // The page can be read while a new agent's name is typed: it keeps the keys.
+      const typing = Boolean(this.nameField) && document.activeElement === this.nameField;
+      this.draw();
+      if (typing) this.focusName();
+    }
     this.onChange?.();
   }
 
@@ -107,12 +123,17 @@ export class AgentsView {
     return this.agents.find((agent) => this.isPicked(agent)) ?? null;
   }
 
+  // Whether the draft differs from the agent it was read from.
+  hasChanges() {
+    return Boolean(this.draft) && changed(this.draft, this.original());
+  }
+
   // Changes not saved; once Escape was pressed with them, the next one goes on without them.
   // While a save runs, the changes are being written, not left.
   unsaved() {
-    if (this.saving || !this.draft || !changed(this.draft, this.original()) || this.warned) return false;
+    if (this.saving || this.warned || !this.hasChanges()) return false;
     this.warned = true;
-    this.setNotice("not saved: Escape again goes back to manage without saving.");
+    this.setNotice("not saved: go back again to leave without saving.");
     return true;
   }
 
@@ -155,9 +176,9 @@ export class AgentsView {
   draw() {
     const scrolled = [...this.box.querySelectorAll("[data-keep]")].map((node) => [node.dataset.keep, node.scrollTop]);
     const body = element("div", "agents-write");
-    body.append(this.listColumn(), this.editorColumn(), this.sideColumn());
-    this.box.replaceChildren(body);
-    if (this.error) this.box.prepend(element("p", "agents-error", this.error));
+    body.append(this.editor(), this.sideColumn());
+    this.box.replaceChildren(this.head(), body);
+    if (this.error) body.before(element("p", "agents-error", this.error));
     for (const [key, top] of scrolled) {
       const node = this.box.querySelector(`[data-keep="${key}"]`);
       if (node) node.scrollTop = top;
@@ -165,63 +186,49 @@ export class AgentsView {
     this.drawChecks();
   }
 
-  listColumn() {
-    const column = element("div", "agents-list");
-    column.dataset.keep = "list";
-    for (const zone of [null, ...this.zones]) {
-      const shown = this.agents.map((agent, index) => ({ agent, index })).filter(({ agent }) => agent.zone === zone && matchesSearch(agent, this.search));
-      const place = element("section", "agents-place-list");
-      const head = element("div", "agents-place-head");
-      const add = button("+", () => this.startNew(zone), "agents-add");
-      add.title = `new agent for ${placeName(zone)}`;
-      head.append(element("span", "agents-place-title", placeName(zone)), element("span", "muted agents-count", String(shown.length)), add);
-      place.append(head);
-      if (!shown.length) place.append(element("p", "agents-empty", this.search.trim() ? "none found" : "no agent yet"));
-      for (const { agent, index } of shown) {
-        const item = element("button", `agents-item${this.isPicked(agent) ? " chosen" : ""}`);
-        item.type = "button";
-        const line = element("span", "agents-item-head");
-        line.append(element("span", "agents-name", agent.name));
-        if (agent.model) line.append(element("span", "agents-model", agent.model));
-        line.append(reachLetters(reachOf(agent)));
-        const description = agent.description.trim() ? element("span", "agents-description", agent.description) : element("span", "agents-description agents-bad", "no description");
-        item.append(line, description);
-        item.addEventListener("click", () => this.pick(index));
-        place.append(item);
-      }
-      column.append(place);
+  // The way back, the agent's name, whether it is saved, then what to do with it.
+  head() {
+    const head = element("div", "page-head");
+    const back = button("", () => this.onBack(), "page-crumb agents-back");
+    back.append(icon("back"), "agents");
+    const title = element("h1", "agents-title", this.picked ? this.original()?.name || this.picked.file : `new agent for ${placeName(this.draft.zone)}`);
+    this.noticeLine = element("p", "page-state agents-notice");
+    this.noticeLine.setAttribute("role", "status");
+    const actions = element("div", "agents-actions");
+    if (this.picked) {
+      actions.append(button(this.confirming ? `remove ${this.draft.name}: sure?` : "remove", () => this.remove(), this.confirming ? "page-button danger" : "page-button"));
     }
-    return column;
-  }
-
-  editorColumn() {
-    const column = element("div", "agents-editor-column");
-    column.dataset.keep = "editor";
-    const title = this.picked ? this.draft.name || this.picked.file : `new agent for ${placeName(this.draft.zone)}`;
-    column.append(element("h2", "agents-title", title), this.editor());
-    return column;
+    this.saveButton = element("button", "page-button main", this.picked ? "save" : "add");
+    this.saveButton.type = "submit";
+    this.saveButton.setAttribute("form", "agents-form");
+    actions.append(this.saveButton);
+    head.append(back, title, this.noticeLine, element("span", "page-grow"), actions);
+    this.drawNotice();
+    return head;
   }
 
   // Who gets it, the checks and « try it »: beside the agent, in sight while it is written.
   sideColumn() {
     const column = element("aside", "agents-side");
     column.dataset.keep = "side";
-    const reach = element("div", "agents-reach-lines");
-    for (const line of reachLines(this.draft.zone)) reach.append(element("p", `agents-reach-${line.tone}`, line.text));
+    const reach = element("dl", "agents-reach-lines");
+    for (const line of reachLines(this.draft.zone)) reach.append(element("dt", "", line.agent), element("dd", "", line.text));
     this.checksBox = element("div", "agents-checks");
-    column.append(element("p", "agents-side-title", "who gets it"), reach, element("p", "agents-side-title", "checks"), this.checksBox, this.tryBox());
+    column.append(element("h2", "", "who gets it"), reach, element("h2", "", "checks"), this.checksBox, ...this.tryParts());
     return column;
   }
 
   editor() {
     const draft = this.draft;
     const form = element("form", "agents-editor");
+    form.id = "agents-form";
+    form.dataset.keep = "editor";
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       this.save();
     });
-    const field = (label, control) => {
-      const line = element("label", "agents-field");
+    const field = (label, control, tag = "label") => {
+      const line = element(tag, "agents-field");
       line.append(element("span", "muted", label), control);
       return line;
     };
@@ -231,6 +238,7 @@ export class AgentsView {
     name.autocomplete = "off";
     name.placeholder = "e.g. reviewer";
     name.addEventListener("input", () => this.change({ name: name.value }));
+    this.nameField = name;
 
     const place = element("select");
     for (const zone of [null, ...this.zones]) {
@@ -260,66 +268,50 @@ export class AgentsView {
     description.addEventListener("input", () => this.change({ description: description.value }));
 
     const roles = element("div", "agents-roles");
+    roles.setAttribute("role", "group");
+    roles.setAttribute("aria-label", "what it may do");
     const choices = draft.role === "custom" ? [...ROLES, { id: "custom", label: "as written" }] : ROLES;
     for (const role of [...choices, { id: "all", label: "every tool" }]) {
       const choice = button(role.label, () => {
         this.change({ role: role.id, tools: toolsOf(role.id, draft.custom) });
         this.draw();
       });
+      choice.append(element("span", "", roleAdds(role.id, draft.custom)));
       choice.setAttribute("aria-pressed", String(role.id === draft.role));
       roles.append(choice);
     }
-    const toolLine = element("p", "agents-tools muted", draft.tools ? draft.tools.join(", ") : "every tool Claude Code has");
 
     const instructions = element("textarea", "agents-instructions");
     instructions.value = draft.instructions;
-    instructions.rows = 10;
     instructions.spellcheck = false;
     instructions.placeholder = "what the agent does, step by step, and what it answers";
     instructions.addEventListener("input", () => this.change({ instructions: instructions.value }));
 
-    this.noticeLine = element("p", "agents-notice muted", this.notice ?? "");
-    const actions = element("div", "agents-actions");
-    this.saveButton = element("button", "", this.picked ? "save" : "add");
-    this.saveButton.type = "submit";
-    actions.append(this.saveButton);
-    if (this.picked) {
-      actions.append(button(this.confirming ? `remove ${this.draft.name}: sure?` : "remove", () => this.remove(), this.confirming ? "danger" : ""));
-    }
-    const pair = element("div", "agents-pair");
-    pair.append(field("for", themed(place)), field("model", themed(model)));
-    form.append(
-      field("name", name),
-      pair,
-      field("when should a session call it? (its description)", description),
-      field("what it may do", roles),
-      toolLine,
-      field("instructions", instructions),
-      actions,
-      this.noticeLine,
-    );
+    const three = element("div", "agents-three");
+    three.append(field("name", name), field("for", themed(place)), field("model", themed(model)));
+    const fills = field("instructions", instructions);
+    fills.classList.add("agents-fills");
+    form.append(three, field("when should a session call it?", description), field("what it may do", roles, "div"), fills);
     return form;
   }
 
   // Typical requests, one per line, and which agent a session would hand each to.
-  tryBox() {
-    const box = element("div", "agents-try");
+  tryParts() {
     const requests = element("textarea", "agents-try-requests");
     requests.value = this.requests;
     requests.rows = 3;
-    requests.placeholder = "typical requests, one per line: « review my last commit »";
+    requests.placeholder = "review my last commit";
+    requests.setAttribute("aria-label", "typical requests, one per line");
     requests.addEventListener("input", () => (this.requests = requests.value));
-    const run = button(this.trying ? "trying…" : "try it", () => this.tryIt());
+    const run = button(this.trying ? "trying…" : "try it", () => this.tryIt(), "page-button");
     run.disabled = this.trying;
-    const head = element("div", "agents-try-head");
-    head.append(element("span", "", "try it"), element("span", "muted", "which agent would a session call? haiku, with no tool, about 0.01 $"));
-    box.append(head, requests, run);
-    if (this.tried?.error) box.append(element("p", "agents-check-bad", this.tried.error));
+    const parts = [element("h2", "", "try it"), element("p", "agents-small", "Which agent would a session call? One request per line, about 0.01 $."), requests, run];
+    if (this.tried?.error) parts.push(signed({ tone: "bad", text: this.tried.error }));
     if (this.tried?.result) {
-      for (const line of tryLines(this.tried.result)) box.append(element("p", `agents-check-${line.tone}`, line.text));
-      box.append(element("p", "agents-check-note", tryNote(this.tried.result)));
+      for (const line of tryLines(this.tried.result)) parts.push(signed(line));
+      parts.push(element("p", "agents-small", tryNote(this.tried.result)));
     }
-    return box;
+    return parts;
   }
 
   async tryIt() {
@@ -346,15 +338,15 @@ export class AgentsView {
     Object.assign(this.draft, fields);
     this.confirming = false;
     this.warned = false;
+    this.notice = "";
+    this.drawNotice();
     this.drawChecks();
   }
 
   drawChecks() {
     if (!this.checksBox) return;
     const found = checks(this.draft, this.agents, this.picked);
-    this.checksBox.replaceChildren(
-      ...found.map((check) => element("p", `agents-check-${check.tone}`, `${check.tone === "good" ? "✓" : check.tone === "bad" ? "!" : "·"} ${check.text}`)),
-    );
+    this.checksBox.replaceChildren(...found.map(signed));
     this.saveButton.disabled = !savable(found);
   }
 
@@ -383,18 +375,34 @@ export class AgentsView {
       this.draw();
       return;
     }
+    const name = this.draft.name;
+    const zone = this.picked.zone;
     try {
-      await invoke("agent_remove", { zone: this.picked.zone, file: this.picked.file });
-      this.picked = null;
-      await this.load();
-      this.setNotice("removed: sessions lose it from their next start.");
+      await invoke("agent_remove", { zone, file: this.picked.file });
     } catch (error) {
       this.setNotice(`${error}`);
+      return;
     }
+    this.picked = null;
+    this.draft = null;
+    await this.load();
+    this.onRemoved(`${name} removed from ${placeName(zone)}: sessions lose it from their next start.`);
+  }
+
+  focusName() {
+    this.nameField?.focus();
   }
 
   setNotice(text) {
     this.notice = text;
-    if (this.noticeLine) this.noticeLine.textContent = text;
+    this.drawNotice();
+  }
+
+  // What was just done or refused, else whether changes wait to be saved.
+  drawNotice() {
+    if (!this.noticeLine) return;
+    const text = this.notice || (this.hasChanges() ? "not saved" : "");
+    this.noticeLine.textContent = text;
+    this.noticeLine.title = text;
   }
 }

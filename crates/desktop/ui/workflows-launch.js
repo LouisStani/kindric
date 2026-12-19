@@ -95,15 +95,15 @@ export class WorkflowLaunch {
     const accountChoices = [["", "the project's account"], ...accounts.map((name) => [name, labels.get(name) ?? name])];
     const two = element("div", "wf-two");
     two.append(
-      field("Project", project, list),
-      field("Account", choice(accountChoices, this.account, (value) => {
+      field("project", project, list),
+      field("account", choice(accountChoices, this.account, (value) => {
         this.account = value;
       })),
     );
     const parts = [two];
     const inputs = inputsOf(blueprint);
     if (inputs.length) {
-      parts.push(element("div", "wf-lbl", "Inputs (from Start)"));
+      parts.push(element("div", "wf-lbl", "inputs (from start)"));
       for (const declared of inputs) {
         const row = element("label", "wf-launch-row");
         const name = element("div");
@@ -126,7 +126,7 @@ export class WorkflowLaunch {
         const changed = changedCount(blueprint, this.chosen);
         count.textContent = changed ? ` · ${changed} changed` : "";
       };
-      head.append("Accounts per node", count);
+      head.append("accounts per node", count);
       fold.append(head);
       for (const node of agents) {
         const row = element("div", "wf-launch-row");

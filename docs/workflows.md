@@ -58,13 +58,13 @@ The runs go on in `kindric flow-service`, with no window, whether the app is ope
 
 ## The Workflows page
 
-`F7` opens it. The bar shows « N workflows running » while some are.
+`F7`, or its button at the bottom of the left column, opens it in the place of the sessions; `Esc` goes one step back, then to the sessions. **now** shows the runs going, then the blueprints; **history** the runs of the last 30 days. The bar shows « N workflows running » while some are.
 
 - **Blueprints**: each one with how it starts, its nodes in run order, its problems and its last run. **new blueprint**, **launch**, or open one in the editor.
 - **Running**: where each node of each run is, its pass, an account waiting for its reset, a return to an earlier node; **stop** asks twice.
 - **History**: the runs of the last 30 days, who launched them, how they ended and what they gave. Filters by project and blueprint.
 
-The **editor** is a canvas: add a node from the list, move it, drag from the dot under a node to another node to draw an edge, click the label of a condition's edge to swap « yes » and « no », `Delete` removes what is chosen. The panel on the right holds the settings of the chosen node, or the blueprint's description when none is. The problems of the check are on top. Each change is saved half a second later. `Escape` goes back to the list.
+The **editor** is a canvas: add a node from the list, move it (nodes sit on a grid, and a line shows the ones in line), drag from the dot under a node to another node to draw an edge, click the label of a condition's edge to swap « yes » and « no », `Delete` removes what is chosen. The panel on the right holds the settings of the chosen node, or the blueprint's description when none is. The problems of the check are on top. Each change is saved half a second later. `Escape` goes back to the list.
 
 Opening a run shows it read only, on the canvas of the blueprint it started with: each node done, running, waiting, stopped, to come again after a loop, or on a branch not taken, and only the edges taken lit. Choose a node to see its passes, what it gave and, for an agent, its thread, read from its session without opening anything.
 

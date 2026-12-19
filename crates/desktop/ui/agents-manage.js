@@ -1,15 +1,16 @@
-// The view « manage » of the agents page (F6, agents-page.js; decisions 686, 687): a column per
-// place, all sessions then each project of the memory, and a card per agent. A column says what it
-// gets of all sessions too. A card opens its agent in « write »; dragged onto another column, or
-// moved from its « ⋯ », the agent goes there (agent_save with the agent it was, as a rename);
-// « remove » takes it out after a second click. An agent put in a project's folder by hand or by a
-// session shows there too, with « take into kindric », which moves it into kindric's agents of the
-// project after a second click (decision 779); the agents of the mods are named under the place.
-// Rust writes the files (agents.rs).
+// Where each agent goes, in the agents page (F6, agents-page.js; decisions 686, 687, 848): a column
+// per place, all sessions then each project of the memory, and a card per agent. A column says which
+// agents of the sessions get it, and what it gets of all sessions too. A card opens its agent;
+// dragged onto another column, or moved from its « ⋯ », the agent goes there (agent_save with the
+// agent it was, as a rename); « remove » takes it out after a second click. An agent put in a
+// project's folder by hand or by a session shows there too, with « take into kindric », which moves
+// it into kindric's agents of the project after a second click (decision 779); the agents of the mods
+// are named under the place. Rust writes the files (agents.rs).
 
-import { folderAgentsIn, folderLine, folderReach, givesOwnInstead, inheritedIn, matchesSearch, modAgentsIn, modsLine, moveRefusal, placeName, reachOf, roleOf, ROLES } from "./agents-board.js";
-import { reachLetters } from "./agents-view.js";
+import { folderAgentsIn, folderLine, givesOwnInstead, inheritedIn, matchesSearch, modAgentsIn, modsLine, moveRefusal, placeName, reachOf, roleOf, ROLES } from "./agents-board.js";
+import { reachWords } from "./agents-view.js";
 import { homeShort } from "./groups-board.js";
+import { icon } from "./icons.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -27,7 +28,7 @@ function button(text, onClick, className) {
   return node;
 }
 
-// What an agent may do, in the words of the roles of « write ».
+// What an agent may do, in the words of the roles of its editor (agents-view.js).
 function roleWords(tools) {
   const role = roleOf(tools);
   if (role === "all") return "every tool";
@@ -36,8 +37,8 @@ function roleWords(tools) {
 }
 
 export class AgentsManage {
-  // `data()`: { agents, found, zones, folders } as « write » read them; `onOpen(zone, file)`: open an
-  // agent in « write », file null for a new one there; `reload()`: read the list again.
+  // `data()`: { agents, found, zones, folders } as agents-view.js read them; `onOpen(zone, file)`: open
+  // an agent, file null for a new one there; `reload()`: read the list again.
   constructor(box, { data, onOpen, reload }) {
     this.box = box;
     this.data = data;
@@ -65,18 +66,17 @@ export class AgentsManage {
 
   draw() {
     const { agents, zones } = this.data();
-    const scrolled = [...this.box.querySelectorAll("[data-keep]")].map((node) => [node.dataset.keep, node.scrollTop]);
+    const scrolled = [...this.box.querySelectorAll("[data-keep]")].map((node) => [node.dataset.keep, node.scrollTop, node.scrollLeft]);
     const body = element("div", "agents-manage");
-    body.append(element("p", "agents-intro muted", "Where each agent goes, and what each place gets. Drag a card to another place to move its agent; a click opens it in write."));
     if (this.banner) body.append(element("p", "agents-banner", this.banner));
     const columns = element("div", "agents-columns");
     columns.dataset.keep = "columns";
     for (const zone of [null, ...zones]) columns.append(this.column(zone, agents));
     body.append(columns);
     this.box.replaceChildren(body);
-    for (const [key, top] of scrolled) {
+    for (const [key, top, left] of scrolled) {
       const node = this.box.querySelector(`[data-keep="${CSS.escape(key)}"]`);
-      if (node) node.scrollTop = top;
+      if (node) [node.scrollTop, node.scrollLeft] = [top, left];
     }
   }
 
@@ -89,21 +89,29 @@ export class AgentsManage {
     const count = shown.length + inFolder.length;
     const head = element("div", "agents-column-head");
     const title = element("div", "agents-column-title");
-    title.append(element("span", "agents-name", placeName(zone)), element("span", "muted agents-count", `${count} agent${count === 1 ? "" : "s"}`));
+    const add = button("", () => this.onOpen(zone, null), "page-icon agents-add-here");
+    add.append(icon("plus"));
+    add.title = `new agent in ${placeName(zone)}`;
+    add.setAttribute("aria-label", add.title);
+    title.append(element("h2", "agents-name", placeName(zone)), element("span", "agents-count", `${count}`), add);
     const first = (folders.get(zone) ?? [])[0];
-    const where = zone === null ? "every session, whatever its folder" : first ? homeShort(first) : "no folder: gives it to no session";
-    head.append(title, element("span", "muted agents-where", where), reachLetters(reachOf({ zone })));
-    box.append(head);
+    const where = zone === null ? "in every folder" : first ? homeShort(first) : "no folder: gives it to no session";
+    const whereLine = element("p", "agents-where", where);
+    whereLine.title = where;
+    head.append(title, whereLine, reachWords(reachOf({ zone })));
     if (zone !== null) {
       const inherited = inheritedIn(agents, zone).map((agent) => agent.name);
-      box.append(element("p", "agents-inherited muted", inherited.length ? `also gets: ${inherited.join(", ")} (all sessions)` : "gets no agent of all sessions"));
+      const line = element("p", "agents-inherited", inherited.length ? `and the ${inherited.length} of all sessions` : "and none of all sessions");
+      line.title = inherited.join(", ");
+      head.append(line);
     }
     const mods = modsLine(modAgentsIn(found, zone));
-    if (mods) box.append(element("p", "agents-inherited muted", mods));
+    if (mods) head.append(element("p", "agents-inherited", mods));
+    box.append(head);
     for (const agent of shown) box.append(this.card(agent, agents));
+    if (inFolder.length) box.append(element("p", "agents-label", "already in the folder"));
     for (const agent of inFolder) box.append(this.folderCard(agent));
     if (!count) box.append(element("p", "agents-empty", this.search.trim() ? "none found" : "no agent yet"));
-    box.append(button("+ add here", () => this.onOpen(zone, null), "agents-add-here"));
     // As the columns of the groups (groups-page.js): the card carried as JSON in text/plain.
     box.addEventListener("dragover", (event) => {
       event.preventDefault();
@@ -133,7 +141,6 @@ export class AgentsManage {
     node.draggable = true;
     const head = element("span", "agents-item-head");
     head.append(element("span", "agents-name", agent.name));
-    if (agent.model) head.append(element("span", "agents-model", agent.model));
     const more = button("⋯", (event) => {
       event.stopPropagation();
       const open = this.menu && this.menu.zone === agent.zone && this.menu.file === agent.file;
@@ -144,7 +151,9 @@ export class AgentsManage {
     more.title = "open, move, remove";
     head.append(more);
     const description = agent.description.trim() ? element("span", "agents-card-description", agent.description) : element("span", "agents-card-description agents-bad", "no description");
-    node.append(head, description, element("span", "agents-role", roleWords(agent.tools)));
+    const foot = element("span", "agents-card-foot");
+    foot.append(element("span", "agents-role", roleWords(agent.tools)), element("span", "agents-model", agent.model ?? ""));
+    node.append(head, description, foot);
     if (agent.zone !== null && agents.some((other) => other.zone === null && other.name === agent.name)) {
       node.append(element("span", "agents-instead", "given here instead of the one of all sessions"));
     }
@@ -167,12 +176,11 @@ export class AgentsManage {
   folderCard(agent) {
     const node = element("div", "agents-card agents-card-folder");
     const head = element("span", "agents-item-head");
-    head.append(element("span", "agents-name", agent.name), element("span", "agents-model", "in the folder"));
+    head.append(element("span", "agents-name", agent.name));
     const description = agent.description.trim() ? element("span", "agents-card-description", agent.description) : element("span", "agents-card-description agents-bad", "no description");
-    const line = element("span", "agents-role");
-    line.append(reachLetters(folderReach(agent.source.folder.tool)), " ", folderLine(agent, homeShort));
+    const line = element("span", "agents-role", folderLine(agent, homeShort));
     const sure = this.taking === agent.path;
-    const take = button(sure ? "move it into kindric: sure?" : "take into kindric", () => this.take(agent), sure ? "agents-take danger" : "agents-take");
+    const take = button(sure ? "move it into kindric: sure?" : "take into kindric", () => this.take(agent), sure ? "page-text agents-take danger" : "page-text agents-take");
     take.title = "moves the file into kindric's agents of the project: Claude Code, Codex and OpenCode then get it";
     node.append(head, description, line, take);
     return node;
@@ -198,7 +206,7 @@ export class AgentsManage {
     const { zones } = this.data();
     const box = element("div", "agents-menu");
     box.addEventListener("click", (event) => event.stopPropagation());
-    box.append(button("open in write", () => this.onOpen(agent.zone, agent.file)));
+    box.append(button("open", () => this.onOpen(agent.zone, agent.file)));
     for (const zone of [null, ...zones].filter((zone) => zone !== agent.zone)) {
       box.append(button(`move to ${placeName(zone)}`, () => this.move(agent, zone)));
     }
