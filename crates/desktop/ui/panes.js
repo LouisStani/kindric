@@ -571,8 +571,8 @@ export class Panes {
     this.onChange();
   }
 
-  // Ctrl+Shift+J, Ctrl+Shift+P, Ctrl+Shift+A: that view of the session of the active pane, or the
-  // session back.
+  // Ctrl+T, Ctrl+Alt+F, Ctrl+Shift+A: that view of the session of the active pane, or the session
+  // back.
   toggleView(name) {
     const session = this.activeSession();
     if (session === null) {
