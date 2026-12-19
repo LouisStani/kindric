@@ -129,6 +129,13 @@ class Driver:
         self._command("POST", "/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
         self._command("DELETE", "/actions")
 
+    def hold(self, element: str, milliseconds: int) -> None:
+        """Presses the mouse on the middle of `element`, and lets go after `milliseconds`."""
+        moves = [{"type": "pointerMove", "origin": {ELEMENT_KEY: element}, "x": 0, "y": 0}, {"type": "pointerDown", "button": 0},
+                 {"type": "pause", "duration": milliseconds}, {"type": "pointerUp", "button": 0}]
+        self._command("POST", "/actions", {"actions": [{"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}]})
+        self._command("DELETE", "/actions")
+
     def script(self, body: str, *args: Any) -> Any:
         """Runs a function body in the page; its return value comes back."""
         return self._command("POST", "/execute/sync", {"script": body, "args": list(args)})
