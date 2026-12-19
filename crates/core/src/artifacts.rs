@@ -135,6 +135,19 @@ pub fn root_for(data_dir: &Path, cwd: &Path, closed: Option<&str>) -> Result<Pat
     Ok(root_of(data_dir, project_of(cwd, &projects), closed))
 }
 
+/// The project whose artifacts hold what `session_id` kept for the user, the latest file deciding;
+/// when it kept none yet, the project of `directory`, where it works. None: the sessions of no
+/// project. `closed`: the closed group of its account.
+pub fn project_of_session(data_dir: &Path, session_id: &str, directory: &Path, closed: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let projects = read_projects(data_dir)?;
+    let places = projects.iter().map(|project| Some(project.as_path())).chain(std::iter::once(None));
+    let roots: Vec<_> = places.map(|project| (project.map(|project| project.to_string_lossy().into_owned()), root_of(data_dir, project, closed))).collect();
+    Ok(match origins::kept_by(&roots, session_id).into_iter().next() {
+        Some(latest) => latest.project.map(PathBuf::from),
+        None => project_of(directory, &projects).map(Path::to_path_buf),
+    })
+}
+
 /// The artifacts of `project` (None: the sessions of no project) for the open accounts.
 pub fn root_of_project(data_dir: &Path, project: Option<&Path>) -> PathBuf {
     root_of(data_dir, project, None)
@@ -457,17 +470,18 @@ pub fn unseen(root: &Path) -> Vec<Kept> {
     fresh
 }
 
-/// The user opened the artifacts window: every file kept until now is no longer new, its note
-/// goes. A file kept while `kept.jsonl` is written again (a few milliseconds) loses its mark,
+/// The user saw the artifacts of the project, or those `session_id` kept alone: a file kept until
+/// now is no longer new, its note goes. A file kept while `kept.jsonl` is written again (a few milliseconds) loses its mark,
 /// never the file itself.
-pub fn mark_seen(root: &Path) -> Result<(), String> {
+pub fn mark_seen(root: &Path, session_id: Option<&str>) -> Result<(), String> {
     let notes = read_kept(root);
-    if notes.is_empty() {
+    let now = now_millis();
+    let stays = |kept: &&Kept| kept.at > now || session_id.is_some_and(|session_id| kept.session_id != session_id);
+    if notes.iter().all(|kept| stays(&kept)) {
         return Ok(());
     }
-    let now = now_millis();
     let mut left = String::new();
-    for kept in notes.iter().filter(|kept| kept.at > now) {
+    for kept in notes.iter().filter(stays) {
         left.push_str(&serde_json::to_string(kept).map_err(|error| format!("cannot note {}: {error}", kept.name))?);
         left.push('\n');
     }
@@ -767,7 +781,7 @@ mod tests {
         note_kept(&store, "s1", None, "a.png").unwrap();
         note_kept(&store, "s2", Some("logos"), "l.svg").unwrap();
         assert_eq!(unseen_names(&store), [owned("s1", None, "a.png"), owned("s2", Some("logos"), "l.svg")]);
-        mark_seen(&store).unwrap();
+        mark_seen(&store, None).unwrap();
         assert!(unseen(&store).is_empty());
         assert_eq!(fs::read_to_string(store.join(KEPT)).unwrap(), "", "the notes seen are dropped");
         fs::remove_dir_all(root).unwrap();
@@ -781,7 +795,7 @@ mod tests {
         fs::write(store.join(KEPT), format!("not json\n{}\n", serde_json::to_string(&later).unwrap())).unwrap();
         note_kept(&store, "s1", None, "old.png").unwrap();
         assert_eq!(unseen_names(&store), [owned("s1", None, "new.png"), owned("s1", None, "old.png")], "the broken line is left out");
-        mark_seen(&store).unwrap();
+        mark_seen(&store, None).unwrap();
         assert_eq!(unseen_names(&store), [owned("s1", None, "new.png")]);
         fs::remove_dir_all(root).unwrap();
     }
@@ -801,11 +815,45 @@ mod tests {
     }
 
     #[test]
+    fn seeing_the_files_of_a_session_leaves_those_of_another_new() {
+        let root = store_with("seen-by-session", &[(None, "a.png"), (None, "b.png")]);
+        let store = root.join("store");
+        note_kept(&store, "s1", None, "a.png").unwrap();
+        note_kept(&store, "s2", None, "b.png").unwrap();
+        mark_seen(&store, Some("s1")).unwrap();
+        assert_eq!(unseen_names(&store), [owned("s2", None, "b.png")]);
+        mark_seen(&store, Some("s3")).unwrap();
+        assert_eq!(unseen_names(&store), [owned("s2", None, "b.png")]);
+        mark_seen(&store, None).unwrap();
+        assert!(unseen(&store).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_artifacts_of_a_session_are_where_it_kept_them_else_where_it_works() {
+        let data = scratch("session-place");
+        let (shop, site) = (data.join("shop"), data.join("site"));
+        let projects = serde_json::json!([{ "directory": &shop }, { "directory": &site }]);
+        fs::write(data.join("projects.json"), projects.to_string()).unwrap();
+        let place = |directory: &Path, closed| project_of_session(&data, "s1", directory, closed).unwrap();
+        assert_eq!(place(&shop.join("src"), None), Some(shop.clone()));
+        assert_eq!(place(&data.join("elsewhere"), None), None);
+        let root = root_of_project(&data, Some(&site));
+        fs::create_dir_all(root.join("user")).unwrap();
+        fs::write(root.join("user").join("a.png"), b"a").unwrap();
+        let origin = origins::Origin { session_id: "s1".into(), account: "louis".into(), kept_at: 1 };
+        origins::note(&root, &root.join("user").join("a.png"), origin).unwrap();
+        assert_eq!(place(&shop, None), Some(site), "it works in a project and kept its files in another");
+        assert_eq!(place(&shop, Some("work")), Some(shop.clone()), "a closed group never sees them");
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn a_project_without_artifacts_has_nothing_new_and_gets_no_folder() {
         let root = scratch("none");
         let store = root.join("store");
         assert!(unseen(&store).is_empty());
-        mark_seen(&store).unwrap();
+        mark_seen(&store, None).unwrap();
         assert!(!store.exists());
         fs::remove_dir_all(root).unwrap();
     }

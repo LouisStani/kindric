@@ -1,10 +1,13 @@
 import { DirectoryField } from "./directories.js";
+import { icon } from "./icons.js";
 import { imageType, Panes, sameSession } from "./panes.js";
 import { applyTheme, customColorsOf, nextProjectTheme, nextTheme, themeNamed, THEMES } from "./themes.js";
 import { mark, note, startTrace, traced } from "./trace.js";
 import { askTrust } from "./helper.js";
 import { checkItems, coversOverview, toDoCount } from "./welcome.js";
 import { ArtifactsWindow } from "./artifacts.js";
+import { artifactsSide } from "./artifacts-board.js";
+import { viewToOpen } from "./session-views.js";
 import { keepKeyboard } from "./keyboard.js";
 import { AccountList } from "./launcher.js";
 import { ChangesWindow } from "./changes.js";
@@ -147,7 +150,7 @@ function chip(session, index) {
     badge.title = `kept for you: ${kept.map((artifact) => artifact.name).join(", ")}`;
     badge.addEventListener("click", (event) => {
       event.stopPropagation();
-      openArtifactsOf(session, kept[0].project);
+      openKept(session, kept[0].project);
     });
     item.append(badge);
   }
@@ -157,6 +160,39 @@ function chip(session, index) {
   if (panes.onScreen(panes.state.active) && panes.shows(session)) item.classList.add("open");
   item.addEventListener("click", () => traced("chip click", () => openSession(session)));
   chipTip.add(item, session);
+  return item;
+}
+
+// Under a session a pane shows: the session itself, its terminal, its files, its artifacts
+// (decision 845). The one chosen takes the pane.
+const SESSION_VIEWS = [
+  { name: "session", what: "the session itself" },
+  { name: "terminal", key: "terminal", what: "a terminal of your own in its folder" },
+  { name: "files", key: "files", what: "the files of its folder, and what it changed" },
+  { name: "artifacts", key: "artifacts", what: "what it kept for you, and no other session" },
+];
+
+// What a line says on its right.
+function viewSide(session, name) {
+  if (name === "files" && session.changed > 0) return `${session.changed} changed`;
+  if (name === "artifacts") return artifactsSide(overview.keptCount(session.session_id), overview.artifactsOf(session.session_id).length);
+  return "";
+}
+
+function sessionViews(session, shown) {
+  const item = element("li", "session-views");
+  for (const { name, key, what } of SESSION_VIEWS) {
+    const button = element("button", "session-view");
+    button.type = "button";
+    button.dataset.view = name;
+    button.title = key ? `${what} (${keyText(key)})` : what;
+    button.append(icon(name), element("span", "view-name", name));
+    const side = viewSide(session, name);
+    if (side) button.append(element("span", "view-side", side));
+    if (name === shown) button.setAttribute("aria-current", "true");
+    button.addEventListener("click", () => traced(`view ${name}`, () => panes.showView({ account: session.account, short_id: session.short_id }, name)));
+    item.append(button);
+  }
   return item;
 }
 
@@ -177,7 +213,10 @@ function fillTip(session, tip) {
 
 function renderChips(view) {
   const sessions = barSessions();
-  const lines = sessions.map(chip);
+  const lines = sessions.flatMap((session, index) => {
+    const shown = panes.state === null || panes.state.overview ? null : panes.viewOf(session);
+    return shown === null ? [chip(session, index)] : [chip(session, index), sessionViews(session, panes.covered === null ? shown : null)];
+  });
   if (!view.loaded) lines.push(element("li", "chip-note", "loading…"));
   else if (sessions.length === 0) lines.push(element("li", "chip-note", `no sessions here · ${keyText("new-session")} starts one`));
   document.getElementById("chips").replaceChildren(...lines);
@@ -371,7 +410,8 @@ async function readNewArtifacts() {
     return;
   }
   if (!overview.setArtifacts(artifacts)) return;
-  forgetThumbnails([...artifacts, ...overview.keptShown()]);
+  forgetThumbnails([...artifacts.files, ...overview.keptShown()]);
+  if (panes.state !== null) panes.decorate();
   renderChips(lastView);
   renderOverview();
 }
@@ -420,7 +460,13 @@ async function closedGroupOf(session) {
   }
 }
 
-// The artifacts window of `project` (a folder, null for "other"), from a session's chip or card.
+// What a session kept, from its chip or its card: in its pane, else (it runs in another terminal,
+// or `session` is only a tab) in the artifacts window of `project`.
+function openKept(session, project) {
+  return session.short_id ? openSession(session, "artifacts") : openArtifactsOf(session, project);
+}
+
+// The artifacts window of `project` (a folder, null for "other").
 async function openArtifactsOf(session, project) {
   return artifactsWindow.open(project, panes.projectName(session.tab) ?? "other", await closedGroupOf(session));
 }
@@ -505,12 +551,16 @@ function titleOf(key) {
 }
 
 // A session opens in the tab of its project, "other" for no project. A
-// session just started is not in the list yet: it opens where it was started.
-async function openSession(session) {
+// session just started is not in the list yet: it opens where it was started. `name` is the view
+// asked for, null for the one it was left on.
+async function openSession(session, name = null) {
   if (!session.short_id) {
     setStatus(elsewhere(session));
     return;
   }
+  const fromOverview = panes.state.overview;
+  const active = !fromOverview && sameSession(panes.activeSession(), session);
+  const view = name ?? viewToOpen({ fromOverview, asks: Boolean(session.asks), active });
   openings += 1;
   const opening = openings;
   if (typing.busy(session)) {
@@ -520,7 +570,7 @@ async function openSession(session) {
   }
   setStatus("");
   if (session.tab !== undefined) await panes.goTabId(session.tab);
-  await panes.open(session);
+  await panes.open(session, view);
 }
 
 function showNumber(number) {
@@ -599,8 +649,14 @@ function openMessages(session) {
   return loadMessages();
 }
 
-// Ctrl+Shift+A: what sessions kept for the user in the project of the visible tab, those of the
-// active pane's closed group when its account is in one.
+// Ctrl+Shift+A: what the session of the active pane kept, in its pane, or the session back; with no
+// session there, the artifacts of the whole project.
+function toggleArtifacts() {
+  if (!panes.state.overview && panes.activeSession() !== null) return panes.toggleView("artifacts");
+  return openArtifacts();
+}
+
+// What sessions kept for the user in the project of the visible tab.
 async function openArtifacts() {
   const project = panes.activeTab().project;
   const closed = await closedGroupOf(panes.activeSession());
@@ -1155,27 +1211,31 @@ function onPickerKey(event) {
 // Ctrl+Shift+C: the selection of the active pane, to the clipboard. Ctrl+C stays with
 // Claude Code, which interrupts with it; on Windows it copies a selection first (`copies`).
 async function copySelection(options) {
+  // Over the files there is no terminal: what is selected in the page.
+  const terminal = panes.active().typed() ?? { getSelection: () => `${getSelection() ?? ""}`, clearSelection: () => getSelection()?.empty() };
   try {
-    const copied = await copy(panes.active().terminal, navigator.clipboard, options);
+    const copied = await copy(terminal, navigator.clipboard, options);
     if (!copied && !options?.clear) setStatus("nothing selected in this pane");
   } catch (error) {
     setStatus(`cannot copy: ${error}`);
   }
 }
 
-// Ctrl+Shift+V: text from the clipboard, as a paste into the session of the active pane.
+// Ctrl+Shift+V: text from the clipboard, as a paste into the session of the active pane, or into
+// its terminal while that shows.
 // Ctrl+V stays with Claude Code, which reads images from the clipboard itself; on Windows it
 // pastes the text, and without text asks the agent for the image.
 async function pasteText({ orImage = false } = {}) {
   const view = panes.active();
-  if (!view.current || view.current.ended) {
-    setStatus("no session in this pane to paste into");
+  const session = view.viewName === "session";
+  if (session ? !view.current || view.current.ended : view.typed() === null) {
+    setStatus(session ? "no session in this pane to paste into" : "nothing to paste into over the files");
     return;
   }
   const key = panes.activeSession();
   const agent = (key && rowOf(key)?.agent) ?? "claude-code";
   try {
-    await paste(view.terminal, navigator.clipboard, { image: orImage ? imageKey(agent) : null });
+    await paste(view.typed(), navigator.clipboard, { image: orImage && session ? imageKey(agent) : null });
   } catch (error) {
     setStatus(`cannot paste: ${error}`);
   }
@@ -1202,6 +1262,8 @@ const SHORTCUTS = [
   { group: "sessions", id: "hide", keys: "ctrl+shift+k", help: () => `stop and hide (${keyText("find-session")} brings it back)`, run: confirmHide },
   { group: "sessions", id: "messages", keys: "ctrl+shift+m", help: "read its messages", run: openActiveMessages },
   { group: "sessions", id: "changes", keys: "ctrl+shift+g", help: "files it changed", run: () => openChanges(panes.activeSession()) },
+  { group: "sessions", id: "terminal", keys: "ctrl+shift+j", help: "its terminal, or the session back", run: () => panes.toggleView("terminal") },
+  { group: "sessions", id: "files", keys: "ctrl+shift+p", help: "its files, or the session back", run: () => panes.toggleView("files") },
   { group: "sessions", id: "away", keys: "ctrl+shift+y", help: "you are away: it keeps working until then", run: openAwayForm },
   { group: "panes", id: "split", keys: "ctrl+shift+d", help: "split the pane", run: () => panes.split() },
   { group: "panes", id: "close-pane", keys: "ctrl+shift+w", help: "close the pane (the session keeps running)", run: () => panes.close() },
@@ -1212,7 +1274,7 @@ const SHORTCUTS = [
   // As in Windows Terminal. Elsewhere both keys stay with the terminal.
   ...(WINDOWS
     ? [
-        { group: "panes", id: "copy-or-interrupt", keys: "ctrl+c", pane: true, when: (event) => copies(panes.active().terminal, event), help: "copy the selection, else interrupt", run: () => copySelection({ clear: true }) },
+        { group: "panes", id: "copy-or-interrupt", keys: "ctrl+c", pane: true, when: (event) => panes.active().typed() !== null && copies(panes.active().typed(), event), help: "copy the selection, else interrupt", run: () => copySelection({ clear: true }) },
         { group: "panes", id: "paste-any", keys: "ctrl+v", pane: true, help: "paste text, else the image", run: () => pasteText({ orImage: true }) },
       ]
     : []),
@@ -1222,7 +1284,7 @@ const SHORTCUTS = [
   { group: "tabs", id: "next-tab", keys: "ctrl+shift+l", help: "next tab", run: () => panes.tabStep(1) },
   { group: "tabs", id: "tab-n", keys: "ctrl+shift+#", help: "tab n", run: (digit) => panes.goTab(digit) },
   { group: "tabs", id: "overview", keys: "ctrl+shift+0", help: "overview: every session, what needs you", run: () => panes.goTab(0) },
-  { group: "app", id: "artifacts", keys: "ctrl+shift+a", help: "artifacts of this project", run: openArtifacts },
+  { group: "app", id: "artifacts", keys: "ctrl+shift+a", help: "artifacts of the session, or of the project", run: toggleArtifacts },
   { group: "app", id: "worktrees", keys: "ctrl+shift+b", help: "worktrees of this project: merged or not, remove", run: openWorktrees },
   { group: "app", id: "atlas", keys: "ctrl+shift+o", help: "atlas of the memory", run: () => atlasWindow.open() },
   { group: "app", id: "settings", keys: "ctrl+comma", help: "settings: accounts, memory, sessions, shortcuts", run: openSettings },
@@ -1349,7 +1411,8 @@ function keyName(event) {
 function onKey(event) {
   const shortcut = shortcutFor(event);
   if (!shortcut) return;
-  if (shortcut.pane && !document.activeElement?.closest("#panes")) return;
+  // A field of a pane ("find a file") copies and pastes by itself.
+  if (shortcut.pane && (!document.activeElement?.closest("#panes") || document.activeElement.matches("input, select"))) return;
   event.preventDefault();
   if (document.querySelector("dialog[open]")) return;
   // The panes are not on screen: nothing to split or to close there.
@@ -1391,7 +1454,7 @@ const overview = new Overview(document.getElementById("overview"), {
   onProjectFigures: (tab) => invoke("project_figures", { project: tab.directory }),
   onChanges: (row) => changesWindow.open(row.account, row.short_id, row.label),
   onWorktrees: (tab) => worktreesWindow.open(tab.directory, tab.name),
-  onArtifacts: openArtifactsOf,
+  onArtifacts: openKept,
   thumbnailOf,
   onNewSession: (project) => openNewSession(project),
   onAddProject: openProjectForm,
@@ -1433,6 +1496,18 @@ const panes = new Panes(document.getElementById("panes"), document.getElementByI
   onChangedClick: openChanges,
   imagesOf: (key) => rowOf(key)?.images ?? [],
   colorsOf: projectColorsOf,
+  startedInOf: (key) => rowOf(key)?.directory ?? null,
+  sessionIdOf: (key) => rowOf(key)?.session_id ?? null,
+  // Another value when what the view `name` of the session shows may have changed.
+  stampOf: (key, name) => {
+    const row = rowOf(key);
+    if (!row) return null;
+    if (name === "files") return `${row.changed} ${row.state}`;
+    if (name !== "artifacts") return "";
+    const fresh = overview.artifactsOf(row.session_id).map((artifact) => artifact.name);
+    return JSON.stringify([row.session_id, overview.keptCount(row.session_id), fresh]);
+  },
+  onProjectArtifacts: (key, project) => openArtifactsOf(rowOf(key) ?? key, project),
   onUncover: () => workPages.leave(),
 });
 
@@ -1453,7 +1528,11 @@ const sidebar = new Sidebar({
   onLeave: () => panes.state !== null && panes.focus(),
 });
 
-const artifactsWindow = new ArtifactsWindow(document.getElementById("artifacts"), { onError: setStatus });
+const artifactsWindow = new ArtifactsWindow(document.getElementById("artifacts"), {
+  onError: setStatus,
+  // Files moved or deleted there may be of the session shown.
+  onClose: () => panes.readAgain("artifacts"),
+});
 const changesWindow = new ChangesWindow(document.getElementById("changes"));
 const worktreesWindow = new WorktreesWindow(document.getElementById("worktrees"));
 const atlasWindow = new AtlasWindow(document.getElementById("atlas"), { onError: setStatus, onDelegate: delegateToClaude });
@@ -1504,8 +1583,9 @@ const quick = document.getElementById("quick");
 const projectMenu = document.getElementById("project-menu");
 keepKeyboard(window, {
   shown: () => panes.state !== null && panes.onScreen(panes.state.active) && !document.querySelector("dialog[open]"),
-  // The list of accounts of a project with no session, and the menu of the projects.
-  holders: () => [quick, projectMenu].filter((holder) => !holder.hidden),
+  // The list of accounts of a project with no session, the menu of the projects, and the terminal,
+  // the files or the artifacts shown in place of the session.
+  holders: () => [quick, projectMenu, panes.active().openView()].filter((holder) => holder !== null && !holder.hidden),
   give: () => (quick.hidden ? panes.focus() : quick.focus()),
 });
 document.addEventListener("keydown", onKey);
@@ -1579,6 +1659,7 @@ try {
 }
 await readUi(false);
 await listen("pane-ended", (event) => panes.ended(event.payload));
+await listen("terminal-ended", (event) => panes.terminalEnded(event.payload));
 await listen("tabs", (event) => panes.render(event.payload));
 // Rust rings once until the outbox is taken from: what it rang for before this line is taken here.
 window.kindricOutbox = () => outbox.collect();

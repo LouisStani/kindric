@@ -85,8 +85,8 @@ export class Overview {
   // `onOpen(row)` opens the session of a row. `onAnswer(request, answer)` answers a permission or
   // a question of AskUserQuestion; `onType(row, request, text)` types the answer to a `kindric ask`
   // into the session. Both return promises that fail with what to tell the user.
-  // `onArtifacts(row, project)` opens the artifacts window of a project (a folder, null for
-  // "other"); `thumbnailOf(artifact)` gives the address of an image kept, or null.
+  // `onArtifacts(row, project)` opens what a session kept in its pane, or the artifacts window of
+  // a project (a folder, null for "other"); `thumbnailOf(artifact)` gives the address of an image kept, or null.
   // `onNewSession(project)` starts a session in a project (null: the form); `onAddProject()`.
   // `onPrompt(row, text)` types a prompt into a session, a promise that fails with what to say.
   // `onDetail(row)` reads the detail of a session (`session_detail`); `onOpenFile(file)` opens a
@@ -136,7 +136,8 @@ export class Overview {
     this.onSetInAll = onSetInAll;
     // Session id → the files it kept for the user, not yet seen, oldest first (346).
     this.artifacts = new Map();
-    this.seenArtifacts = "[]";
+    this.seenArtifacts = JSON.stringify([[], {}]);
+    this.keptCounts = {};
     // What `control_figures` read last: limits by account, context and files kept by session.
     this.figures = { usages: [], contexts: {}, kept: {}, providers: {} };
     this.seenFigures = "";
@@ -167,13 +168,20 @@ export class Overview {
     this.last = null;
   }
 
-  // The files of `new_artifacts`. Returns whether they changed.
-  setArtifacts(artifacts) {
-    const seen = JSON.stringify(artifacts);
+  // What `new_artifacts` returned: the files not seen yet, and how many each session kept.
+  // Returns whether they changed.
+  setArtifacts({ files, kept }) {
+    const seen = JSON.stringify([files, kept]);
     if (seen === this.seenArtifacts) return false;
     this.seenArtifacts = seen;
-    this.artifacts = requestsBySession(artifacts);
+    this.artifacts = requestsBySession(files);
+    this.keptCounts = kept;
     return true;
+  }
+
+  // How many files a session kept, seen or not.
+  keptCount(sessionId) {
+    return this.keptCounts[sessionId] ?? 0;
   }
 
   artifactsOf(sessionId) {
@@ -932,7 +940,7 @@ export class Overview {
     this.redraw();
   }
 
-  // "3 kept · 2 new": a click opens the artifacts window of its project; the latest new image
+  // "3 kept · 2 new": a click opens the session on its artifacts; the latest new image
   // beside it (346).
   kept(row, tab) {
     const fresh = this.artifactsOf(row.session_id);
