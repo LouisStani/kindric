@@ -2,6 +2,8 @@
 
 mod artifact_page;
 mod claim;
+#[cfg(target_os = "linux")]
+mod clipboard;
 mod flows;
 mod history;
 mod layout;
@@ -2757,7 +2759,7 @@ fn wait_for_the_old_window() {
 
 /// Opens the window of `tauri.conf.json`, whose `create` is false: the access to the clipboard is
 /// only asked from code. Without it, WebView2 refuses the page the text to paste. Windows only:
-/// Linux and macOS paste already. Its background is the one of the default theme, not the white
+/// macOS pastes already, Linux has `clipboard_text`. Its background is the one of the default theme, not the white
 /// WebView2 shows until the page is drawn.
 fn open_window(app: &tauri::App) -> tauri::Result<()> {
     for config in &app.config().app.windows {
@@ -2911,6 +2913,8 @@ fn main() -> ExitCode {
             trace_enabled,
             trace,
             write_input,
+            #[cfg(target_os = "linux")]
+            clipboard::clipboard_text,
             resize_pane,
             image_bytes,
             memory_atlas,

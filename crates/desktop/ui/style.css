@@ -1104,8 +1104,11 @@ ol, ul {
   border-color: var(--done);
 }
 
+/* xterm counts its lines from the height of the box around it, padding included unless it is a
+   content-box: the last line would be cut. The same for .shell and #helper-screen. */
 .screen {
   position: relative;
+  box-sizing: content-box;
   flex: 1;
   min-height: 0;
   padding: 8px 10px;
@@ -1187,6 +1190,7 @@ ol, ul {
 }
 
 .shell {
+  box-sizing: content-box;
   flex: 1;
   min-height: 0;
   padding: 12px 16px;
@@ -1592,7 +1596,8 @@ input:focus, select:focus {
 }
 
 #helper-screen {
-  height: 360px;
+  box-sizing: content-box;
+  height: 344px;
   margin-bottom: 10px;
   padding: 8px 10px;
   background: var(--terminal);

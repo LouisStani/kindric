@@ -6,6 +6,18 @@ export function imageKey(agent) {
   return agent === "claude-code" ? "\x1bv" : "\x16";
 }
 
+// Where Ctrl+C and Ctrl+V copy and paste, as in Windows Terminal: every pane on Windows; elsewhere
+// the user's own terminal only, an agent in a session reads them itself.
+export function plainKeys(view, windows) {
+  return windows || view === "terminal";
+}
+
+// The clipboard of the system. On Linux the page is refused what another program copied, and Rust
+// reads it (clipboard.rs).
+export function systemClipboard(page, linux, invoke) {
+  return linux ? { writeText: (text) => page.writeText(text), readText: () => invoke("clipboard_text") } : page;
+}
+
 // Whether Ctrl+C copies instead of interrupting: something is selected. Held down, it does not
 // interrupt once the copy has cleared the selection.
 export function copies(terminal, event) {
