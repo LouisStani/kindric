@@ -35,6 +35,7 @@ import {
   underLine,
 } from "./overview-board.js";
 import { KEYS_QUIET_MS, UNDO_SECONDS, askedLine, canSetAside, choiceOfKey, handledOf, nextRound, queueOf, saidOf } from "./queue-board.js";
+import { Press } from "./press.js";
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -144,6 +145,7 @@ export class Overview {
     this.main = element("div", "control-main");
     section.append(this.main);
     section.addEventListener("keydown", (event) => this.onKey(event));
+    this.press = new Press(section, () => this.redraw());
     // "all", or the id of the tab shown; kept in memory only, "all" at start.
     this.shown = "all";
     // The session picked with the arrows, by id.
@@ -239,6 +241,7 @@ export class Overview {
   // the order of the bar (directory null for "other"); `accounts` those of the registry.
   render(view, rows, tabs, accounts, newSessionKey) {
     this.last = { view, rows, tabs, accounts, newSessionKey };
+    if (this.press.putsOff()) return;
     if (this.shown !== "all" && !tabs.some((tab) => tab.id === this.shown)) this.shown = "all";
     const focused = document.activeElement instanceof HTMLElement && this.section.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused?.dataset.key ?? null;

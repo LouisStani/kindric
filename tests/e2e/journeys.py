@@ -18,7 +18,7 @@ import unittest
 import zlib
 from typing import Any
 
-from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, END, ENTER, ESCAPE, F2, F3, F4, F5, F6, F7, SHIFT, TAB, Driver, wait_until
+from driver import ALT, ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, ARROW_UP, CONTROL, DELETE, ELEMENT_KEY, END, ENTER, ESCAPE, F2, F3, F4, F5, F6, F7, SHIFT, TAB, Driver, DriverError, wait_until
 
 HOME = os.path.expanduser("~")
 ACCOUNT = "work"
@@ -875,10 +875,17 @@ def texts(driver: Driver, css: str) -> list[str]:
 
 def click_text(driver: Driver, css: str, text: str) -> None:
     """Clicks the first element `css` matches whose text is `text`."""
-    found = driver.script("return [...document.querySelectorAll(arguments[0])].find((node) => node.textContent.trim() === arguments[1]);", css, text)
-    if not isinstance(found, dict) or ELEMENT_KEY not in found:
-        raise AssertionError(f"nothing like {css} says {text!r}")
-    driver.click(str(found[ELEMENT_KEY]))
+    for attempt in range(5):
+        found = driver.script("return [...document.querySelectorAll(arguments[0])].find((node) => node.textContent.trim() === arguments[1]);", css, text)
+        if not isinstance(found, dict) or ELEMENT_KEY not in found:
+            raise AssertionError(f"nothing like {css} says {text!r}")
+        try:
+            driver.click(str(found[ELEMENT_KEY]))
+            return
+        except DriverError as error:
+            # Drawn again between the two calls: nothing was clicked.
+            if attempt == 4 or "stale element" not in str(error):
+                raise
 
 
 def add_project(driver: Driver) -> None:
@@ -1041,7 +1048,9 @@ def hook_input(session_id: str, tool: str, tool_input: dict[str, Any]) -> str:
 
 def asked_by_hook(session_id: str, tool: str, tool_input: dict[str, Any]) -> subprocess.Popen[str]:
     """`kindric permission-hook` started as Claude Code starts it for a session of the account: it
-    puts the question in the control center and waits for the answer."""
+    puts the question in the control center and waits for the answer. Not before the session is
+    idle: the end of its turn would pass for an answer given in the terminal."""
+    wait_until("the session idle", lambda: any(session["sessionId"] == session_id and session.get("status") == "idle" for session in fake_sessions()))
     hook = subprocess.Popen(["kindric", "permission-hook"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, cwd=PROJECT, env={**os.environ, "CLAUDE_CONFIG_DIR": ACCOUNT_DIR})
     assert hook.stdin is not None
@@ -1138,6 +1147,33 @@ class AnswerFromTheControlCenter(Journey):
         except AssertionError as error:
             raise AssertionError(f"{error}; the session's last prompts: {prompts_of(session)[-2:]!r}") from error
         self.answered()
+
+
+class PressHeldWhileThePageIsDrawn(Journey):
+    """The control center is drawn again whole several times a second while a session works: a
+    button held down meanwhile stays where it is, and its click counts."""
+
+    started = [("asks", "a task that asks work:0")]
+
+    def test_click_across_a_draw(self) -> None:
+        driver = self.driver
+        carry_messages(driver)
+        driver.press(CONTROL, SHIFT, "0")
+        wait_until("the control center", lambda: not overview_hidden(driver))
+        wait_until("the session's row", lambda: texts(driver, "article.control-row .row-name") == ["asks"])
+        hook = asked_by_hook(session_id_of("asks"), "Bash", {"command": "touch e2e-made.txt", "description": "Create a file"})
+        wait_until("the command in the middle", lambda: any("touch e2e-made.txt" in text for text in texts(driver, ".control-stage .request-command")))
+        # The page is drawn again while the button is down: the project's name, clicked by the script.
+        driver.script("""window.drawnWhileHeld = null;
+          document.querySelector('.control-stage').addEventListener('pointerdown', () => setTimeout(() => {
+            const stage = document.querySelector('.control-stage');
+            [...document.querySelectorAll('.control-project')].at(-1).click();
+            window.drawnWhileHeld = document.querySelector('.control-stage') !== stage;
+          }, 300));""")
+        button = driver.script("return [...document.querySelectorAll('.control-stage .request-actions button')].find((node) => node.textContent === 'allowa');")
+        driver.hold(str(button[ELEMENT_KEY]), 900)
+        self.assertEqual(driver.script("return window.drawnWhileHeld"), False, "the button is replaced under the press")
+        self.assertEqual(decision_of(hook)["behavior"], "allow")
 
 
 class HookGoneLeavesTheOverview(Journey):
