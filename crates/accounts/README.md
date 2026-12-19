@@ -153,7 +153,7 @@ Other programs can drive kindric-accounts through the commands below. Their outp
 | `groups --json` | `[{"name":"all","closed":false,"members":["default","personal"]},{"name":"work","closed":true,"members":["work"]}]` |
 | `token <name> --print` | The key of a provider account, for Claude Code's `apiKeyHelper`. `no-key` for Ollama without a key. Exit code 1 when a needed key is missing. |
 | `mcp-token <server> [--project <zone>]` | `{"Authorization":"Bearer <token>"}`, for Claude Code's `headersHelper`: the sign-in to the server kindric added to the project, or to all sessions without `--project`, renewed first when it is about to end. Exit code 1 when kindric has no sign-in to it, or the keychain refuses. |
-| `--version` | `kindric-accounts 4.1.0` |
+| `--version` | `kindric-accounts 4.1.1` |
 
 ```json
 [
