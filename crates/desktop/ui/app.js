@@ -8,6 +8,9 @@ import { checkItems, coversOverview, toDoCount } from "./welcome.js";
 import { ArtifactsWindow } from "./artifacts.js";
 import { artifactsSide } from "./artifacts-board.js";
 import { viewToOpen } from "./session-views.js";
+import { CHECK_SIGNS, pullSide } from "./pull-board.js";
+import { Pulls } from "./pulls.js";
+import { sessionFolder } from "./shell-view.js";
 import { keepKeyboard } from "./keyboard.js";
 import { AccountList } from "./launcher.js";
 import { ChangesWindow } from "./changes.js";
@@ -163,17 +166,34 @@ function chip(session, index) {
   return item;
 }
 
-// Under a session a pane shows: the session itself, its terminal, its files, its artifacts
-// (decision 845). The one chosen takes the pane.
+// Under a session a pane shows: the session itself, its terminal, its files, its artifacts,
+// its pull request (decision 845). The one chosen takes the pane.
 const SESSION_VIEWS = [
   { name: "session", what: "the session itself" },
   { name: "terminal", key: "terminal", what: "a terminal of your own in its folder" },
   { name: "files", key: "files", what: "the files of its folder, and what it changed" },
   { name: "artifacts", key: "artifacts", what: "what it kept for you, and no other session" },
+  { name: "pull", label: "pull request", key: "pull", what: "its pull request: checks, reviews, commits" },
 ];
 
-// What a line says on its right.
+// What a line says on its right, in a node; null when there is nothing to say.
 function viewSide(session, name) {
+  if (name === "pull") {
+    const side = pullSide(pulls.of(session)?.answer);
+    if (side === null) return null;
+    const node = element("span", "view-side", side.text);
+    if (side.checks !== null) {
+      const sign = element("span", `pull-sign ${side.checks}`, CHECK_SIGNS[side.checks]);
+      sign.title = `checks: ${side.checks}`;
+      node.append(sign);
+    }
+    return node;
+  }
+  const text = viewText(session, name);
+  return text ? element("span", "view-side", text) : null;
+}
+
+function viewText(session, name) {
   if (name === "files" && session.changed > 0) return `${session.changed} changed`;
   if (name === "artifacts") return artifactsSide(overview.keptCount(session.session_id), overview.artifactsOf(session.session_id).length);
   return "";
@@ -181,14 +201,14 @@ function viewSide(session, name) {
 
 function sessionViews(session, shown) {
   const item = element("li", "session-views");
-  for (const { name, key, what } of SESSION_VIEWS) {
+  for (const { name, label, key, what } of SESSION_VIEWS) {
     const button = element("button", "session-view");
     button.type = "button";
     button.dataset.view = name;
     button.title = key ? `${what} (${keyText(key)})` : what;
-    button.append(icon(name), element("span", "view-name", name));
+    button.append(icon(name), element("span", "view-name", label ?? name));
     const side = viewSide(session, name);
-    if (side) button.append(element("span", "view-side", side));
+    if (side) button.append(side);
     if (name === shown) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => traced(`view ${name}`, () => panes.showView({ account: session.account, short_id: session.short_id }, name)));
     item.append(button);
@@ -246,6 +266,7 @@ function render(view) {
   renderSidebar();
   panes.decorate();
   renderOverview();
+  followPulls();
   mark("render sessions", start);
   restoreTab();
   if (document.getElementById("messages").open) loadMessages();
@@ -1229,7 +1250,7 @@ async function pasteText({ orImage = false } = {}) {
   const view = panes.active();
   const session = view.viewName === "session";
   if (session ? !view.current || view.current.ended : view.typed() === null) {
-    setStatus(session ? "no session in this pane to paste into" : "nothing to paste into over the files");
+    setStatus(session ? "no session in this pane to paste into" : "nothing to paste into here");
     return;
   }
   const key = panes.activeSession();
@@ -1264,6 +1285,7 @@ const SHORTCUTS = [
   { group: "sessions", id: "changes", keys: "ctrl+shift+g", help: "files it changed", run: () => openChanges(panes.activeSession()) },
   { group: "sessions", id: "terminal", keys: "ctrl+t", help: "show or hide its terminal", run: () => panes.toggleView("terminal") },
   { group: "sessions", id: "files", keys: "ctrl+alt+f", help: "show or hide its files", run: () => panes.toggleView("files") },
+  { group: "sessions", id: "pull", keys: "ctrl+shift+r", help: "show or hide its pull request", run: () => panes.toggleView("pull") },
   { group: "sessions", id: "away", keys: "ctrl+shift+y", help: "you are away: it keeps working until then", run: openAwayForm },
   { group: "panes", id: "split", keys: "ctrl+shift+d", help: "split the pane", run: () => panes.split() },
   { group: "panes", id: "close-pane", keys: "ctrl+shift+w", help: "close the pane (the session keeps running)", run: () => panes.close() },
@@ -1471,6 +1493,17 @@ const followCode = followUiCode({ invoke, convertFileSrc, say: setStatus });
 
 // Terminal output and the list of sessions, kept by Rust until taken (outbox.rs).
 const outbox = new Outbox(() => invoke("take_outbox"), (view) => render(view), 1000, readUi);
+const pulls = new Pulls({
+  read: async (session, wanted) => {
+    const directory = await sessionFolder(session, rowOf(session)?.directory ?? null);
+    return invoke("session_pull", { account: session.account, shortId: session.short_id, directory, wanted });
+  },
+  onChange: (session) => {
+    renderChips(lastView);
+    panes.redrawPull(session);
+  },
+});
+
 const panes = new Panes(document.getElementById("panes"), document.getElementById("tabs"), document.getElementById("overview"), {
   overviewTab: document.getElementById("overview-tab"),
   outbox,
@@ -1508,6 +1541,7 @@ const panes = new Panes(document.getElementById("panes"), document.getElementByI
     return JSON.stringify([row.session_id, overview.keptCount(row.session_id), fresh]);
   },
   onProjectArtifacts: (key, project) => openArtifactsOf(rowOf(key) ?? key, project),
+  pulls,
   onUncover: () => workPages.leave(),
 });
 
@@ -1521,6 +1555,21 @@ const workPages = new WorkPages({
     panes.cover(root);
   },
 });
+
+// Another value when the session may have done something to its pull request: at each change of
+// state and, while it does not work, when it was last active, for a turn too short to be seen.
+function pullStamp({ state, last_active }) {
+  return state === "working" ? state : `${state} ${last_active}`;
+}
+
+// The pull requests of the sessions the panes of the tab show, read again when they are due.
+function followPulls() {
+  if (panes.state === null || !lastView.loaded) return;
+  pulls.keepOnly((session) => rowOf(session) !== undefined || panes.viewOf(session) !== null);
+  if (panes.state.overview || document.hidden) return;
+  const shown = lastView.sessions.filter((row) => row.short_id && panes.viewOf(row) !== null);
+  pulls.follow(shown.map((row) => ({ session: row, stamp: pullStamp(row), looked: panes.covered === null && panes.viewOf(row) === "pull", working: row.state === "working" })));
+}
 
 const sidebar = new Sidebar({
   onChosen: (folded) => invoke("set_bar_folded", { folded }).catch((error) => setStatus(`${error}`)),
@@ -1681,6 +1730,7 @@ setInterval(readAdditions, 1000);
 setInterval(readPageEdits, 1000);
 setInterval(readNewArtifacts, 1000);
 setInterval(readControlFigures, 5000);
+setInterval(followPulls, 5000);
 readNewArtifacts();
 readAccountStatuses();
 // Since the page started loading.

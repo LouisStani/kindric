@@ -4272,7 +4272,7 @@ class TerminalOfASession(Journey):
         add_project(driver)
         self.assertEqual(session_lines(driver), [], "no session open, no line")
         title = start_in_project(driver)
-        self.assertEqual(session_lines(driver), [["session", True], ["terminal", False], ["files", False], ["artifacts", False]])
+        self.assertEqual(session_lines(driver), [["session", True], ["terminal", False], ["files", False], ["artifacts", False], ["pull request", False]])
 
         click_text(driver, "#chips .session-view", "terminal")
         wait_until("the terminal in the pane", lambda: self.shown(".shell .xterm-screen"))
@@ -4394,6 +4394,113 @@ class FilesOfASession(Journey):
         driver.type_into(driver.find(".files-find-input"), "later")
         wait_until("the file written meanwhile", lambda: self.tree() == ["later.txtA"], timeout=40)
         driver.type_into(driver.find(".files-find-input"), ESCAPE)
+
+
+# What the fake gh answers from (tests/e2e/bin/gh); without it, gh is not signed in.
+GITHUB = os.path.join(HOME, "gh.json")
+
+
+def github_check(name: str, conclusion: str | None, seconds: int) -> dict[str, Any]:
+    """One check as GitHub gives it, started `seconds` ago, still running without `conclusion`."""
+    started = time.time() - seconds
+    stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    return {
+        "name": name, "status": "IN_PROGRESS" if conclusion is None else "COMPLETED", "conclusion": conclusion,
+        "startedAt": stamp(started), "completedAt": None if conclusion is None else stamp(started + 21),
+        "detailsUrl": f"https://github.com/ada/shop/runs/{name.split(' ')[0]}",
+        "checkSuite": {"workflowRun": {"event": "pull_request", "workflow": {"name": "CI"}}},
+    }
+
+
+def github_pull(number: int, title: str, branch: str, checks: list[dict[str, Any]], **more: Any) -> dict[str, Any]:
+    opened = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 12 * 60))
+    url = f"https://github.com/ada/shop/pull/{number}"
+    return {
+        "number": number, "title": title, "state": "OPEN", "isDraft": False, "url": url, "headRefName": branch, "baseRefName": "main",
+        "mergeable": "MERGEABLE", "createdAt": opened, "additions": 31, "deletions": 9, "changedFiles": 3,
+        "body": "The total was rounded line by line, so a cart of three could be one cent off.\n\n- round **once**, on the total\n- keep the lines in `Decimal`\n\nSee [the report](https://example.com/report).",
+        "commits": {"totalCount": 2, "nodes": [
+            {"commit": {"oid": "8f2c1d0aa1", "messageHeadline": "Cart: round the total once"}},
+            {"commit": {"oid": "b7e90412cc", "messageHeadline": "Cart: a test for three lines"}}]},
+        "head": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": checks}}}}]},
+        "latestReviews": {"nodes": []},
+        "reviewThreads": {"nodes": [{"isResolved": False, "path": "src/app/cart.py", "line": 24, "originalLine": 24, "comments": {"totalCount": 1, "nodes": [
+            {"author": {"login": "mira"}, "body": "What does it do with an **empty** cart?", "createdAt": opened, "url": f"{url}#discussion_r1"}]}}]},
+        **more,
+    }
+
+
+def write_github(*pulls: dict[str, Any]) -> None:
+    """What the fake gh knows, written whole: kindric may ask while it changes."""
+    with open(GITHUB + ".new", "w") as out:
+        json.dump({"pulls": {str(pull["number"]): pull for pull in pulls}}, out)
+    os.replace(GITHUB + ".new", GITHUB)
+
+
+class PullRequestOfASession(Journey):
+    """Ctrl+Shift+R: what to run while gh is not signed in, then the pull request of the branch the
+    session works on, with its checks as they go; its line in the column says it without opening
+    it, and one that is merged ends there."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        fresh_repository()
+        git("switch", "-q", "-c", "cart-rounding")
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        super().tearDownClass()
+        if os.path.exists(GITHUB):
+            os.remove(GITHUB)
+
+    def line(self) -> str:
+        return next(str(text) for text, _ in session_lines(self.driver) if str(text).startswith("pull request"))
+
+    def signs(self, css: str) -> list[str]:
+        found: list[str] = self.driver.script("return [...document.querySelectorAll(arguments[0])].map((node) => node.className.replace('pull-sign ', ''));", css)
+        return found
+
+    def test_from_signed_out_to_merged(self) -> None:
+        driver = self.driver
+        add_project(driver)
+        start_in_project(driver)
+        driver.press(CONTROL, SHIFT, "r")
+        wait_until("what to run", lambda: texts(driver, ".pull-view .pull-row code") == ["gh auth login"])
+        self.assertEqual(self.line(), "pull request")
+        driver.screenshot(os.path.join(OUT, "PullRequestOfASession-signed-out.png"))
+
+        checks = [github_check("test (linux)", "SUCCESS", 200), github_check("lint", "SUCCESS", 190), github_check("test (windows)", None, 64)]
+        write_github(github_pull(42, "Round the total of the cart once", "cart-rounding", checks))
+        driver.press("r")
+        wait_until("its title", lambda: texts(driver, ".pull-title") == ["Round the total of the cart once"])
+        self.assertEqual(texts(driver, ".pull-view .view-bar .value"), ["open · #42 · cart-rounding into main"])
+        self.assertEqual(texts(driver, ".pull-facts"), ["2 commits · 3 files · +31 −9 · opened 12 min ago"])
+        self.assertEqual(texts(driver, ".pull-section h2"), ["checks", "reviews", "commits"])
+        self.assertEqual(texts(driver, '.pull-section[data-part="checks"] .pull-section-head .pull-side'), ["1 running · 2 passed"])
+        self.assertEqual(texts(driver, ".pull-said .view-link"), ["src/app/cart.py:24 · mira"])
+        self.assertIn("#42", self.line())
+        self.assertEqual(self.signs("#chips .pull-sign"), ["running"])
+        time.sleep(0.5)
+        driver.screenshot(os.path.join(OUT, "PullRequestOfASession.png"))
+
+        click_text(driver, ".pull-view .view-link", "open on GitHub")
+        wait_until("handed to the browser", lambda: any("https://github.com/ada/shop/pull/42" in line for line in opened()))
+        click_text(driver, ".pull-said .view-link", "src/app/cart.py:24 · mira")
+        wait_until("the comment in the browser", lambda: any("#discussion_r1" in line for line in opened()))
+
+        checks[2] = github_check("test (windows)", "FAILURE", 64)
+        write_github(github_pull(42, "Round the total of the cart once", "cart-rounding", checks))
+        wait_until("the check that failed, by itself", lambda: self.signs("#chips .pull-sign") == ["failed"], timeout=60)
+        self.assertEqual(texts(driver, ".pull-row.check .pull-name")[0], "test (windows)", "what failed comes first")
+        driver.screenshot(os.path.join(OUT, "PullRequestOfASession-failed.png"))
+
+        write_github(github_pull(42, "Round the total of the cart once", "cart-rounding", checks, state="MERGED"))
+        driver.press(CONTROL, SHIFT, "r")
+        wait_until("the session back", lambda: chosen_line(driver) == "session")
+        self.assertFalse(driver.script("return document.querySelector('.pull-view').getClientRects().length > 0"))
+        type_in_pane(driver, "work:1")
+        wait_until("merged, said by its line", lambda: self.line() == "pull request#42 merged", timeout=60)
 
 
 class ArtifactsOfASession(Journey):

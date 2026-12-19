@@ -1,9 +1,9 @@
-// What a pane shows of a session (decision 845): the session itself, its terminal, its files or its
-// artifacts. Each session has its own: which one is open and where it was in it stay with the
+// What a pane shows of a session (decision 845): the session itself, its terminal, its files, its
+// artifacts or its pull request. Each session has its own: which one is open and where it was in it stay with the
 // session while its pane shows another one, and come back with it. Kept in memory only.
 
-// A view is drawn by its module (shell-view.js, files-view.js, artifacts-view.js): `element`,
-// show(), focus(), paint(colors), dispose(), and hide() when it has to know it is left. With `stays`,
+// A view is drawn by its module (shell-view.js, files-view.js, artifacts-view.js,
+// pull-view.js): `element`, show(), focus(), paint(colors), dispose(), and hide() when it has to know it is left. With `stays`,
 // it is kept as it is while no pane shows its session.
 
 function keyOf({ account, short_id }) {

@@ -75,7 +75,8 @@
     "session": { "selector": ".session-view[data-view=\"session\"]", "order": 1, "what": "under a session a pane shows: the session itself" },
     "terminal": { "selector": ".session-view[data-view=\"terminal\"]", "order": 2, "what": "its terminal" },
     "files": { "selector": ".session-view[data-view=\"files\"]", "order": 3, "what": "its files, with how many it changed" },
-    "artifacts": { "selector": ".session-view[data-view=\"artifacts\"]", "order": 4, "what": "what it kept for you, with how many files" }
+    "artifacts": { "selector": ".session-view[data-view=\"artifacts\"]", "order": 4, "what": "what it kept for you, with how many files" },
+    "pull": { "selector": ".session-view[data-view=\"pull\"]", "order": 5, "what": "its pull request, with its number and how its checks go" }
   },
   "welcome": {
     "title": { "selector": "#welcome > h1", "what": "\"get started\", above what is left to set up" },

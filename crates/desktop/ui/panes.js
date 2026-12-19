@@ -9,6 +9,7 @@ import { needText } from "./sidebar.js";
 import { FilesView } from "./files-view.js";
 import { ShellView } from "./shell-view.js";
 import { ArtifactsView } from "./artifacts-view.js";
+import { PullView } from "./pull-view.js";
 import { SessionViews, followScroll, moved } from "./session-views.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -107,8 +108,8 @@ const NO_VIEWS = new Map();
 class PaneView {
   constructor(id, keyFilter, { makeView, viewsOf }) {
     this.id = id;
-    // `makeView(name, session)`: the terminal, the files or the artifacts of a session, shown in
-    // place of it. `viewsOf(session)`: those it has, and which is open (session-views.js).
+    // `makeView(name, session)`: the terminal, the files, the artifacts or the pull request of
+    // a session, shown in place of it. `viewsOf(session)`: those it has, and which is open (session-views.js).
     this.makeView = makeView;
     this.viewsOf = viewsOf;
     // Those of the session this pane shows, null without one.
@@ -227,7 +228,7 @@ class PaneView {
     return this.held?.views ?? NO_VIEWS;
   }
 
-  // What the pane shows of its session: "session", "terminal", "files" or "artifacts".
+  // What the pane shows of its session: "session", "terminal", "files", "artifacts" or "pull".
   get viewName() {
     return this.held?.name ?? "session";
   }
@@ -269,8 +270,8 @@ class PaneView {
     if (this.opened) this.terminal.refresh(0, this.terminal.rows - 1);
   }
 
-  // Shows the session, its terminal, its files or its artifacts. The session keeps running under
-  // them, and its terminal keeps its size.
+  // Shows the session, its terminal, its files, its artifacts or its pull request. The session
+  // keeps running under them, and its terminal keeps its size.
   showView(name) {
     if (this.held === null) return;
     const before = this.element.dataset.view;
@@ -307,8 +308,7 @@ class PaneView {
     return this.viewName === "session" ? null : (this.views.get(this.viewName)?.element ?? null);
   }
 
-  // The terminal the keys go to, the session's or the user's own; null over the files
-  // and the artifacts.
+  // The terminal the keys go to, the session's or the user's own; null over the other views.
   typed() {
     if (this.viewName === "session") return this.terminal;
     return this.viewName === "terminal" ? this.views.get("terminal").terminal : null;
@@ -430,7 +430,7 @@ function leaves(node, found = []) {
 export class Panes {
   // `overview` is the page shown instead of the tabs at number 0, opened by the button drawn in
   // `overviewTab`; `needsOf()` how many sessions need the user there.
-  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf, startedInOf, stampOf, sessionIdOf, onProjectArtifacts, onUncover }) {
+  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf, startedInOf, stampOf, sessionIdOf, onProjectArtifacts, pulls, onUncover }) {
     this.outbox = outbox;
     this.container = container;
     this.bar = bar;
@@ -455,6 +455,7 @@ export class Panes {
     this.stampOf = stampOf;
     this.sessionIdOf = sessionIdOf;
     this.onProjectArtifacts = onProjectArtifacts;
+    this.pulls = pulls;
     this.sessionViews = new SessionViews();
     this.onUncover = onUncover;
     // The page shown in place of the tabs and of the overview (work-pages.js), or null.
@@ -539,6 +540,7 @@ export class Panes {
     const startedIn = () => this.startedInOf(session);
     if (name === "terminal") return new ShellView(session, { startedIn, outbox: this.outbox, keyFilter: this.keyFilter });
     if (name === "files") return new FilesView(session, { startedIn, onError: this.onError });
+    if (name === "pull") return new PullView(session, { pulls: this.pulls, onError: this.onError });
     return new ArtifactsView(session, { startedIn, sessionId: () => this.sessionIdOf(session), onProject: this.onProjectArtifacts, onError: this.onError });
   }
 
@@ -552,15 +554,14 @@ export class Panes {
     return leaves(this.layout().root).find((leaf) => sameSession(leaf.session, session));
   }
 
-  // What the visible tab shows of `session`: "session", "terminal", "files" or "artifacts"; null
-  // when no pane has it.
+  // What the visible tab shows of `session`: "session", "terminal", "files", "artifacts" or "pull";
+  // null when no pane has it.
   viewOf(session) {
     const leaf = this.paneOf(session);
     return leaf ? this.view(leaf.id).viewName : null;
   }
 
-  // Shows the session, its terminal, its files or its artifacts in the pane that has it, and goes
-  // there.
+  // Shows the session, or that view of it, in the pane that has it, and goes there.
   async showView(session, name) {
     const leaf = this.paneOf(session);
     if (!leaf) return;
@@ -571,8 +572,8 @@ export class Panes {
     this.onChange();
   }
 
-  // Ctrl+T, Ctrl+Alt+F, Ctrl+Shift+A: that view of the session of the active pane, or the session
-  // back.
+  // Ctrl+T, Ctrl+Alt+F, Ctrl+Shift+A, Ctrl+Shift+R: that view of the session of the active pane, or
+  // the session back.
   toggleView(name) {
     const session = this.activeSession();
     if (session === null) {
@@ -686,6 +687,13 @@ export class Panes {
     this.focus();
     this.onChange();
     mark("render panes", start);
+  }
+
+  // The pull request of `session` was read again: the page that shows it, if any, follows.
+  redrawPull(session) {
+    for (const { held } of this.views.values()) {
+      if (held !== null && sameSession(held.session, session)) held.views.get("pull")?.draw();
+    }
   }
 
   // Names the session of every pane, and marks those that finished a turn not looked at.
