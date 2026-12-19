@@ -101,7 +101,7 @@ Clicking a chip opens the session in the active pane of its project's tab, movin
 
 ### The terminal, the files and the artifacts of a session
 
-Under the chip of a session a pane shows, the column has a line for the **session** itself, one for its **terminal**, one for its **files**, with how many it changed, and one for its **artifacts**, with how many it kept for you, or how many are new. The one you choose takes the pane; the session keeps running under it. `Ctrl+Shift+J` goes to the terminal of the session of the active pane and back, `Ctrl+Shift+P` to its files and back, `Ctrl+Shift+A` to its artifacts and back.
+Under the chip of a session a pane shows, the column has a line for the **session** itself, one for its **terminal**, one for its **files**, with how many it changed, and one for its **artifacts**, with how many it kept for you, or how many are new. The one you choose takes the pane; the session keeps running under it. `Ctrl+T` goes to the terminal of the session of the active pane and back, `Ctrl+Alt+F` to its files and back, `Ctrl+Shift+A` to its artifacts and back.
 
 Each session keeps its own: going to another session shows what you left open there, and coming back finds the file you were reading. A click on the chip of the session already in the active pane shows the session itself; so does opening it from the control center, or while it asks you something.
 
@@ -313,8 +313,8 @@ An agent opened shows on the left: its name, where it goes, its model (**same as
 | `Ctrl+Shift+K` | Stop and hide (`Ctrl+P` brings it back) |
 | `Ctrl+Shift+M` | Read its messages |
 | `Ctrl+Shift+G` | Files it changed |
-| `Ctrl+Shift+J` | Its terminal, or the session back |
-| `Ctrl+Shift+P` | Its files, or the session back |
+| `Ctrl+T` | Show or hide its terminal |
+| `Ctrl+Alt+F` | Show or hide its files |
 | `Ctrl+Shift+Y` | You are away: it keeps working until then |
 | **Panes** | |
 | `Ctrl+Shift+D` | Split the pane |

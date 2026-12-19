@@ -4294,7 +4294,7 @@ class TerminalOfASession(Journey):
         wait_until("the keys in it again", lambda: driver.script("return document.activeElement.closest('.shell') !== null"))
 
         self.run_in_shell("sleep 2; touch while-away.txt")
-        driver.press(CONTROL, SHIFT, "j")
+        driver.press(CONTROL, "t")
         wait_until("the session back", lambda: chosen_line(driver) == "session" and self.shown(".screen"))
         self.assertFalse(self.shown(".shell-view"), "the terminal leaves it the whole pane")
         type_in_session = "hello work:1"
@@ -4303,7 +4303,7 @@ class TerminalOfASession(Journey):
         wait_until("the turn typed", lambda: any(type_in_session in prompt for prompt in prompts_of(fake_sessions()[0]["sessionId"])))
         wait_until("the shell went on", lambda: os.path.exists(os.path.join(PROJECT, "while-away.txt")), timeout=15)
 
-        driver.press(CONTROL, SHIFT, "j")
+        driver.press(CONTROL, "t")
         wait_until("the terminal again", lambda: chosen_line(driver) == "terminal")
         wait_until("the keys in it", lambda: driver.script("return document.activeElement.closest('.shell') !== null"))
         self.run_in_shell("exit")
@@ -4319,7 +4319,7 @@ class TerminalOfASession(Journey):
 
 
 class FilesOfASession(Journey):
-    """Ctrl+Shift+P: the files of the session's folder in its pane, the changed ones with their
+    """Ctrl+Alt+F: the files of the session's folder in its pane, the changed ones with their
     letter; a file with its changed lines marked, its diff, the tree by the keys, a file found by
     its name; a file the session writes next shows without asking."""
 
@@ -4353,7 +4353,7 @@ class FilesOfASession(Journey):
         wait_until("the files written", lambda: os.path.exists(os.path.join(PROJECT, "src/app/new.py")) and fake_sessions()[0].get("detail") == "waiting for you", timeout=30)
         wait_until("how many it changed", lambda: ["files2 changed", False] in session_lines(driver), timeout=30)
 
-        driver.press(CONTROL, SHIFT, "p")
+        driver.press(CONTROL, ALT, "f")
         tree = wait_until("the tree", lambda: self.tree() or None)
         self.assertEqual(tree, ["docs", "src", "app", "cart.py", "main.py", "new.pyA", "util.py", ".gitignore", "notes.txtM", "README"])
         self.assertTrue(str(chosen_line(driver)).startswith("files"))
@@ -4383,10 +4383,10 @@ class FilesOfASession(Journey):
         wait_until("the file found", lambda: self.file_shown() == "docs/guide.md")
         self.assertEqual(len(self.tree()), 1)
 
-        driver.press(CONTROL, SHIFT, "p")
+        driver.press(CONTROL, ALT, "f")
         wait_until("the session back", lambda: chosen_line(driver) == "session")
         type_in_pane(driver, "work:4 touch:later.txt")
-        driver.press(CONTROL, SHIFT, "p")
+        driver.press(CONTROL, ALT, "f")
         driver.clear(driver.find(".files-find-input"))
         driver.type_into(driver.find(".files-find-input"), "later")
         wait_until("the file written meanwhile", lambda: self.tree() == ["later.txtA"], timeout=40)
