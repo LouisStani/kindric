@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""A fake gh (GitHub's program) for kindric's end-to-end tests: it answers the two questions kindric
+asks from ~/gh.json, which the test writes, and refuses anything else. No network.
+
+    gh pr view --json url,state     the pull request of the branch checked out
+    gh api graphql … -F number=N    everything on one of them
+
+gh.json holds "pulls", number to pull request in the shape GitHub gives; without the file, gh is not
+signed in."""
+
+import json
+import os
+import subprocess
+import sys
+
+NOT_SIGNED_IN = 4
+
+
+def main(words):
+    try:
+        with open(os.path.expanduser("~/gh.json")) as known:
+            pulls = json.load(known)["pulls"]
+    except FileNotFoundError:
+        print("To get started with GitHub CLI, please run:  gh auth login", file=sys.stderr)
+        return NOT_SIGNED_IN
+    if words == ["pr", "view", "--json", "url,state"]:
+        branch = subprocess.run(["git", "branch", "--show-current"], capture_output=True, text=True, check=False).stdout.strip()
+        for pull in pulls.values():
+            if pull["headRefName"] == branch:
+                print(json.dumps({"url": pull["url"], "state": pull["state"]}))
+                return 0
+        print(f'no pull requests found for branch "{branch}"', file=sys.stderr)
+        return 1
+    if words[:2] == ["api", "graphql"]:
+        number = next(word.removeprefix("number=") for word in words if word.startswith("number="))
+        print(json.dumps({"data": {"repository": {"pullRequest": pulls[number]}}}))
+        return 0
+    print(f"fake gh: unknown call: {words}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -412,8 +412,8 @@ body {
   color: var(--waiting);
 }
 
-/* Under a session a pane shows: the session, its terminal, its files, its artifacts; the one
-   chosen has the pane. */
+/* Under a session a pane shows: the session, its terminal, its files, its artifacts, its
+   pull request; the one chosen has the pane. */
 .session-views {
   display: flex;
   flex-direction: column;
@@ -462,6 +462,45 @@ body {
   font-size: 11px;
   font-weight: 400;
   color: var(--faint-text);
+}
+
+.view-side .pull-sign {
+  margin-left: 6px;
+}
+
+/* How a check goes: the shapes of the sessions, smaller. */
+.pull-sign {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--faint-text);
+}
+
+.passed > .pull-sign, .pull-sign.passed {
+  color: var(--done);
+}
+
+.failed > .pull-sign, .pull-sign.failed {
+  color: var(--error);
+}
+
+.running > .pull-sign, .pull-sign.running, .waiting > .pull-sign, .pull-sign.waiting {
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 var(--stroke) var(--faint-text);
+}
+
+.running > .pull-sign, .pull-sign.running {
+  background: conic-gradient(var(--working) 0 50%, transparent 0);
+  box-shadow: inset 0 0 0 var(--stroke) var(--working);
+}
+
+.view-side .running, .view-side .waiting {
+  width: 8px;
+  height: 8px;
 }
 
 .chip-note {
@@ -1116,9 +1155,9 @@ ol, ul {
   opacity: 0.5;
 }
 
-/* The terminal, the files or the artifacts of the session, in its place (shell-view.js,
-   files-view.js, artifacts-view.js). The
-   session keeps running under them. */
+/* The terminal, the files, the artifacts or the pull request of the session, in its place
+   (shell-view.js, files-view.js, artifacts-view.js, pull-view.js). The session keeps running
+   under them. */
 .pane:not([data-view="session"]) > .screen, .pane:not([data-view="session"]) > .placeholder {
   display: none;
 }
@@ -1307,6 +1346,278 @@ ol, ul {
   font-size: 12px;
   color: var(--faint-text);
   overflow-wrap: anywhere;
+}
+
+/* The pull request of a session: one column, its parts between thin lines. */
+.pull-choice {
+  flex: none;
+  padding: 2px 6px;
+}
+
+.pull-choice[hidden] {
+  display: none;
+}
+
+.pull-page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.pull-body {
+  box-sizing: border-box;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+
+.pull-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+/* The other titles of the window are a prompt. */
+.pull-title::before {
+  content: none;
+}
+
+.pull-facts > span {
+  font-size: inherit;
+}
+
+.pull-facts {
+  margin: 8px 0 0;
+  color: var(--faint-text);
+}
+
+.pull-problem {
+  margin: 16px 0 0;
+  color: var(--error);
+  overflow-wrap: anywhere;
+}
+
+.pull-note {
+  margin: 0 0 16px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.pull-row + .pull-note {
+  margin-top: 16px;
+}
+
+.pull-body > .pull-problem:first-child {
+  margin: 0 0 24px;
+}
+
+.pull-description {
+  margin-top: 24px;
+}
+
+.pull-description > .written {
+  max-width: 76ch;
+  max-height: 300px;
+  overflow: hidden;
+}
+
+.pull-description > .written.open {
+  max-height: none;
+}
+
+.pull-description > .written.cut:not(.open) {
+  mask-image: linear-gradient(black calc(100% - 48px), transparent);
+}
+
+.pull-more {
+  margin-top: 12px;
+}
+
+.pull-section {
+  margin-top: 40px;
+}
+
+.pull-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.pull-section-head > h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.pull-side {
+  flex: none;
+  font-size: 12px;
+  color: var(--faint-text);
+}
+
+.pull-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  text-align: left;
+  color: var(--text);
+  background: none;
+  border: none;
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.pull-row > code {
+  font: inherit;
+}
+
+.pull-row > .view-link {
+  font-size: 12px;
+}
+
+button.pull-row {
+  cursor: pointer;
+}
+
+button.pull-row:hover {
+  background: var(--raised);
+}
+
+.pull-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pull-said {
+  padding: 12px 0 16px;
+  border-bottom: var(--stroke) solid var(--line);
+}
+
+.pull-said-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.pull-said-head > .view-link {
+  flex: 0 1 auto;
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: var(--faint-text);
+}
+
+.pull-after {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--faint-text);
+}
+
+/* What people wrote on GitHub (markdown.js). */
+.written {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.written > * {
+  margin: 0 0 12px;
+}
+
+.written > :last-child {
+  margin-bottom: 0;
+}
+
+.written > p, .written > blockquote, .written li > span:last-child {
+  white-space: pre-line;
+}
+
+.written > h3 {
+  margin-top: 20px;
+  font-size: inherit;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.written > h3:first-child {
+  margin-top: 0;
+}
+
+.written > ul {
+  padding: 0;
+  list-style: none;
+}
+
+.written li {
+  display: flex;
+  gap: 8px;
+  padding-left: calc(20px * var(--depth));
+}
+
+.written-mark {
+  flex: none;
+  color: var(--faint-text);
+}
+
+.written > pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--raised);
+}
+
+.written code {
+  font-family: inherit;
+  padding: 1px 4px;
+  background: var(--raised);
+}
+
+.written .strong {
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.written > blockquote {
+  padding-left: 12px;
+  color: var(--muted);
+  border-left: 2px solid var(--line-strong);
+}
+
+.written > hr {
+  border: none;
+  border-top: var(--stroke) solid var(--line);
+}
+
+.written-link {
+  display: inline;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 .files-main {

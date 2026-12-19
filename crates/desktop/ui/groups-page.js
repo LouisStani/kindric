@@ -140,6 +140,8 @@ export class GroupsPage {
     this.projectsView.hidden = name !== "projects";
     this.groupsView.hidden = name !== "groups";
     this.marketView.hidden = name !== "marketplace";
+    // What had the keys went away with its view: the page takes them, or F5 and the arrows are lost.
+    if (document.activeElement?.closest("#groups [hidden]")) this.dialog.focus();
     this.hint.textContent = HINTS[name];
     if (name === "projects") this.showProjects();
     else if (name === "groups") this.showGroups();

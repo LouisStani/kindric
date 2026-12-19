@@ -12,6 +12,15 @@ const { invoke } = window.__TAURI__.core;
 // After Enter, the branch is read again: the command may have changed it.
 const BRANCH_AFTER = 1000;
 
+// Where `session` works now: the working copy it last changed, else `started`, the folder it started
+// in (null while it is not known).
+export async function sessionFolder({ account, short_id }, started) {
+  const blocks = await invoke("session_changes", { account, shortId: short_id }).catch(() => []);
+  const { folders, chosen } = workFolders(blocks, started);
+  if (folders.length === 0) throw new Error("the folder of this session is not known yet: try again in a moment");
+  return folders[chosen].directory;
+}
+
 export class ShellView {
   // `session` is `{ account, short_id }`, `startedIn()` the folder it started in, or null.
   constructor(session, { startedIn, outbox, keyFilter }) {
@@ -71,15 +80,6 @@ export class ShellView {
     this.terminal.options.theme = terminalTheme(colors);
   }
 
-  // Where the session works now: the working copy it last changed, else the folder it started in.
-  async folder() {
-    const started = this.startedIn();
-    const blocks = await invoke("session_changes", { account: this.session.account, shortId: this.session.short_id }).catch(() => []);
-    const { folders, chosen } = workFolders(blocks, started);
-    if (folders.length === 0) throw new Error("the folder of this session is not known yet: try again in a moment");
-    return folders[chosen].directory;
-  }
-
   // Starts the shell, or takes back the one that runs with what it printed.
   async start() {
     const starting = { output: null, generation: null, ended: false, early: [] };
@@ -93,7 +93,7 @@ export class ShellView {
     let opened;
     let size;
     try {
-      const directory = await this.folder();
+      const directory = await sessionFolder(this.session, this.startedIn());
       if (this.current !== starting) return;
       size = { columns: this.terminal.cols, rows: this.terminal.rows };
       opened = await invoke("open_terminal", { session: this.session, directory, ...size, output: starting.output });
