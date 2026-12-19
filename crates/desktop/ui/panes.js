@@ -286,6 +286,7 @@ class PaneView {
     this.held.name = name;
     this.element.dataset.view = name;
     if (before !== name) this.views.get(before)?.hide?.();
+    for (const [other, { element }] of this.views) element.hidden = other !== name;
     if (name === "session") {
       if (before !== "session") this.redraw();
       return;
@@ -298,7 +299,6 @@ class PaneView {
       this.element.append(view.element);
     }
     view.paint(this.colors);
-    for (const [other, { element }] of this.views) element.hidden = other !== name;
     view.restoreScroll();
     view.show();
   }

@@ -4267,6 +4267,7 @@ class TerminalOfASession(Journey):
         self.run_in_shell("sleep 2; touch while-away.txt")
         driver.press(CONTROL, SHIFT, "j")
         wait_until("the session back", lambda: chosen_line(driver) == "session" and self.shown(".screen"))
+        self.assertFalse(self.shown(".shell-view"), "the terminal leaves it the whole pane")
         type_in_session = "hello work:1"
         driver.script("return document.activeElement.closest('.screen') !== null") or self.fail("the keys go to the session")
         driver.type_into(driver.find("#panes .tab-page:not([hidden]) .pane.active .screen .xterm-helper-textarea"), type_in_session + ENTER)
