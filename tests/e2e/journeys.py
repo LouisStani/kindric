@@ -666,6 +666,9 @@ class WindowsArrangedByUiFile(Journey):
         wait_until("the next view", lambda: self.view() == "session" or None)
         driver.press(F5)
         wait_until("the marketplace", lambda: self.view() == "marketplace" or None)
+        # The field the keys went to is hidden with its view; WebKit lets go of it a moment later.
+        time.sleep(0.3)
+        self.assertTrue(driver.script("return document.activeElement.closest('#groups') !== null"), "the page lost the keys")
         driver.press(F5)
         wait_until("round, without groups", lambda: self.view() == "projects" or None)
 
