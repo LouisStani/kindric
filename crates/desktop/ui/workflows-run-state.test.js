@@ -83,9 +83,9 @@ test("why a pass ran again, and whether its thread may still change", () => {
 
 test("the line under a run's name", () => {
   const going = view([]).run;
-  assert.match(runLine(going, NOW), /^kindric · louis · since (today|yesterday) \d\d:\d\d · by hand$/);
+  assert.match(runLine(going, { a: { done: true }, b: { done: false } }, NOW), /^running for .+ in kindric · louis · 1 of 2 · by hand$/);
   const ended = { ...going, ended: { at: S - 600, end: "stopped" } };
-  assert.match(runLine(ended, NOW), /^kindric · louis · .* · 50 min · stopped by you · by hand$/);
+  assert.match(runLine(ended, {}, NOW), /^stopped by you · .* · 50 min · kindric · louis/);
 });
 
 test("an agent's thread: the prompt, each tool with what it gave back, the last reply", () => {

@@ -99,14 +99,14 @@
     "shortcuts": { "selector": ".settings-section[data-category=\"shortcuts\"], .settings-categories > [data-category=\"shortcuts\"]", "what": "the shortcuts category, and its line in the list" }
   },
   "workflows": {
-    "blueprints": { "selector": ".wf-view-tab[data-view=\"blueprints\"], .wf-blueprints-box", "what": "the blueprints view of the workflows page (F7), and its tab (F7 skips a hidden view)" },
-    "running": { "selector": ".wf-view-tab[data-view=\"running\"], .wf-running-box", "what": "the runs going, each with its stage and a stop button, and its tab" },
+    "blueprints": { "selector": ".wf-blueprints-box", "what": "the blueprints, in the now view of the workflows page (F7)" },
+    "running": { "selector": ".wf-running-box", "what": "the runs going, above the blueprints, each with its stage and a stop button" },
     "history": { "selector": ".wf-view-tab[data-view=\"history\"], .wf-history-box", "what": "the runs ended in the last 30 days and what they gave, and its tab" }
   },
   "agents": {
-    "manage": { "selector": ".agents-view-tab[data-view=\"manage\"], .agents-manage-box", "what": "the manage view of the agents page (F6), and its tab (F6 skips a hidden view)" },
-    "write": { "selector": ".agents-view-tab[data-view=\"write\"], .agents-write-box", "what": "the write view of the agents page, and its tab" },
-    "legend": { "selector": ".agents-legend", "what": "the line that says what the letters C X O mean" }
+    "manage": { "selector": ".agents-manage-box", "what": "the columns of the agents page (F6), one per place" },
+    "write": { "selector": ".agents-new, .agents-add-here", "what": "the buttons that add an agent: new agent at the top, + at the head of a column" },
+    "legend": { "selector": ".agents-legend", "what": "the sentence beside the title of the agents page" }
   },
   "groups": {
     "groups": { "selector": ".groups-view[data-view=\"groups\"], .groups-groups", "what": "the groups view, and its tab (F5 skips a hidden view)" },

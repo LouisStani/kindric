@@ -1,92 +1,96 @@
-// The agents page (F6; decisions 686, 687): its own window, out of the settings, with two views as
-// the page F5 has. « manage » (agents-manage.js) shows where each agent goes and moves or removes
-// them; « write » (agents-view.js) writes one. A card of « manage » opens its agent in « write ».
-// Escape goes back one level: a menu open closes, « write » comes back to « manage » (once more
-// first when changes are not saved), « manage » closes the window. F6 in the page shows the other
-// view.
+// The agents page (F6; decisions 686, 687, 848), in place of the sessions (work-pages.js). Where
+// each agent goes, a column per place (agents-manage.js); a card, or « new agent », opens one agent
+// in place of the columns (agents-view.js). Escape goes back one level: a menu open closes, an agent
+// comes back to the columns (once more first when its changes are not saved), the columns come back
+// to the sessions.
 
-import { namesShown, stepAmong } from "./ui-file.js";
+import { forPage } from "./work-pages.js";
 import { AgentsManage } from "./agents-manage.js";
 import { AgentsView } from "./agents-view.js";
 
-const VIEWS = ["manage", "write"];
-
 export class AgentsPage {
-  // `accounts()`: the accounts, `{ name, agent, isolated }`, for « try it ».
-  constructor(dialog, { accounts }) {
-    this.dialog = dialog;
-    this.tabs = [...dialog.querySelectorAll(".agents-view-tab")];
-    this.manageBox = dialog.querySelector(".agents-manage-box");
-    this.writeBox = dialog.querySelector(".agents-write-box");
-    this.searchField = dialog.querySelector(".agents-search");
-    this.viewName = "manage";
-    this.write = new AgentsView(this.writeBox, { accounts, onChange: () => this.manage.draw() });
-    this.manage = new AgentsManage(this.manageBox, {
-      data: () => ({ agents: this.write.agents, found: this.write.found, zones: this.write.zones, folders: this.write.folders }),
-      onOpen: (zone, file) => {
-        this.write.open(zone, file);
-        this.switchTo("write");
-      },
-      reload: () => this.write.load(),
-    });
-    for (const tab of this.tabs) tab.addEventListener("click", () => this.switchTo(tab.dataset.view));
-    this.searchField.addEventListener("input", () => {
-      this.write.search = this.searchField.value;
-      this.manage.search = this.searchField.value;
-      if (this.viewName === "write") this.write.draw();
-      else this.manage.draw();
-    });
-    // On the document, not the dialog: a card or button drawn again leaves the focus on the body.
-    // Escape in keydown, not in cancel: a dialog lets its cancel be stopped only once between two
-    // clicks, so a second Escape would close it.
-    document.addEventListener("keydown", (event) => {
-      if (!dialog.open) return;
-      if (event.key === "F6") {
-        event.preventDefault();
-        this.switchTo(stepAmong(this.shownViews(), this.viewName, 1));
-        return;
-      }
-      if (event.key !== "Escape") return;
-      if (this.manage.hasMenu()) {
-        event.preventDefault();
-        this.manage.closeMenu();
-      } else if (this.viewName === "write") {
-        event.preventDefault();
-        if (!this.write.unsaved()) {
-          this.write.discard();
-          this.switchTo("manage");
-        }
-      }
-    });
-    dialog.addEventListener("close", () => {
+  // `pages`: the pages of the window (WorkPages); `accounts()`: the accounts, `{ name, agent,
+  // isolated }`, for « try it ».
+  constructor(root, pages, { accounts }) {
+    this.root = root;
+    this.listHead = root.querySelector(".agents-list-head");
+    this.manageBox = root.querySelector(".agents-manage-box");
+    this.writeBox = root.querySelector(".agents-write-box");
+    this.searchField = root.querySelector(".agents-search");
+    this.page = pages.add(root, () => {
       this.manage.banner = "";
       this.manage.menu = null;
     });
-  }
-
-  // The views whose tab ui.json leaves shown (ui-file.js).
-  shownViews() {
-    return namesShown(VIEWS, (view) => this.tabs.find((tab) => tab.dataset.view === view));
-  }
-
-  switchTo(name) {
-    this.viewName = name;
-    for (const tab of this.tabs) tab.setAttribute("aria-selected", String(tab.dataset.view === name));
-    this.manageBox.hidden = name !== "manage";
-    this.writeBox.hidden = name !== "write";
-    if (name === "write") {
-      this.write.warned = false;
-      if (this.write.draft) this.write.draw();
-    } else {
+    this.write = new AgentsView(this.writeBox, {
+      accounts,
+      onChange: () => this.manage.draw(),
+      onBack: () => this.back(),
+      onRemoved: (said) => {
+        this.manage.banner = said;
+        this.showList();
+      },
+    });
+    this.manage = new AgentsManage(this.manageBox, {
+      data: () => ({ agents: this.write.agents, found: this.write.found, zones: this.write.zones, folders: this.write.folders }),
+      onOpen: (zone, file) => this.showAgent(zone, file),
+      reload: () => this.write.load(),
+    });
+    root.querySelector(".agents-new").addEventListener("click", () => this.showAgent(null, null));
+    this.searchField.addEventListener("input", () => {
+      this.manage.search = this.searchField.value;
       this.manage.draw();
-    }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !forPage(this.page, event, document)) return;
+      event.preventDefault();
+      if (this.writing()) this.back();
+      else if (this.manage.hasMenu()) this.manage.closeMenu();
+      else this.page.close();
+    });
   }
 
-  async open() {
-    this.dialog.showModal();
+  // Whether one agent is shown, not the columns.
+  writing() {
+    return !this.writeBox.hidden;
+  }
+
+  // Back to the columns, unless changes are not saved: it says so first.
+  back() {
+    if (this.write.unsaved()) return;
+    this.write.discard();
+    this.showList();
+  }
+
+  showList() {
+    this.writeBox.hidden = true;
+    this.listHead.hidden = false;
+    this.manageBox.hidden = false;
+    this.manage.draw();
     this.searchField.focus();
-    const shown = this.shownViews();
-    this.switchTo(shown.includes("manage") ? "manage" : shown[0] ?? "manage");
+  }
+
+  // The agent of the file `file` in `zone`, or a new one there when `file` is null.
+  showAgent(zone, file) {
+    this.manage.menu = null;
+    this.manage.banner = "";
+    this.listHead.hidden = true;
+    this.manageBox.hidden = true;
+    this.writeBox.hidden = false;
+    this.write.open(zone, file);
+    if (file === null) this.write.focusName();
+    else this.root.focus();
+  }
+
+  // F6 again, or its button, comes back to the columns. An agent left with changes not saved, by a
+  // click on a session, is found as it was.
+  async open() {
+    if (this.page.isOpen) {
+      if (this.writing()) this.back();
+      return;
+    }
+    this.page.show();
+    if (this.writing() && this.write.hasChanges()) return;
+    this.showList();
     await this.write.load();
   }
 }

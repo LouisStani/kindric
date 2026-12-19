@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { arranged, before, freeSpot, connect, edgeLabel, edgePath, emptyBlueprint, fit, stacked, freeId, givesOf, goesBack, newNode, nodeLine, placeholders, problemsByNode, sourcesOf, usedNotNeeded, withoutNode, NODE_HEIGHT, NODE_WIDTH } from "./workflows-graph.js";
+import { GRID, arranged, guidesOf, onGridAll, before, freeSpot, connect, edgeLabel, edgePath, emptyBlueprint, fit, stacked, freeId, givesOf, goesBack, newNode, nodeLine, placeholders, problemsByNode, sourcesOf, usedNotNeeded, withoutNode, NODE_HEIGHT, NODE_WIDTH } from "./workflows-graph.js";
 
 // The blueprint of the mockups: Start → Sentry issues → Fix → Run the tests → Tests pass?, yes →
 // Open the PR → PR ready, no → back to Fix.
@@ -165,22 +165,38 @@ test("nodes written without a place are put in rows by run order, a condition's 
   assert.equal(stacked(triage.nodes), false);
   assert.equal(stacked([{ x: 0, y: 0 }]), false);
   const placed = Object.fromEntries(arranged(bare, order).map((node) => [node.id, [node.x, node.y]]));
-  const step = NODE_HEIGHT + 64;
-  assert.deepEqual(placed.start, [40, 40]);
-  assert.deepEqual(placed.api, [40, 40 + step]);
-  assert.deepEqual(placed.fix, [40, 40 + 2 * step], "the « no » edge back from the test does not push Fix down");
-  assert.deepEqual(placed.pr, [40, 40 + 5 * step]);
-  assert.deepEqual(placed.note, [40, 40 + 6 * step]);
+  const step = 6 * GRID;
+  assert.deepEqual(placed.start, [44, 44]);
+  assert.deepEqual(placed.api, [44, 44 + step]);
+  assert.deepEqual(placed.fix, [44, 44 + 2 * step], "the « no » edge back from the test does not push Fix down");
+  assert.deepEqual(placed.pr, [44, 44 + 5 * step]);
+  assert.deepEqual(placed.note, [44, 44 + 6 * step]);
   const branching = { nodes: [{ id: "a" }, { id: "b" }, { id: "c" }], edges: [{ from: "a", to: "b" }, { from: "a", to: "c" }] };
   const side = arranged(branching, ["a", "b", "c"]);
-  assert.deepEqual(side.map((node) => [node.x, node.y]), [[40, 40], [40, 40 + step], [40 + NODE_WIDTH + 50, 40 + step]]);
+  assert.deepEqual(side.map((node) => [node.x, node.y]), [[44, 44], [44, 44 + step], [44 + 12 * GRID, 44 + step]]);
   assert.equal(stacked(arranged(bare, order)), false);
 });
 
 test("a new node goes to the free place nearest to the middle of the view", () => {
-  assert.deepEqual(freeSpot([], { x: 100, y: 100 }), { x: 100, y: 100 });
+  assert.deepEqual(freeSpot([], { x: 100, y: 100 }), { x: 110, y: 110 }, "on the grid");
   const spot = freeSpot(triage.nodes, { x: 50, y: 330 });
   const covers = triage.nodes.some((node) => Math.abs(node.x - spot.x) < NODE_WIDTH + 20 && Math.abs(node.y - spot.y) < NODE_HEIGHT + 20);
   assert.equal(covers, false, "it covers no node");
-  assert.ok(Math.hypot(spot.x - 50, spot.y - 330) <= NODE_WIDTH + 30 + 1, "it stays next to where it was asked");
+  assert.ok(Math.hypot(spot.x - 50, spot.y - 330) <= 11 * GRID + GRID, "it stays next to where it was asked");
+});
+
+test("a blueprint placed before the grid goes on it, its nodes nearly in line put in line", () => {
+  const nodes = [{ id: "a", x: 98, y: 41 }, { id: "b", x: 104, y: 171 }, { id: "c", x: 400, y: 168 }];
+  const placed = onGridAll(nodes);
+  assert.deepEqual(placed.map((node) => [node.id, node.x, node.y]), [["a", 88, 44], ["b", 88, 176], ["c", 396, 176]]);
+  assert.deepEqual(onGridAll(placed), placed, "already on the grid, nothing moves");
+  assert.deepEqual(onGridAll([]), []);
+});
+
+test("the guides of a node go through the nodes of its column and of its row", () => {
+  const nodes = [{ x: 44, y: 44 }, { x: 44, y: 176 }, { x: 308, y: 176 }];
+  const [column, row] = guidesOf(nodes, nodes[1]);
+  assert.deepEqual(column, { x1: 149, y1: 22, x2: 149, y2: 264 });
+  assert.deepEqual(row, { x1: 22, y1: 209, x2: 540, y2: 209 });
+  assert.deepEqual(guidesOf(nodes, { x: 1000, y: 1000 }), []);
 });

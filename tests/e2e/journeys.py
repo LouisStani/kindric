@@ -119,6 +119,11 @@ def dialog_open(driver: Driver, dialog: str) -> bool:
     return bool(driver.script("return document.getElementById(arguments[0]).open", dialog))
 
 
+def page_open(driver: Driver, page: str) -> bool:
+    """Whether a page of #work (agents, workflows) is shown in the place of the sessions."""
+    return not driver.script("return document.getElementById(arguments[0]).hidden", page)
+
+
 def picker_rows(driver: Driver) -> list[tuple[str, str]]:
     """The sessions Ctrl+P lists: (name, detail) for each."""
     rows: list[list[str]] = driver.script("""return [...document.querySelectorAll('#picker-results li.session')].map(
@@ -332,6 +337,9 @@ class ColumnOfSessions(Journey):
     def panes_width(self) -> float:
         return float(self.driver.script("return document.getElementById('panes').getBoundingClientRect().width"))
 
+    def typed_in_session(self) -> bool:
+        return bool(self.driver.script("return document.activeElement.matches('#panes .xterm-helper-textarea')"))
+
     def test_chips_menu_and_hidden_column(self) -> None:
         driver = self.driver
         wait_until("the question in the bar", lambda: chip_state(driver, "asks-one") == "asking", timeout=30)
@@ -360,6 +368,17 @@ class ColumnOfSessions(Journey):
 
         open_from_bar(driver, "working-one")
         driver.screenshot(os.path.join(OUT, "ColumnOfSessions-open.png"))
+        # A click that chooses nothing leaves the keys to the session (decision 850).
+        self.assertTrue(self.typed_in_session(), "the session opened has the keyboard")
+        driver.click(driver.find("#brand"))
+        wait_until("the keyboard back after a click beside", self.typed_in_session)
+        driver.click(driver.find("#project-select"))
+        wait_until("the menu holds the keyboard", lambda: self.menu_open() and not self.typed_in_session())
+        driver.click(driver.find("#brand"))
+        wait_until("the keyboard back once the menu is left", lambda: not self.menu_open() and self.typed_in_session())
+        driver.script("document.activeElement.blur()")
+        driver.press("k")
+        wait_until("the keyboard back with the first key", self.typed_in_session)
         wide = self.panes_width()
         self.assertEqual(self.waits(), "show the sessions: 1 needs you")
         driver.press(CONTROL, SHIFT, "s")
@@ -4264,6 +4283,16 @@ class TerminalOfASession(Journey):
         wait_until("the new branch", lambda: texts(driver, ".shell-view .view-branch") == ["other-branch"], timeout=15)
         driver.screenshot(os.path.join(OUT, "TerminalOfASession-shell.png"))
 
+        # The keys stay with what the pane shows (850), and its line brings it back from a page.
+        driver.click(driver.find("#brand"))
+        wait_until("the keys back in the shell", lambda: driver.script("return document.activeElement.closest('.shell') !== null"))
+        driver.press(F7)
+        wait_until("the workflows over the session", lambda: page_open(driver, "workflows"))
+        self.assertIsNone(chosen_line(driver), "no view of the session on screen")
+        click_text(driver, "#chips .session-view", "terminal")
+        wait_until("the terminal in place of the page", lambda: not page_open(driver, "workflows") and self.shown(".shell .xterm-screen"))
+        wait_until("the keys in it again", lambda: driver.script("return document.activeElement.closest('.shell') !== null"))
+
         self.run_in_shell("sleep 2; touch while-away.txt")
         driver.press(CONTROL, SHIFT, "j")
         wait_until("the session back", lambda: chosen_line(driver) == "session" and self.shown(".screen"))
@@ -4328,6 +4357,8 @@ class FilesOfASession(Journey):
         tree = wait_until("the tree", lambda: self.tree() or None)
         self.assertEqual(tree, ["docs", "src", "app", "cart.py", "main.py", "new.pyA", "util.py", ".gitignore", "notes.txtM", "README"])
         self.assertTrue(str(chosen_line(driver)).startswith("files"))
+        driver.click(driver.find("#brand"))
+        wait_until("the keys back in the tree", lambda: driver.script("return document.activeElement.closest('.files-view') !== null"))
         click_text(driver, ".files-tree .files-row", "cart.py")
         wait_until("its text", lambda: len(texts(driver, ".files-lines > div")) == 60)
         self.assertEqual(texts(driver, ".files-lines > .changed"), [])
@@ -4893,10 +4924,10 @@ AGENTS_DIR = os.path.join(HOME, ".config/kindric-accounts/global/agents")
 
 
 class AgentWrittenFromItsPage(Journey):
-    """F6 opens the agents page on « manage »; « + add here » of all sessions opens « write », where
-    a description too short stops the saving and a longer one adds the agent in Claude Code's
-    format; Escape comes back to « manage », where its card is, and its « ⋯ » removes it after a
-    second click; Escape in « manage » closes the page."""
+    """F6 opens the agents page in the place of the sessions; the « + » of all sessions opens a new
+    agent, where a description too short stops the saving and a longer one adds the agent in Claude
+    Code's format; Escape comes back to the columns, where its card is, and its « ⋯ » removes it
+    after a second click; Escape on the columns goes back to the sessions."""
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -4904,20 +4935,21 @@ class AgentWrittenFromItsPage(Journey):
         shutil.rmtree(os.path.dirname(AGENTS_DIR), ignore_errors=True)
 
     def checks(self) -> str:
-        return self.driver.text(self.driver.find("#agents .agents-checks"))
+        return " ".join(texts(self.driver, "#agents .agents-checks"))
 
-    def view(self) -> str:
-        return str(self.driver.script("return document.querySelector('#agents .agents-view-tab[aria-selected=\"true\"]')?.dataset.view ?? ''"))
+    def writing(self) -> bool:
+        return not self.driver.script("return document.querySelector('#agents .agents-write-box').hidden")
 
     def test_add_then_remove_an_agent(self) -> None:
         driver = self.driver
         driver.press(F6)
-        wait_until("the agents page", lambda: dialog_open(driver, "agents"))
-        wait_until("on manage", lambda: self.view() == "manage" or None)
+        wait_until("the agents page", lambda: page_open(driver, "agents"))
+        self.assertFalse(self.writing(), "opens on the columns")
+        self.assertTrue(driver.script("return document.getElementById('panes').hidden && document.getElementById('overview').hidden"), "in the place of the sessions")
         wait_until("the column of all sessions", lambda: driver.find_all("#agents .agents-column .agents-add-here") or None)
         driver.click(driver.find_all("#agents .agents-column .agents-add-here")[0])
-        wait_until("write, on a new agent", lambda: self.view() == "write" or None)
-        self.assertEqual(driver.text(driver.find("#agents .agents-title")), "new agent for all sessions")
+        wait_until("a new agent", lambda: self.writing() or None)
+        wait_until("the title of a new agent", lambda: texts(driver, "#agents .agents-title") == ["new agent for all sessions"] or None)
         self.assertEqual(driver.script("return document.querySelector('#agents .agents-editor select').value"), "", "a new agent of all sessions")
         driver.type_into(driver.find("#agents .agents-editor input"), "reviewer")
         description = driver.find("#agents .agents-editor textarea.agents-short")
@@ -4936,12 +4968,12 @@ class AgentWrittenFromItsPage(Journey):
 
         driver.press(ESCAPE)
         try:
-            wait_until("back to manage", lambda: self.view() == "manage" or None, timeout=5)
+            wait_until("back to the columns", lambda: not self.writing() or None, timeout=5)
         except AssertionError:
-            state = driver.script("return { open: document.getElementById('agents').open, view: document.querySelector('#agents .agents-view-tab[aria-selected=\"true\"]')?.dataset.view, active: document.activeElement?.className + ' ' + document.activeElement?.tagName, notice: document.querySelector('#agents .agents-notice')?.textContent, title: document.querySelector('#agents .agents-title')?.textContent }")
+            state = driver.script("return { hidden: document.getElementById('agents').hidden, active: document.activeElement?.className + ' ' + document.activeElement?.tagName, notice: document.querySelector('#agents .agents-notice')?.textContent, title: document.querySelector('#agents .agents-title')?.textContent }")
             driver.screenshot(os.path.join(OUT, "AgentWrittenFromItsPage-escape.png"))
-            raise AssertionError(f"Escape did not go back to manage: {state}")
-        self.assertTrue(dialog_open(driver, "agents"), "Escape in write only goes back")
+            raise AssertionError(f"Escape did not go back to the columns: {state}")
+        self.assertTrue(page_open(driver, "agents"), "Escape on an agent only goes back")
         wait_until("its card", lambda: "reviewer" in driver.text(driver.find_all("#agents .agents-column")[0]) or None)
         driver.screenshot(os.path.join(OUT, "AgentWrittenFromItsPage-manage.png"))
         driver.click(driver.find("#agents .agents-card .agents-more"))
@@ -4950,7 +4982,7 @@ class AgentWrittenFromItsPage(Journey):
         wait_until("the agent removed", lambda: not os.path.exists(written) or None)
         wait_until("its card gone", lambda: not driver.find_all("#agents .agents-card") or None)
         driver.press(ESCAPE)
-        wait_until("the page closed", lambda: not dialog_open(driver, "agents"))
+        wait_until("the page closed", lambda: not page_open(driver, "agents"))
 
 
 # The workflows of kindric (decision 814): the blueprints and runs kindric-desktop and the service
@@ -5020,7 +5052,7 @@ class WorkflowsPage(Journey):
     def test_made_launched_followed_stopped(self) -> None:
         driver = self.driver
         driver.press(F7)
-        wait_until("the workflows page", lambda: dialog_open(driver, "workflows"))
+        wait_until("the workflows page", lambda: page_open(driver, "workflows"))
         driver.click(driver.find("#workflows .wf-new"))
         wait_until("the new blueprint saved", self.saved)
         name = self.editor(".wf-ed-name")
@@ -5035,9 +5067,11 @@ class WorkflowsPage(Journey):
 
         # Moved above the node it comes from: the edge follows it, the place is kept.
         before = driver.script("return document.querySelector('#workflows .wf-editor .wf-node[data-id=\"command-2\"]').style.top")
-        driver.drag_by(self.editor('.wf-node[data-id="command-2"] .wf-node-title'), 0, -160)
+        driver.drag_by(self.editor('.wf-node[data-id="command-2"] .wf-node-title'), 8, -160)
         wait_until("the node moved", lambda: driver.script("return document.querySelector('#workflows .wf-editor .wf-node[data-id=\"command-2\"]').style.top") != before)
+        self.assertEqual(driver.script("return getSelection().toString()"), "", "moving a node selects no text")
         wait_until("the blueprint saved", self.saved)
+        driver.screenshot(os.path.join(OUT, "WorkflowsPage-moved.png"))
 
         def written() -> dict[str, Any] | None:
             found = [one for one in flow_files("blueprints") if one.get("name") == "Made in e2e"]
@@ -5047,6 +5081,8 @@ class WorkflowsPage(Journey):
         places = {node["id"]: node for node in blueprint["nodes"]}
         self.assertEqual([(edge["from"], edge["to"]) for edge in blueprint["edges"]], [("start", "command"), ("command", "command-2")])
         self.assertLess(places["command-2"]["y"], places["command"]["y"], "moved upward")
+        # On the grid (decision 851): moved a few pixels aside, it stays in line.
+        self.assertEqual([places[name][axis] % 22 for name in places for axis in ("x", "y")], [0] * 2 * len(places), places)
         self.assertEqual(places["command"]["command"], "echo first-step")
         self.assertEqual(len(driver.find_all("#workflows .wf-editor .wf-lines path.wf-line")), 2, "the edges are still drawn")
 

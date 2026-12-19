@@ -65,7 +65,6 @@ export class WorkflowRun {
     this.thread = null;
     this.stopping = false;
     this.view = null;
-    this.backButton.textContent = from === "history" ? "History /" : "Running /";
     this.nameText.textContent = "";
     this.lineText.textContent = "";
     this.panel.replaceChildren();
@@ -138,7 +137,8 @@ export class WorkflowRun {
   drawHead() {
     const run = this.view.run;
     this.nameText.textContent = run.blueprint.name;
-    this.lineText.textContent = runLine(run);
+    this.lineText.textContent = runLine(run, nodeStates(this.view));
+    this.lineText.title = this.lineText.textContent;
     this.stopButton.hidden = Boolean(run.ended);
     this.stopButton.textContent = this.stopping ? "really stop?" : "stop";
     this.stopButton.classList.toggle("asking", this.stopping);
@@ -189,8 +189,7 @@ export class WorkflowRun {
   panelParts(shown) {
     const { node } = shown;
     const head = element("div", "wf-panel-head");
-    head.dataset.kind = node.kind;
-    head.append(element("span", "wf-panel-kind", (KIND_NAMES[node.kind] ?? node.kind).toUpperCase()), element("span", "wf-panel-title", node.title));
+    head.append(element("h2", "wf-panel-title", node.title), element("span", "wf-small", KIND_NAMES[node.kind] ?? node.kind));
     if (shown.passes.length > 1) {
       const passes = element("div", "wf-rv-passes");
       passes.setAttribute("role", "group");
@@ -212,7 +211,7 @@ export class WorkflowRun {
     if (shown.branch) parts.push(element("div", "", `took « ${shown.branch} »`));
     if (shown.missing) parts.push(element("div", "wf-rv-missing", `lacked ${shown.missing.ask}: the run went back for it`));
     if (node.kind === "agent") parts.push(...this.threadParts(shown));
-    parts.push(element("div", "wf-lbl", "Gives"));
+    parts.push(element("div", "wf-lbl", "gives"));
     if (shown.gives.length) {
       const gives = element("div", "wf-rv-gives");
       for (const [name, value] of shown.gives) gives.append(element("code", "", name), element("span", "", value));

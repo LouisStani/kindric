@@ -1,6 +1,7 @@
 // The tabs and panes on the right. Rust owns them (tabs.rs, layout.rs): every change is a
 // command, and this module only draws what it gets back.
 
+import { icon } from "./icons.js";
 import { mark, note, traced } from "./trace.js";
 import { ScreenPhotos, fits } from "./photos.js";
 import { dotSign } from "./chips.js";
@@ -17,16 +18,6 @@ function element(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-// A drawing of index.html, by its name.
-export function icon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "icon");
-  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", `#i-${name}`);
-  svg.append(use);
-  return svg;
 }
 
 // A dot and how many sessions are in that state, at the right of a project.
@@ -311,6 +302,11 @@ class PaneView {
     if (moved(held, viewName, stampOf(viewName))) held.views.get(viewName).show();
   }
 
+  // What shows in place of the session, or null.
+  openView() {
+    return this.viewName === "session" ? null : (this.views.get(this.viewName)?.element ?? null);
+  }
+
   // The terminal the keys go to, the session's or the user's own; null over the files
   // and the artifacts.
   typed() {
@@ -434,7 +430,7 @@ function leaves(node, found = []) {
 export class Panes {
   // `overview` is the page shown instead of the tabs at number 0, opened by the button drawn in
   // `overviewTab`; `needsOf()` how many sessions need the user there.
-  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf, startedInOf, stampOf, sessionIdOf, onProjectArtifacts }) {
+  constructor(container, bar, overview, { overviewTab, outbox, keyFilter, onChange, onError, titleOf, isFinished, markOf, needsOf, countsOf, onTabChosen, progressOf, changedOf, awayOf, onChangedClick, imagesOf, colorsOf, startedInOf, stampOf, sessionIdOf, onProjectArtifacts, onUncover }) {
     this.outbox = outbox;
     this.container = container;
     this.bar = bar;
@@ -460,6 +456,9 @@ export class Panes {
     this.sessionIdOf = sessionIdOf;
     this.onProjectArtifacts = onProjectArtifacts;
     this.sessionViews = new SessionViews();
+    this.onUncover = onUncover;
+    // The page shown in place of the tabs and of the overview (work-pages.js), or null.
+    this.covered = null;
     this.state = null;
     this.views = new Map();
     this.photos = new ScreenPhotos();
@@ -565,6 +564,7 @@ export class Panes {
   async showView(session, name) {
     const leaf = this.paneOf(session);
     if (!leaf) return;
+    this.backOnScreen();
     this.view(leaf.id).showView(name);
     await this.focusPane(leaf.id);
     this.focus();
@@ -579,7 +579,8 @@ export class Panes {
       this.onError("no session in this pane");
       return;
     }
-    return this.showView(session, this.active().viewName === name ? "session" : name);
+    // Under a page of agents or of workflows, the view is asked for, not left.
+    return this.showView(session, this.covered === null && this.active().viewName === name ? "session" : name);
   }
 
   // The pane of any tab that shows `session` with its session still running, or null.
@@ -666,14 +667,14 @@ export class Panes {
       this.container.replaceChildren(...pages);
     }
     // Hidden like a tab that is not visible: the terminals keep receiving output.
-    this.container.hidden = state.overview;
-    this.overview.hidden = !state.overview;
+    this.container.hidden = state.overview || this.covered !== null;
+    this.overview.hidden = !state.overview || this.covered !== null;
     // xterm measures its cells when opened, so only panes on screen are opened; every pane
     // is created in the active tab.
-    if (!state.overview) for (const leaf of leaves(this.layout().root)) this.view(leaf.id).openOnce();
+    if (!this.container.hidden) for (const leaf of leaves(this.layout().root)) this.view(leaf.id).openOnce();
     // Back on screen, a terminal can come back blank, and a session at rest (Codex, OpenCode) sends
     // nothing that would draw it again: those that show again are drawn from what they hold.
-    const showing = state.overview ? null : state.active;
+    const showing = this.container.hidden ? null : state.active;
     if (showing !== null && showing !== this.showing) this.moved.push(...leaves(this.layout().root).map((leaf) => this.view(leaf.id)));
     this.showing = showing;
     for (const view of new Set(this.moved)) {
@@ -715,7 +716,7 @@ export class Panes {
     button.title = "every session: what needs you, what works";
     const needs = this.needsOf();
     if (needs > 0) button.append(element("span", "tab-count", needText(needs)));
-    button.classList.toggle("active", this.state.overview);
+    button.classList.toggle("active", this.state.overview && this.covered === null);
     button.onclick = () => this.goTab(0);
     return button;
   }
@@ -744,7 +745,7 @@ export class Panes {
         const { need, working } = this.countsOf(tab.id);
         if (mark) button.append(tabFigure("tab-mark", mark, dotSign(mark), need));
         if (working > 0) button.append(tabFigure("tab-going", "working", "", working));
-        button.classList.toggle("active", !this.state.overview && tab.id === this.state.active);
+        button.classList.toggle("active", this.onScreen(tab.id));
         // The click that ends a drag is not a click on the tab.
         button.onclick = () => {
           if (performance.now() - this.tabDropped <= 300) return;
@@ -761,8 +762,38 @@ export class Panes {
 
   focus() {
     if (document.querySelector("dialog[open]")) return;
-    if (this.state.overview) this.overview.focus();
+    if (this.covered !== null) {
+      // Drawn again while the user types there: the keyboard stays where it is.
+      if (!this.covered.contains(document.activeElement)) this.covered.focus();
+    } else if (this.state.overview) this.overview.focus();
     else this.active().focus();
+  }
+
+  // Whether the panes of the tab `id` are what the window shows.
+  onScreen(id) {
+    return this.covered === null && !this.state.overview && id === this.state.active;
+  }
+
+  // Shows the page `root` in place of the tabs and of the overview; null shows them again.
+  cover(root) {
+    if (root === this.covered) return;
+    this.covered = root;
+    if (this.state !== null) this.render(this.state);
+  }
+
+  // A session, a project or the overview was chosen: the page leaves its place to it, at the next
+  // render.
+  uncover() {
+    if (this.covered === null) return;
+    this.covered = null;
+    this.onUncover();
+  }
+
+  // The panes before what comes in them: a terminal is measured on screen.
+  backOnScreen() {
+    if (this.covered === null) return;
+    this.uncover();
+    this.render(this.state);
   }
 
   // Files dropped from outside the window, at (x, y) in the page: their paths go to the session of
@@ -868,7 +899,9 @@ export class Panes {
   }
 
   async addProject(directory) {
-    this.render(await invoke("add_project", { directory }));
+    const state = await invoke("add_project", { directory });
+    this.uncover();
+    this.render(state);
   }
 
   async closeTab() {
@@ -876,11 +909,15 @@ export class Panes {
   }
 
   async tabStep(step) {
-    this.render(await invoke("tab_step", { step }));
+    const state = await invoke("tab_step", { step });
+    this.uncover();
+    this.render(state);
   }
 
   async goTab(number) {
-    this.render(await invoke("go_tab", { number }));
+    const state = await invoke("go_tab", { number });
+    this.uncover();
+    this.render(state);
   }
 
   async goTabId(id) {
@@ -907,6 +944,7 @@ export class Panes {
   // another tab gives it up.
   async open(session, name = null) {
     const start = performance.now();
+    this.backOnScreen();
     const view = this.active();
     const request = {
       pane: view.id,

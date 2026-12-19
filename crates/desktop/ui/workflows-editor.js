@@ -3,7 +3,9 @@
 // saved half a second later, problems or not (a blueprint with problems is kept, only not
 // launched); the check comes back with the save. The helper agent (796-4) comes in its own step.
 
-import { ADDABLE, AGENTS, KIND_NAMES, METHODS, OPS, arranged, before, connect, emptyBlueprint, freeSpot, givesOf, newNode, opTakesValue, problemsByNode, sourcesOf, stacked, usedNotNeeded, withoutNode, writesItsGives } from "./workflows-graph.js";
+import { icon } from "./icons.js";
+import { KIND_ICONS } from "./workflows-board.js";
+import { ADDABLE, AGENTS, KIND_NAMES, METHODS, NODE_HEIGHT, NODE_WIDTH, OPS, arranged, before, connect, emptyBlueprint, freeSpot, givesOf, newNode, onGridAll, opTakesValue, problemsByNode, sourcesOf, stacked, usedNotNeeded, withoutNode, writesItsGives } from "./workflows-graph.js";
 import { WorkflowCanvas, sameEdge } from "./workflows-canvas.js";
 import { differs } from "./workflows-helper-talk.js";
 import { WorkflowHelper } from "./workflows-helper.js";
@@ -152,7 +154,7 @@ export class WorkflowEditor {
     this.order = checked?.order ?? this.blueprint.nodes.map((node) => node.id);
     // Written without places: put in rows, kept with the next change.
     this.placed = stacked(this.blueprint.nodes);
-    if (this.placed) this.blueprint.nodes = arranged(this.blueprint, this.order);
+    this.blueprint.nodes = this.placed ? arranged(this.blueprint, this.order) : onGridAll(this.blueprint.nodes);
     this.selected = null;
     this.dirty = !checked;
     this.deleting = false;
@@ -177,7 +179,7 @@ export class WorkflowEditor {
     const goesBack = this.blueprint.edges?.some((edge) => this.order.indexOf(edge.to) !== -1 && this.order.indexOf(edge.to) <= this.order.indexOf(edge.from));
     this.canvas.fit({
       top: this.banner.hidden ? 40 : this.banner.offsetTop + this.banner.offsetHeight + 24,
-      right: this.palette.offsetWidth + 36,
+      right: 40,
       bottom: 56,
       left: goesBack ? 130 : 40,
     });
@@ -222,7 +224,7 @@ export class WorkflowEditor {
     this.blueprint = structuredClone(checked.blueprint);
     this.problems = checked.problems;
     this.order = checked.order;
-    if (stacked(this.blueprint.nodes)) this.blueprint.nodes = arranged(this.blueprint, this.order);
+    this.blueprint.nodes = stacked(this.blueprint.nodes) ? arranged(this.blueprint, this.order) : onGridAll(this.blueprint.nodes);
     if (this.selected?.node && !this.blueprint.nodes.some((node) => node.id === this.selected.node)) this.selected = null;
     if (this.selected?.edge && !this.blueprint.edges.some((edge) => sameEdge(edge, this.selected.edge))) this.selected = null;
     this.nameField.value = this.blueprint.name;
@@ -342,10 +344,11 @@ export class WorkflowEditor {
 
   drawPalette() {
     const hasStart = this.blueprint.nodes.some((node) => node.kind === "start");
-    this.palette.replaceChildren(element("div", "wf-lbl", "Add a node"));
+    this.palette.replaceChildren(element("div", "wf-lbl", "add a node"));
     for (const [kind, label] of ADDABLE) {
       if (kind === "start" && hasStart) continue;
-      const add = button(label, "wf-add", () => this.add(kind));
+      const add = button("", "wf-add", () => this.add(kind));
+      add.append(icon(KIND_ICONS[kind]), element("span", "", label));
       add.dataset.kind = kind;
       this.palette.append(add);
     }
@@ -353,7 +356,7 @@ export class WorkflowEditor {
 
   add(kind) {
     const at = this.canvas.middle();
-    const { x, y } = freeSpot(this.blueprint.nodes, { x: Math.round(at.x - 105), y: Math.round(at.y - 33) });
+    const { x, y } = freeSpot(this.blueprint.nodes, { x: at.x - NODE_WIDTH / 2, y: at.y - NODE_HEIGHT / 2 });
     const node = newNode(this.blueprint, kind, x, y);
     this.blueprint.nodes.push(node);
     this.selected = { node: node.id };
@@ -450,11 +453,11 @@ export class WorkflowEditor {
 
   blueprintPanel() {
     const help = element("ul", "wf-help muted");
-    for (const line of ["Add a node from the list on the canvas.", "Drag from the dot under a node to another node to draw an edge.", "Click a node or an edge to choose it; Delete removes it.", "A condition's « yes » and « no »: click the label of its edge to swap them."]) help.append(element("li", "", line));
+    for (const line of ["Add a node from the list on the left.", "Drag from the dot under a node to another node to draw an edge.", "Click a node or an edge to choose it; Delete removes it.", "A condition's « yes » and « no »: click the label of its edge to swap them."]) help.append(element("li", "", line));
     return [
-      element("div", "wf-panel-head", "Blueprint"),
+      element("div", "wf-panel-head", "blueprint"),
       field(
-        "Description",
+        "description",
         input(this.blueprint.description, (value) => {
           this.blueprint.description = value;
           this.changed();
@@ -468,20 +471,18 @@ export class WorkflowEditor {
     const from = this.blueprint.nodes.find((node) => node.id === edge.from);
     const to = this.blueprint.nodes.find((node) => node.id === edge.to);
     const remove = button("remove this edge", "wf-remove", () => this.removeSelected());
-    return [element("div", "wf-panel-head", "Edge"), element("p", "", `${from?.title ?? edge.from} → ${to?.title ?? edge.to}${edge.branch ? ` · ${edge.branch}` : ""}`), remove];
+    return [element("div", "wf-panel-head", "edge"), element("p", "", `${from?.title ?? edge.from} → ${to?.title ?? edge.to}${edge.branch ? ` · ${edge.branch}` : ""}`), remove];
   }
 
   nodePanel(node) {
     const head = element("div", "wf-panel-head");
-    head.dataset.kind = node.kind;
-    head.append(element("span", "wf-panel-kind", (KIND_NAMES[node.kind] ?? node.kind).toUpperCase()));
     const title = input(node.title, (value) => {
       node.title = value;
       this.changed();
     });
     title.className = "wf-panel-title";
     title.setAttribute("aria-label", "title");
-    head.append(title, element("span", "muted", node.id));
+    head.append(title, element("span", "wf-small", `${KIND_NAMES[node.kind] ?? node.kind} · ${node.id}`));
     const parts = [head, ...this.settings(node)];
     if (node.kind !== "start") parts.push(this.needsPart(node));
     parts.push(this.givesPart(node));
@@ -504,24 +505,24 @@ export class WorkflowEditor {
       case "start":
         return [this.schedulesPart(node), this.eventsPart(node)];
       case "agent":
-        return [this.agentRow(node), field("Prompt", input(node.prompt, set("prompt"), { area: true, placeholder: "what the agent does; {field} for a field it needs" })), this.usesPart(node)];
+        return [this.agentRow(node), field("prompt", input(node.prompt, set("prompt"), { area: true, placeholder: "what the agent does; {field} for a field it needs" })), this.usesPart(node)];
       case "api":
         return [
           (() => {
             const row = element("div", "wf-two wf-url");
-            row.append(field("Method", choice(METHODS.map((method) => [method, method]), node.method, set("method"))), field("URL", input(node.url, set("url"), { code: true, placeholder: "https://…/{field}" })));
+            row.append(field("method", choice(METHODS.map((method) => [method, method]), node.method, set("method"))), field("URL", input(node.url, set("url"), { code: true, placeholder: "https://…/{field}" })));
             return row;
           })(),
           this.headersPart(node),
-          field("Body", input(node.body, set("body"), { area: true, code: true, placeholder: "JSON; {field} is encoded for it" })),
+          field("body", input(node.body, set("body"), { area: true, code: true, placeholder: "JSON; {field} is encoded for it" })),
           this.usesPart(node),
         ];
       case "command":
-        return [field("Command", input(node.command, set("command"), { area: true, code: true, placeholder: "runs in the run's worktree; a field is $FIELD, never pasted in" })), this.usesPart(node)];
+        return [field("command", input(node.command, set("command"), { area: true, code: true, placeholder: "runs in the run's worktree; a field is $FIELD, never pasted in" })), this.usesPart(node)];
       case "condition":
         return [this.testPart(node)];
       case "notify":
-        return [field("Heading", input(node.heading, set("heading"))), field("Body", input(node.body, set("body"), { area: true })), this.usesPart(node)];
+        return [field("heading", input(node.heading, set("heading"))), field("body", input(node.body, set("body"), { area: true })), this.usesPart(node)];
       case "git":
         return [this.gitPart(node), this.usesPart(node)];
       default:
@@ -532,11 +533,11 @@ export class WorkflowEditor {
   agentRow(node) {
     const row = element("div", "wf-two");
     row.append(
-      field("Agent", choice(AGENTS, node.agent, (value) => {
+      field("agent", choice(AGENTS, node.agent, (value) => {
         node.agent = value;
         this.changed();
       })),
-      field("Account", choice(this.accountOptions("Same as launch"), node.account ?? "", (value) => {
+      field("account", choice(this.accountOptions("same as launch"), node.account ?? "", (value) => {
         node.account = value || null;
         this.changed();
       })),
@@ -576,7 +577,7 @@ export class WorkflowEditor {
       );
       return row;
     });
-    return section("Headers", ...rows, button("+ add a header", "wf-more", () => {
+    return section("headers", ...rows, button("+ add a header", "wf-more", () => {
       node.headers = [...(node.headers ?? []), { name: "", value: "" }];
       this.changed({ panel: true });
     }));
@@ -606,7 +607,7 @@ export class WorkflowEditor {
       }),
       value,
     );
-    return section("Test · the « yes » edge when it holds", row);
+    return section("test · the « yes » edge when it holds", row);
   }
 
   gitPart(node) {
@@ -618,7 +619,7 @@ export class WorkflowEditor {
     });
     box.append(commit);
     if (node.commit) {
-      box.append(field("Commit message", input(node.commit.message, (value) => {
+      box.append(field("commit message", input(node.commit.message, (value) => {
         node.commit.message = value;
         this.changed();
       }, { placeholder: "{summary}" })));
@@ -634,11 +635,11 @@ export class WorkflowEditor {
     }));
     if (node.pull_request) {
       box.append(
-        field("Title", input(node.pull_request.title, (value) => {
+        field("title", input(node.pull_request.title, (value) => {
           node.pull_request.title = value;
           this.changed();
         })),
-        field("Body", input(node.pull_request.body, (value) => {
+        field("body", input(node.pull_request.body, (value) => {
           node.pull_request.body = value;
           this.changed();
         }, { area: true })),
@@ -673,7 +674,7 @@ export class WorkflowEditor {
       this.changed({ panel: true });
       this.panel.querySelector(".wf-needs input.wf-code")?.focus();
     });
-    const box = section("Needs", ...rows, adding);
+    const box = section("needs", ...rows, adding);
     box.classList.add("wf-needs");
     return box;
   }
@@ -681,7 +682,7 @@ export class WorkflowEditor {
   givesPart(node) {
     if (!writesItsGives(node)) {
       const names = givesOf(node);
-      return section("Gives", element("div", "wf-fixed", names.length ? names.join(", ") : "nothing: it only says where the run goes"));
+      return section("gives", element("div", "wf-fixed", names.length ? names.join(", ") : "nothing: it only says where the run goes"));
     }
     const list = node.kind === "start" ? "inputs" : "gives";
     const rows = (node[list] ?? []).map((one, index) => {
@@ -708,7 +709,7 @@ export class WorkflowEditor {
       const names = this.panel.querySelectorAll(".wf-gives .wf-pair input.wf-code");
       names[names.length - 1]?.focus();
     });
-    const box = section(node.kind === "start" ? "Inputs · filled at launch" : "Gives · written in its last reply", ...rows, more);
+    const box = section(node.kind === "start" ? "inputs · filled at launch" : "gives · written in its last reply", ...rows, more);
     box.classList.add("wf-gives");
     return box;
   }
@@ -745,8 +746,8 @@ export class WorkflowEditor {
     list.replaceChildren(...this.projects.map((folder) => new Option(folder, folder)));
     project.setAttribute("list", listId);
     row.append(
-      field("Project", project),
-      field("Account", choice(this.accountOptions("The project's"), start.account ?? "", (value) => {
+      field("project", project),
+      field("account", choice(this.accountOptions("The project's"), start.account ?? "", (value) => {
         start.account = value || null;
         this.changed();
       })),
@@ -779,7 +780,7 @@ export class WorkflowEditor {
           this.changed();
         });
         minutes.inputMode = "numeric";
-        card.append(field("Every … minutes", minutes));
+        card.append(field("every … minutes", minutes));
       } else {
         const days = element("div", "wf-days");
         for (const [day, letter] of DAYS) {
@@ -796,12 +797,12 @@ export class WorkflowEditor {
           schedule.when.times = value.split(/[\s,]+/).filter(Boolean);
           this.changed();
         }, { code: true, placeholder: "08:00, 14:30" });
-        card.append(field("Days", days), field("Hours", times));
+        card.append(field("days", days), field("hours", times));
       }
       card.append(this.whereRow(schedule), this.valuesPart(node, schedule));
       return card;
     });
-    return section("Schedules · run even with the window closed", ...cards, button("+ add a schedule", "wf-more", () => {
+    return section("schedules · run even with the window closed", ...cards, button("+ add a schedule", "wf-more", () => {
       node.schedules = [...(node.schedules ?? []), { when: { every: "week", days: ["mon", "tue", "wed", "thu", "fri"], times: ["08:00"] }, missed: "once", project: this.projects[0] ?? "", account: null, values: {} }];
       this.changed({ panel: true });
     }));
@@ -824,7 +825,7 @@ export class WorkflowEditor {
       card.append(head, this.whereRow(listen), this.valuesPart(node, listen));
       return card;
     });
-    return section("Events · start a run when", ...cards, button("+ add an event", "wf-more", () => {
+    return section("events · start a run when", ...cards, button("+ add an event", "wf-more", () => {
       node.events = [...(node.events ?? []), { on: "pr_opened", project: this.projects[0] ?? "", account: null, values: {} }];
       this.changed({ panel: true });
     }));

@@ -10,15 +10,15 @@ import { scheduleText } from "./workflows-board.js";
 const FIXED_GIVES = { command: ["exit_code", "output"], api: ["status", "body"], git: ["commit", "branch", "pr_url", "error"], notify: ["error"] };
 const SECRET_PREFIX = "secret.";
 
-// The kinds of the « Add a node » list, in its order. Start only while there is none.
+// The kinds of the « add a node » list, in its order. Start only while there is none.
 export const ADDABLE = [
-  ["agent", "Agent"],
+  ["agent", "agent"],
   ["api", "API request"],
-  ["command", "Command"],
-  ["condition", "Condition"],
-  ["notify", "Notify"],
-  ["git", "Git"],
-  ["start", "Start"],
+  ["command", "command"],
+  ["condition", "condition"],
+  ["notify", "notify"],
+  ["git", "git"],
+  ["start", "start"],
 ];
 
 export const KIND_NAMES = Object.fromEntries(ADDABLE);
@@ -47,6 +47,42 @@ export function opTakesValue(op) {
 // Size of a node on the canvas, in canvas pixels.
 export const NODE_WIDTH = 210;
 export const NODE_HEIGHT = 66;
+// The nodes of a blueprint sit on a grid, drawn behind them: two nodes are in line, or a whole step
+// apart, never a few pixels off. A node is three steps high.
+export const GRID = 22;
+
+export function onGrid(value) {
+  return Math.round(value / GRID) * GRID;
+}
+
+// The nodes put on the grid, for a blueprint placed before it had one. Nodes less than half a step
+// apart were meant to be in line: they go to the same place.
+export function onGridAll(nodes) {
+  const spots = (axis) => {
+    const places = new Map();
+    let first = -Infinity;
+    for (const value of nodes.map((node) => node[axis]).sort((one, other) => one - other)) {
+      if (value - first > GRID / 2) first = value;
+      places.set(value, onGrid(first));
+    }
+    return places;
+  };
+  const x = spots("x");
+  const y = spots("y");
+  return nodes.map((node) => ({ ...node, x: x.get(node.x), y: y.get(node.y) }));
+}
+
+// The lines that show what `node` is in line with: through the middle of the nodes of its column,
+// and of its row.
+export function guidesOf(nodes, node) {
+  const lines = [];
+  const column = nodes.filter((one) => one.x === node.x).map((one) => one.y);
+  const row = nodes.filter((one) => one.y === node.y).map((one) => one.x);
+  const middle = { x: node.x + NODE_WIDTH / 2, y: node.y + NODE_HEIGHT / 2 };
+  if (column.length > 1) lines.push({ x1: middle.x, y1: Math.min(...column) - GRID, x2: middle.x, y2: Math.max(...column) + NODE_HEIGHT + GRID });
+  if (row.length > 1) lines.push({ x1: Math.min(...row) - GRID, y1: middle.y, x2: Math.max(...row) + NODE_WIDTH + GRID, y2: middle.y });
+  return lines;
+}
 
 // The names of the fields `node` gives to the nodes after it.
 export function givesOf(node) {
@@ -263,12 +299,13 @@ export function fit(nodes, width, height, room = {}) {
   return { scale, x: roomLeft + (freeWidth - (right - left) * scale) / 2 - left * scale, y: roomTop + Math.max(0, (freeHeight - (bottom - top) * scale) / 2) - top * scale };
 }
 
-// The place nearest to `at` (a node's top left corner) where a new node covers none: tried by rings
-// of a node's size around it.
-export function freeSpot(nodes, at) {
+// The place of the grid nearest to `at` (a node's top left corner) where a new node covers none:
+// tried by rings of a node's size around it.
+export function freeSpot(nodes, asked) {
+  const at = { x: onGrid(asked.x), y: onGrid(asked.y) };
   const covers = (x, y) => nodes.some((node) => Math.abs(node.x - x) < NODE_WIDTH + 20 && Math.abs(node.y - y) < NODE_HEIGHT + 20);
-  const stepX = NODE_WIDTH + 30;
-  const stepY = NODE_HEIGHT + 30;
+  const stepX = 11 * GRID;
+  const stepY = 4 * GRID;
   for (let ring = 0; ring <= 8; ring += 1) {
     const spots = [];
     for (let dx = -ring; dx <= ring; dx += 1) {
@@ -280,7 +317,7 @@ export function freeSpot(nodes, at) {
     const free = spots.find((spot) => !covers(spot.x, spot.y));
     if (free) return free;
   }
-  return { x: at.x, y: Math.max(...nodes.map((node) => node.y)) + stepY };
+  return { x: at.x, y: onGrid(Math.max(...nodes.map((node) => node.y))) + stepY };
 }
 
 // Whether the nodes have no place of their own: all on the same spot, as when a blueprint was
@@ -308,7 +345,7 @@ export function arranged(blueprint, order) {
     const at = row.get(node.id);
     const column = taken.get(at) ?? 0;
     taken.set(at, column + 1);
-    places.set(node.id, { x: 40 + column * (NODE_WIDTH + 50), y: 40 + at * (NODE_HEIGHT + 64) });
+    places.set(node.id, { x: (2 + column * 12) * GRID, y: (2 + at * 6) * GRID });
   }
   return blueprint.nodes.map((node) => ({ ...node, ...places.get(node.id) }));
 }
@@ -342,5 +379,5 @@ export function edgePath(from, to, back) {
 
 // A blueprint with only its Start, for « new blueprint ».
 export function emptyBlueprint(name) {
-  return { id: "", name, description: "", nodes: [newNode({ nodes: [] }, "start", 40, 40)], edges: [] };
+  return { id: "", name, description: "", nodes: [newNode({ nodes: [] }, "start", 2 * GRID, 2 * GRID)], edges: [] };
 }

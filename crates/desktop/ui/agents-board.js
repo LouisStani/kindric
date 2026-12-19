@@ -36,6 +36,15 @@ export function roleOf(tools) {
   return ROLES.find((role) => sorted(role.tools) === sorted(tools))?.id ?? "custom";
 }
 
+// What a role adds to the one before it, under its name: « + Edit, Write ».
+export function roleAdds(role, custom) {
+  if (role === "all") return "and MCP servers";
+  if (role === "custom") return custom.join(", ");
+  const index = ROLES.findIndex((found) => found.id === role);
+  const before = ROLES[index - 1]?.tools ?? [];
+  return `${index > 0 ? "+ " : ""}${ROLES[index].tools.filter((tool) => !before.includes(tool)).join(", ")}`;
+}
+
 // The tools of a role, or null for every tool.
 export function toolsOf(role, custom) {
   if (role === "all") return null;
@@ -51,20 +60,20 @@ export function reachOf(agent) {
 }
 
 // What a session started in `zone` gets of an agent of that place, in words: a line each for
-// Claude Code, Codex and OpenCode, with the tone of its letter.
+// Claude Code, Codex and OpenCode, with its tone (reachOf).
 export function reachLines(zone) {
   if (zone === null) {
     return [
-      { tone: "given", text: "C Claude Code: every session, whatever its folder" },
-      { tone: "given", text: "X Codex: every session, whatever its folder" },
-      { tone: "given", text: "O OpenCode: every session, but those of an account sharing your own folder of OpenCode agents" },
+      { tone: "given", agent: "Claude Code", text: "every session" },
+      { tone: "given", agent: "Codex", text: "every session" },
+      { tone: "given", agent: "OpenCode", text: "every session, but those of an account that shares your own folder of OpenCode agents" },
     ];
   }
   const sessions = `sessions started in a folder of ${zone}`;
   return [
-    { tone: "given", text: `C Claude Code: ${sessions}` },
-    { tone: "trust", text: `X Codex: ${sessions}, once Codex trusts the folder` },
-    { tone: "given", text: `O OpenCode: ${sessions}` },
+    { tone: "given", agent: "Claude Code", text: sessions },
+    { tone: "trust", agent: "Codex", text: `${sessions}, once Codex trusts the folder` },
+    { tone: "given", agent: "OpenCode", text: sessions },
   ];
 }
 
@@ -184,13 +193,6 @@ export function modAgentsIn(found, zone) {
 }
 
 const TOOL_NAMES = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
-
-// The letters C X O of an agent in a folder: only its tool gets it, Codex once it trusts the folder.
-export function folderReach(tool) {
-  const reach = { claude: "none", codex: "none", opencode: "none" };
-  reach[tool] = tool === "codex" ? "trust" : "given";
-  return reach;
-}
 
 // Where an agent in a folder is, `~/Pro/.claude/agents`, and who gets it.
 export function folderLine(agent, short = (path) => path) {

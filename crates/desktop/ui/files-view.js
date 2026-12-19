@@ -4,7 +4,7 @@
 
 import { homeShort } from "./addition-board.js";
 import { element } from "./artifact-dom.js";
-import { icon } from "./panes.js";
+import { icon } from "./icons.js";
 import { changedLines, foldersTo, foundRows, letterOf, treeOf, treeRows, wholePath, workFolders } from "./session-files.js";
 import { diffClasses } from "./text-lines.js";
 

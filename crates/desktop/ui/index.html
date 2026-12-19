@@ -30,6 +30,13 @@
     <symbol id="i-terminal" viewBox="0 0 16 16"><path d="M1.5 2.5h13v11h-13zM4 6l2 2-2 2M8 10.5h4"/></symbol>
     <symbol id="i-files" viewBox="0 0 16 16"><path d="M1.5 3h5l1.5 2h6.5v8.5h-13z"/></symbol>
     <symbol id="i-artifacts" viewBox="0 0 16 16"><path d="M8 1.5L14.5 8 8 14.5 1.5 8zM8 5.5L10.5 8 8 10.5 5.5 8z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8l4.5 4.5"/></symbol>
+    <symbol id="i-start" viewBox="0 0 16 16"><path d="M4.5 2.5l8 5.5-8 5.5z"/></symbol>
+    <symbol id="i-api" viewBox="0 0 16 16"><path d="M5.5 2.5h-1v4L2.5 8l2 1.5v4h1M10.5 2.5h1v4l2 1.5-2 1.5v4h-1"/></symbol>
+    <symbol id="i-command" viewBox="0 0 16 16"><path d="M2.5 4l4 4-4 4M8 12.5h5.5"/></symbol>
+    <symbol id="i-condition" viewBox="0 0 16 16"><path d="M8 1.5L14.5 8 8 14.5 1.5 8z"/></symbol>
+    <symbol id="i-notify" viewBox="0 0 16 16"><path d="M3.5 11.5V7a4.5 4.5 0 0 1 9 0v4.5zM2 11.5h12M7 14h2"/></symbol>
+    <symbol id="i-git" viewBox="0 0 16 16"><path d="M4.5 5v6M4.5 1.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM4.5 11a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM11.5 3.8a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2zM11.5 7c0 2.5-7 1.5-7 4"/></symbol>
   </svg>
   <header id="bar">
     <div id="bar-head">
@@ -75,6 +82,111 @@
       <p class="launch-message"></p>
       <p class="muted">↑ ↓ choose · enter start</p>
     </section>
+      <section id="agents" class="page" tabindex="-1" aria-label="agents" hidden>
+        <div class="page-head agents-list-head">
+          <h1>agents</h1>
+          <p class="page-about agents-legend">what a session can hand a task to. Drag a card to move it.</p>
+          <span class="page-grow"></span>
+          <label class="page-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="agents-search" type="search" placeholder="search" spellcheck="false" autocomplete="off" aria-label="search the agents"></label>
+          <button type="button" class="page-button main agents-new">new agent</button>
+        </div>
+        <section class="agents-manage-box" aria-label="where each agent goes"></section>
+        <section class="agents-write-box" aria-label="one agent" hidden></section>
+      </section>
+      <section id="workflows" class="page" tabindex="-1" aria-label="workflows" hidden>
+        <div class="page-head wf-top">
+          <h1>workflows</h1>
+          <div class="page-tabs" role="tablist" aria-label="view">
+            <button type="button" role="tab" class="page-tab wf-view-tab" data-view="now" aria-selected="true">now</button>
+            <button type="button" role="tab" class="page-tab wf-view-tab" data-view="history" aria-selected="false">history</button>
+          </div>
+          <span class="page-grow"></span>
+          <span class="page-choice"><select class="wf-blueprint" aria-label="blueprint" hidden></select></span>
+          <span class="page-choice"><select class="wf-project" aria-label="project" hidden></select></span>
+          <label class="page-search wf-find"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="wf-search" type="search" placeholder="search" spellcheck="false" autocomplete="off" aria-label="search the blueprints"></label>
+          <button class="page-button main wf-new" type="button">new blueprint</button>
+        </div>
+        <p class="wf-message" role="status" hidden></p>
+        <div class="page-body" data-view="now">
+          <section class="wf-group wf-running-box" aria-label="running"></section>
+          <section class="wf-group wf-blueprints-box" aria-label="blueprints"></section>
+        </div>
+        <div class="page-body" data-view="history" hidden>
+          <section class="wf-group wf-history-box" aria-label="history"></section>
+        </div>
+        <section class="wf-editor" aria-label="blueprint editor" hidden>
+          <div class="page-head wf-ed-head">
+            <button class="page-crumb wf-ed-back" type="button"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>workflows</button>
+            <input class="wf-ed-name" type="text" spellcheck="false" autocomplete="off" aria-label="name of the blueprint">
+            <span class="page-state wf-ed-state" role="status"></span>
+            <span class="page-grow"></span>
+            <button class="page-button wf-ed-delete" type="button">delete</button>
+            <button class="page-button main wf-ed-launch" type="button">launch…</button>
+          </div>
+          <div class="wf-board">
+            <div class="wf-palette" role="group" aria-label="add a node"></div>
+            <div class="wf-canvas" tabindex="0" aria-label="canvas">
+              <div class="wf-banner wf-floating" hidden></div>
+            <div class="wf-tools wf-floating">
+              <button class="wf-zoom-out" type="button" aria-label="zoom out">−</button>
+              <button class="wf-zoom" type="button" title="back to 100 %">100%</button>
+              <button class="wf-zoom-in" type="button" aria-label="zoom in">+</button>
+              <button class="wf-fit" type="button">fit</button>
+            </div>
+            </div>
+            <div class="wf-side">
+              <aside class="wf-panel" aria-label="settings"></aside>
+        <section class="wf-helper" aria-label="helper" hidden>
+          <div class="wf-helper-head"><h2>helper</h2><span class="wf-small">edits this blueprint, never launches it</span><button class="wf-helper-forget page-text" type="button" title="the next message starts a new session">new talk</button></div>
+          <div class="wf-helper-lines" aria-live="polite"></div>
+          <div class="wf-helper-state muted" role="status"></div>
+          <div class="wf-helper-note muted" hidden></div>
+          <textarea class="wf-helper-text" rows="2" spellcheck="false" placeholder="ask the helper" aria-label="message to the helper"></textarea>
+          <div class="wf-helper-foot">
+            <span class="wf-select"><select class="wf-helper-account" aria-label="account of the helper"></select></span>
+            <span class="wf-grow"></span>
+            <button class="wf-helper-stop page-button" type="button" hidden>stop</button>
+            <button class="wf-helper-send page-button" type="button">send</button>
+          </div>
+        </section>
+            </div>
+          </div>
+        </section>
+        <section class="wf-runview" aria-label="run" hidden>
+          <div class="page-head wf-ed-head">
+            <button class="page-crumb wf-ed-back wf-rv-back" type="button"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>workflows</button>
+            <h1 class="wf-rv-name"></h1>
+            <span class="page-state wf-rv-line"></span>
+            <span class="page-grow"></span>
+            <button class="page-button wf-rv-stop" type="button" hidden>stop</button>
+          </div>
+          <div class="wf-board">
+            <div class="wf-canvas" tabindex="0" aria-label="canvas of the run">
+            <div class="wf-tools wf-floating">
+              <button class="wf-zoom-out" type="button" aria-label="zoom out">−</button>
+              <button class="wf-zoom" type="button" title="back to 100 %">100%</button>
+              <button class="wf-zoom-in" type="button" aria-label="zoom in">+</button>
+              <button class="wf-fit" type="button">fit</button>
+            </div>
+            </div>
+            <aside class="wf-side wf-panel wf-run-panel" aria-label="what the node did" aria-live="polite"></aside>
+          </div>
+        </section>
+    <div class="wf-launch" role="dialog" aria-modal="true" aria-labelledby="wf-launch-title" hidden>
+      <div class="wf-launch-box">
+        <div class="wf-launch-head">
+          <h2 class="wf-launch-title" id="wf-launch-title"></h2>
+          <div class="wf-launch-sub muted"></div>
+        </div>
+        <div class="wf-launch-body"></div>
+        <div class="wf-launch-problems" role="alert" hidden></div>
+        <div class="wf-launch-foot">
+          <button class="wf-launch-cancel page-button" type="button">cancel</button>
+          <button class="wf-launch-go page-button main" type="button">launch</button>
+        </div>
+      </div>
+    </div>
+      </section>
     <button id="bar-show" type="button" class="bar-button" aria-label="show the sessions" hidden><svg class="icon"><use href="#i-sidebar"/></svg></button>
   </div>
   <div id="tip" hidden></div>
@@ -262,112 +374,6 @@
     </div>
     <div class="usage-body"></div>
     <p class="usage-hint muted"></p>
-  </dialog>
-  <dialog id="workflows" tabindex="-1" aria-label="workflows">
-    <div class="usage-head wf-top">
-      <h1>workflows</h1>
-      <div class="wf-views" role="tablist" aria-label="view">
-        <button type="button" role="tab" class="wf-view-tab" data-view="blueprints" aria-selected="true">blueprints <b>0</b></button>
-        <button type="button" role="tab" class="wf-view-tab" data-view="running" aria-selected="false">running <b>0</b></button>
-        <button type="button" role="tab" class="wf-view-tab" data-view="history" aria-selected="false">history <b>30 days</b></button>
-      </div>
-      <span class="wf-grow"></span>
-      <select class="wf-blueprint" aria-label="blueprint" hidden></select>
-      <select class="wf-project" aria-label="project" hidden></select>
-      <input class="wf-search" type="search" placeholder="search the blueprints" spellcheck="false" autocomplete="off" aria-label="search the blueprints">
-      <button class="wf-new" type="button">new blueprint</button>
-    </div>
-    <p class="wf-message" role="status" hidden></p>
-    <section class="wf-box wf-blueprints-box" aria-label="blueprints"></section>
-    <section class="wf-box wf-running-box" aria-label="running" hidden></section>
-    <section class="wf-box wf-history-box" aria-label="history" hidden></section>
-    <section class="wf-editor" aria-label="blueprint editor" hidden>
-      <div class="wf-ed-main">
-        <div class="wf-ed-head">
-          <button class="wf-ed-back" type="button">Blueprints /</button>
-          <input class="wf-ed-name" type="text" spellcheck="false" autocomplete="off" aria-label="name of the blueprint">
-          <span class="wf-ed-state muted" role="status"></span>
-          <span class="wf-grow"></span>
-          <button class="wf-ed-delete" type="button">delete</button>
-          <button class="wf-ed-launch" type="button">launch…</button>
-        </div>
-        <div class="wf-canvas" tabindex="0" aria-label="canvas">
-          <div class="wf-banner wf-floating" hidden></div>
-          <div class="wf-palette wf-floating"></div>
-          <div class="wf-tools wf-floating">
-            <button class="wf-zoom-out" type="button" aria-label="zoom out">−</button>
-            <button class="wf-zoom" type="button" title="back to 100 %">100%</button>
-            <button class="wf-zoom-in" type="button" aria-label="zoom in">+</button>
-            <button class="wf-fit" type="button">fit</button>
-          </div>
-        </div>
-      </div>
-      <div class="wf-side">
-        <aside class="wf-panel" aria-label="settings"></aside>
-        <section class="wf-helper" aria-label="helper" hidden>
-          <div class="wf-helper-head"><b>Helper</b><span class="muted">edits this blueprint · cannot launch it</span><button class="wf-helper-forget" type="button" title="the next message starts a new session">new talk</button></div>
-          <div class="wf-helper-lines" aria-live="polite"></div>
-          <div class="wf-helper-state muted" role="status"></div>
-          <div class="wf-helper-note muted" hidden></div>
-          <textarea class="wf-helper-text" rows="2" spellcheck="false" placeholder="Ask the helper…" aria-label="message to the helper"></textarea>
-          <div class="wf-helper-foot">
-            <span class="wf-select"><select class="wf-helper-account" aria-label="account of the helper"></select></span>
-            <span class="wf-grow"></span>
-            <button class="wf-helper-stop" type="button" hidden>stop</button>
-            <button class="wf-helper-send" type="button">send</button>
-          </div>
-        </section>
-      </div>
-    </section>
-    <section class="wf-runview" aria-label="run" hidden>
-      <div class="wf-ed-main">
-        <div class="wf-ed-head">
-          <button class="wf-ed-back wf-rv-back" type="button">Running /</button>
-          <h3 class="wf-rv-name"></h3>
-          <span class="wf-rv-line muted"></span>
-          <span class="wf-grow"></span>
-          <button class="wf-rv-stop" type="button" hidden>stop</button>
-        </div>
-        <div class="wf-canvas" tabindex="0" aria-label="canvas of the run">
-          <div class="wf-tools wf-floating">
-            <button class="wf-zoom-out" type="button" aria-label="zoom out">−</button>
-            <button class="wf-zoom" type="button" title="back to 100 %">100%</button>
-            <button class="wf-zoom-in" type="button" aria-label="zoom in">+</button>
-            <button class="wf-fit" type="button">fit</button>
-          </div>
-        </div>
-      </div>
-      <aside class="wf-panel wf-run-panel" aria-label="what the node did" aria-live="polite"></aside>
-    </section>
-    <p class="wf-hint muted">F7 the next view · esc close</p>
-    <div class="wf-launch" role="dialog" aria-modal="true" aria-labelledby="wf-launch-title" hidden>
-      <div class="wf-launch-box">
-        <div class="wf-launch-head">
-          <h2 class="wf-launch-title" id="wf-launch-title"></h2>
-          <div class="wf-launch-sub muted"></div>
-        </div>
-        <div class="wf-launch-body"></div>
-        <div class="wf-launch-problems" role="alert" hidden></div>
-        <div class="wf-launch-foot">
-          <button class="wf-launch-cancel" type="button">cancel</button>
-          <button class="wf-launch-go" type="button">launch</button>
-        </div>
-      </div>
-    </div>
-  </dialog>
-  <dialog id="agents" tabindex="-1" aria-label="agents">
-    <div class="usage-head agents-head">
-      <h1>agents</h1>
-      <div class="agents-views" role="tablist" aria-label="view">
-        <button type="button" role="tab" class="agents-view-tab" data-view="manage" aria-selected="true">manage</button>
-        <button type="button" role="tab" class="agents-view-tab" data-view="write" aria-selected="false">write</button>
-      </div>
-      <p class="agents-legend muted">what a session can hand a task to · <b class="agents-reach-given">C</b> Claude Code <b class="agents-reach-given">X</b> Codex <b class="agents-reach-given">O</b> OpenCode: green gets it, orange only in a folder Codex trusts, grey not</p>
-      <input class="agents-search" type="search" placeholder="search the agents" spellcheck="false" autocomplete="off" aria-label="search the agents">
-    </div>
-    <section class="agents-manage-box" aria-label="manage"></section>
-    <section class="agents-write-box" aria-label="write" hidden></section>
-    <p class="agents-hint muted">F6 the other view · esc back, then close</p>
   </dialog>
   <dialog id="groups" tabindex="-1" aria-label="groups and projects">
     <div class="usage-head">

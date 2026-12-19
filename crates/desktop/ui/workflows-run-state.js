@@ -60,13 +60,15 @@ export function edgePassed(states, edge) {
 }
 
 // The line under the run's name: project · account · since or when and how long · who started it.
-export function runLine(run, now = Date.now()) {
+export function runLine(run, states = {}, now = Date.now()) {
   if (!run) return "";
-  const parts = [folderName(run.project), run.account];
-  if (run.ended) parts.push(`${when(run.started, now)} · ${duration(run.ended.at - run.started)} · ${endText(run.ended)}`);
-  else parts.push(`since ${when(run.started, now)}`);
-  parts.push(startedByText(run.started_by));
-  return parts.filter(Boolean).join(" · ");
+  const nodes = Object.values(states);
+  const done = nodes.length ? `${nodes.filter((node) => node.done).length} of ${nodes.length}` : "";
+  const where = [folderName(run.project), run.account].filter(Boolean).join(" · ");
+  const lasted = run.ended
+    ? [endText(run.ended), when(run.started, now), duration(run.ended.at - run.started), where]
+    : [`running for ${duration(Math.floor(now / 1000) - run.started)} in ${where}`];
+  return [...lasted, done, startedByText(run.started_by)].filter(Boolean).join(" · ");
 }
 
 // What a step's state says in the panel; `skipped`: a condition left the node out of this pass.

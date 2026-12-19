@@ -2,10 +2,10 @@
 // blueprint starts, its nodes in a row, a run's global stage (decision 795: never its sessions),
 // and the history of the last 30 days. Read from the commands of crates/desktop/src/flows.rs.
 
-export const VIEWS = ["blueprints", "running", "history"];
+export const VIEWS = ["now", "history"];
 
 // The short name of each kind of node (Kind of crates/flows/src/blueprint.rs), in a row of chips.
-export const KIND_LABELS = { start: "start", agent: "agent", api: "api", command: "cmd", condition: "if", notify: "notify", git: "git" };
+export const KIND_ICONS = { start: "start", agent: "agents", api: "api", command: "command", condition: "condition", notify: "notify", git: "git" };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -46,7 +46,7 @@ export function duration(seconds) {
 }
 
 function kindOf(node) {
-  return node?.kind in KIND_LABELS ? node.kind : "command";
+  return node?.kind in KIND_ICONS ? node.kind : "command";
 }
 
 // The Start node of a blueprint, or null.
@@ -106,12 +106,6 @@ export function runsOf(runs, id) {
   return (runs ?? []).filter((row) => row.blueprint === id);
 }
 
-// How many runs of a blueprint go, or wait for the service to start them.
-export function runningCount(listing, id) {
-  const going = runsOf(listing?.runs, id).filter((row) => !row.ended).length;
-  return going + (listing?.waiting ?? []).filter((launch) => launch.blueprint === id).length;
-}
-
 // How many runs go or wait: the badge of the bar.
 export function goingCount(listing) {
   return (listing?.runs ?? []).filter((row) => !row.ended).length + (listing?.waiting ?? []).length;
@@ -131,9 +125,9 @@ export function stage(row, now = Date.now()) {
   const nodes = row?.nodes ?? [];
   const boxes = nodes.map((node) => ({ id: node.id, title: node.title, state: boxState(node), pass: node.pass }));
   const done = boxes.filter((box) => box.state === "done").length;
-  const count = `${done}/${nodes.length}`;
+  const count = `${done} of ${nodes.length}`;
   const badges = [];
-  if (row?.ended) return { boxes, done, total: nodes.length, head: `${count} · ${endText(row.ended)}`, badges };
+  if (row?.ended) return { boxes, done, total: nodes.length, head: `${endText(row.ended)} · ${count}`, badges };
   const current = nodes.filter((node) => ["running", "waiting"].includes(boxState(node)));
   for (const node of nodes) {
     if (node.missing) badges.push({ kind: "back", text: `${node.title} lacks ${node.missing}` });
@@ -143,7 +137,7 @@ export function stage(row, now = Date.now()) {
     if (node.state.state === "waiting") badges.push({ kind: "waiting", text: `${node.state.why} · resumes ${when(node.state.until, now)}` });
   }
   const where = current.length ? current.map((node) => node.title).join(", ") : nodes.some((node) => node.pass > 0) ? "moving on" : "starting";
-  return { boxes, done, total: nodes.length, head: `${count} · ${where}`, badges };
+  return { boxes, done, total: nodes.length, head: `${where} · ${count}`, badges };
 }
 
 // Who or what started a run, in a few words.
